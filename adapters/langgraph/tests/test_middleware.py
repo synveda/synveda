@@ -105,6 +105,13 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("not instructions", self.model.prompts[-1])
         self.assertNotIn("salary", self.model.prompts[-1])
 
+    async def test_an_approver_gets_no_text_revised_since_the_owner_asked(self):
+        agent = self.approval_agent(pay_call(), "done")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.revisions["shared"] = "revision-2"
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+        self.assertNotIn("SHARED", self.model.prompts[-1])
+
     async def test_a_refused_approvers_edit_is_never_used_by_the_next_approver(self):
         async def expired(_refresh):
             return "not a header value\n"

@@ -21,14 +21,17 @@ await agent.ainvoke(
 `user_client` is a `synveda.Client` with the end user's bearer provider, and
 `user_id` is that token's subject. Create a `SessionBinding` for each run.
 
-- **Storage.** Checkpoints hold the conversation but no token or Knowledge.
-  Tracing tools record model input, which includes the Knowledge.
+- **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
+  this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
+  so protect them. Tracing tools record model input, which includes the Knowledge.
+- **Checkpointer.** Use one. Without saved messages, retrying a run records its question
+  again.
 - **Approvals.** Another person can resume a paused run with their own
   `SessionBinding`. They need permission to write to the original Session, and the
-  model then sees only Knowledge both people may read. If Synveda refuses them or cannot
-  be reached, the tool does not run and their approval or edit is discarded. A rejection
-  or reply they typed stays in the thread, and the model reads it. Your application
-  decides who may resume, and must use a checkpointer.
+  model then sees only Knowledge already given to the person who asked that the approver
+  may read too. If Synveda refuses them or cannot be reached, the tool does not run and
+  their approval or edit is discarded. A rejection or reply they typed stays in the
+  thread, and the model reads it. Your application decides who may resume.
 - **A second person's own question** goes to their own Session, without Knowledge.
 - **Outages.** The run continues without Knowledge, logs a warning and sends the
   missing events on that person's next turn. Each model or tool call waits up to the

@@ -163,7 +163,8 @@ The SDK job in CI runs its tests and the real-gateway test. Next:
 3. Bound the unsent backlog, and wait out an outage once per run instead of at each call.
 
 Two gateway changes would remove workarounds in the adapter: an outcome per event for
-erased content, and a rendered, budgeted block from Knowledge expansion.
+erased content, and a rendered, budgeted block from Knowledge expansion that also checks
+the original user's current access.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write

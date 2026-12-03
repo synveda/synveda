@@ -79,12 +79,12 @@ and still choose per SDK.
      it out. A message whose question has no known
      sender is not recorded.
    - Someone who resumes another user's turn gets context only from Knowledge
-     already selected for that user which they may read too. Someone else's own
+     revisions already selected for that user which they may read too. Someone else's own
      question in the conversation gets none. Otherwise answers drawn from one
      person's Knowledge would be saved where another can read them.
 6. **Each message is recorded once, as it appears.** Recording does not wait for
    the run to finish or the buffer to flush. Event IDs come from stable message
-   IDs, so a retry or resume adds nothing twice. Where the framework has no
+   IDs, so a retry or resume of a saved conversation adds nothing twice. Where the framework has no
    message ID, the adapter assigns one and keeps it with the message.
 7. **Failures are visible.** A refused identity or permission fails the run. An
    unreachable gateway means no Synveda context and a warning, with recording
@@ -125,6 +125,9 @@ and still choose per SDK.
   application's job.
 - Accepted trade-off: after someone else resumes a run, the model loses Knowledge
   only the original user may read.
+- Accepted trade-off: if the original user loses access to an item while a run is paused,
+  the resumed turn can still use the revision they were given. The gateway cannot check
+  one person's access with another's token.
 - Accepted trade-off: text an approver types is saved as a tool result in the original
   user's Session. If a reply repeats it, Capture can propose it as the original user's
   preference. It is a candidate first, not Knowledge.

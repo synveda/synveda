@@ -8,6 +8,7 @@ from synveda import Client
 class FakeGateway:
     def __init__(self, knowledge):
         self.knowledge = knowledge  # item ID -> (readers, body)
+        self.revisions = dict.fromkeys(knowledge, "revision-1")
         self.writers = {"alice", "bob"}
         self.sessions, self.events, self.context_runs = {}, {}, {}
         self.reachable = True
@@ -50,7 +51,8 @@ class FakeGateway:
             case ["sessions", session_id, "context-runs"]:
                 return self._compose(principal, request.headers["idempotency-key"])
             case ["context-runs", run_id]:
-                selections = [{"knowledge_item_id": item} for item in self.context_runs[run_id]
+                selections = [{"knowledge_item_id": item, "knowledge_revision_id": revision}
+                              for item, revision in self.context_runs[run_id].items()
                               if principal in self.knowledge[item][0]] + [{"capture_candidate_id": "candidate"}]
                 return httpx.Response(200, json={"selections": selections, "run": {"budget_tokens": 100}})
             case ["sessions", _, "knowledge-expand"]:
@@ -73,7 +75,7 @@ class FakeGateway:
     def _compose(self, principal, key):
         if key in self.inadmissible_keys:
             return httpx.Response(409, json={"kind": "conflict"})
-        selected = [item for item, (readers, _) in self.knowledge.items() if principal in readers]
+        selected = {item: self.revisions[item] for item, (readers, _) in self.knowledge.items() if principal in readers}
         self.context_runs[key] = selected
         rendered = "\n".join(self.knowledge[item][1] for item in selected)
         return httpx.Response(200, json={"id": key, "rendered": rendered})
@@ -83,7 +85,7 @@ class FakeGateway:
         if principal not in readers:
             return {"id": item, "status": "not_found_at_as_of"}
         return {"id": item, "status": "served", "tokens": 10,
-                "knowledge": {"current_revision": {"title": item, "body_markdown": body}}}
+                "knowledge": {"current_revision": {"id": self.revisions[item], "title": item, "body_markdown": body}}}
 
 
 def _text(payload):

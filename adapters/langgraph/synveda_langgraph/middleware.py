@@ -267,22 +267,26 @@ async def _knowledge_for(binding: SessionBinding, conversation: Conversation) ->
 
 
 async def _shared_knowledge(client: Client, conversation: Conversation) -> str | None:
-    """Knowledge selected for the turn's owner that the caller may read too."""
+    """Knowledge already given to the turn's owner that the caller may read too."""
     turn = conversation["turn"]
     session_id = conversation["participants"][turn["owner_id"]]["session_id"]
     if not turn["context_run_id"] or not session_id:
         return None
     detail = (await api.get_context_run(client, path={"id": turn["context_run_id"]})).data
-    item_ids = list(dict.fromkeys(selection["knowledge_item_id"] for selection in detail["selections"]
-                                  if selection.get("knowledge_item_id")))[:MAX_EXPANDED_ITEMS]
-    if not item_ids:
+    selected_revisions = {selection["knowledge_item_id"]: selection.get("knowledge_revision_id")
+                          for selection in detail["selections"] if selection.get("knowledge_item_id")}
+    if not selected_revisions:
         return None
-    expanded = (await api.expand_session_knowledge(client, {"ids": item_ids}, path={"session_id": session_id})).data
+    body = {"ids": list(selected_revisions)[:MAX_EXPANDED_ITEMS]}
+    expanded = (await api.expand_session_knowledge(client, body, path={"session_id": session_id})).data
     remaining, entries = detail["run"]["budget_tokens"], []
     for item in expanded["items"]:
-        if item["status"] == "served" and item["tokens"] <= remaining:
+        if item["status"] != "served":
+            continue
+        revision = item["knowledge"]["current_revision"]
+        # The turn's owner may not be allowed to read a later revision.
+        if revision["id"] == selected_revisions[item["id"]] and item["tokens"] <= remaining:
             remaining -= item["tokens"]
-            revision = item["knowledge"]["current_revision"]
             # As in the gateway's own block, quoting keeps a body from posing as the text around it.
             entry = {"title": revision["title"], "body_markdown": revision["body_markdown"]}
             entries.append(f"- {json.dumps(entry, ensure_ascii=False)}")
