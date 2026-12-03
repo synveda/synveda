@@ -69,7 +69,7 @@ Forces at play:
    access token). Pending logins live in a bounded in-memory store with a
    10-minute TTL — single-replica only, acceptable until the enterprise
    profile makes login-state affinity a deployment concern.
-6. **Dependencies.** `jsonwebtoken` v10 with the `rust_crypto` backend
+6. **Dependencies.** `jsonwebtoken` v12 with the `rust_crypto` backend
    (pure-Rust RSA, no `ring` — licence-clean) for JWT + JWK verification;
    the accepted algorithm vocabulary is exactly RS256/RS384/RS512.
    `reqwest` uses `default-features = false` with `json` and the reviewed
@@ -140,10 +140,7 @@ Forces at play:
 - Negative / accepted trade-offs: native TLS is present, but explicit custom
   CA and outbound-proxy configuration are not yet implemented; in-memory
   pending-login state pins login flows to one
-  replica until the enterprise profile; the RustCrypto `rsa` crate carries the Marvin
-  advisory (RUSTSEC-2023-0071) — acceptable because Synveda performs
-  public-key verification only, never RSA private-key operations; if
-  cargo-deny flags it, the ignore entry cites exactly that.
+  replica until the enterprise profile.
 - Reversal trigger: if a deployment needs opaque access tokens
   (introspection instead of JWKS), a second `TokenVerifier` implementation
   slots in behind the same trait; if pending-login state must survive

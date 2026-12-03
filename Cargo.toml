@@ -110,7 +110,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 # jsonwebtoken's rust_crypto backend); taken directly here. `rand_core` is
 # deliberately off — signing keys arrive as configuration, never generated
 # in-process.
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 # CSPRNG for OIDC state/nonce/PKCE-verifier entropy (ADR-0010).
 getrandom = "0.3"
 # HS256 verification for the dev token mode (ADR-0008); RustCrypto
@@ -122,13 +122,13 @@ httpdate = "1"
 # OIDC token verification (ADR-0010). The rust_crypto backend only —
 # the aws-lc backend carries licences deny.toml does not admit, and exactly
 # one backend umbrella feature must be enabled for provider selection.
-jsonwebtoken = { version = "10", default-features = false, features = [
+jsonwebtoken = { version = "12", default-features = false, features = [
     "use_pem",
     "rust_crypto",
 ] }
 # Validate RSA JWKS material at metadata ingest rather than deferring public
 # key construction until the first token verification (ADR-0010).
-rsa = { version = "0.9.10", default-features = false, features = ["std"] }
+rsa = { version = "0.10", default-features = false }
 libc = "0.2"
 # Safe openat/ownership primitives for no-follow deployment authority files.
 # Already present transitively; direct use keeps unsafe code out of binaries.

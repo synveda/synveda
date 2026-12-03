@@ -24,7 +24,6 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use rsa::traits::PublicKeyParts as _;
 use serde::Deserialize;
 use synveda_types::{Error, Result, TenantId};
 
@@ -1501,17 +1500,12 @@ fn verifying_key(jwk: &Jwk, allowed: &[Algorithm]) -> Option<VerifyingKey> {
         AlgorithmParameters::RSA(parameters) => {
             let modulus = URL_SAFE_NO_PAD.decode(&parameters.n).ok()?;
             let exponent = URL_SAFE_NO_PAD.decode(&parameters.e).ok()?;
-            if modulus.is_empty() || exponent.is_empty() {
-                return None;
-            }
-            let key = rsa::RsaPublicKey::new(
-                rsa::BigUint::from_bytes_be(&modulus),
-                rsa::BigUint::from_bytes_be(&exponent),
+            rsa::PublicKey::new_with_size_limits(
+                rsa::BoxedUint::from_be_slice_vartime(&modulus),
+                rsa::BoxedUint::from_be_slice_vartime(&exponent),
+                2048..=4096,
             )
             .ok()?;
-            if !(2048..=4096).contains(&key.n().bits()) {
-                return None;
-            }
             &SUPPORTED_ALGORITHMS
         }
         // EC/OKP/oct keys verify algorithms this build does not compile.
@@ -2131,7 +2125,7 @@ mod tests {
         let keys = HashMap::from([(
             "test-key".to_owned(),
             VerifyingKey {
-                key: DecodingKey::from_secret(b"diagnostic-only"),
+                key: DecodingKey::from_secret(b"diagnostic-only").expect("nonempty secret"),
                 algorithms: key_algorithms,
             },
         )]);
@@ -2382,29 +2376,59 @@ mod tests {
             Some(vec![KeyOperations::Verify, KeyOperations::Verify]);
         assert!(verifying_key(&duplicate_operation, &[Algorithm::RS256]).is_none());
 
-        let mut invalid_exponent = valid.clone();
-        if let AlgorithmParameters::RSA(parameters) = &mut invalid_exponent.algorithm {
-            parameters.e = URL_SAFE_NO_PAD.encode([2]);
-        }
-        assert!(verifying_key(&invalid_exponent, &[Algorithm::RS256]).is_none());
-
-        let mut weak_modulus = valid.clone();
-        if let AlgorithmParameters::RSA(parameters) = &mut weak_modulus.algorithm {
-            parameters.n = URL_SAFE_NO_PAD.encode([0xff; 128]);
-        }
-        assert!(verifying_key(&weak_modulus, &[Algorithm::RS256]).is_none());
-
-        let mut oversized_modulus = valid.clone();
-        if let AlgorithmParameters::RSA(parameters) = &mut oversized_modulus.algorithm {
-            parameters.n = URL_SAFE_NO_PAD.encode([0xff; 513]);
-        }
-        assert!(verifying_key(&oversized_modulus, &[Algorithm::RS256]).is_none());
-
         let mut unspecified = valid;
         unspecified.common.public_key_use = None;
         unspecified.common.key_operations = None;
         unspecified.common.key_algorithm = None;
         assert!(verifying_key(&unspecified, &[Algorithm::RS256]).is_some());
+    }
+
+    #[test]
+    fn only_a_sound_rsa_public_key_is_admitted() {
+        let fixture = include_str!("../tests/fixtures/idp_rsa_2048.jwk.json");
+        let valid: Jwk = serde_json::from_str(fixture).expect("JWK fixture");
+        let admitted = |modulus: &[u8], exponent: &[u8]| {
+            let mut jwk = valid.clone();
+            if let AlgorithmParameters::RSA(parameters) = &mut jwk.algorithm {
+                parameters.n = URL_SAFE_NO_PAD.encode(modulus);
+                parameters.e = URL_SAFE_NO_PAD.encode(exponent);
+            }
+            verifying_key(&jwk, &[Algorithm::RS256]).is_some()
+        };
+        const E: &[u8] = &[1, 0, 1];
+        let padded = |zeros: usize, rest: usize| [vec![0; zeros], vec![0xff; rest]].concat();
+        let with_top_byte = |top: u8, len: usize| {
+            let mut modulus = vec![0xff; len];
+            modulus[0] = top;
+            modulus
+        };
+
+        assert!(admitted(&[0xff; 256], E), "2048 bits");
+        assert!(admitted(&[0xff; 512], E), "4096 bits");
+        assert!(admitted(&padded(1, 256), E), "2048 bits behind a zero byte");
+
+        for (label, modulus) in [
+            ("1024 bits", vec![0xff; 128]),
+            ("1024 bits padded to 2048", padded(128, 128)),
+            ("2047 bits", with_top_byte(0x7f, 256)),
+            ("4097 bits", with_top_byte(0x01, 513)),
+            ("8192 bits", vec![0xff; 1024]),
+            ("zero", vec![0; 256]),
+            ("even", vec![0xfe; 256]),
+            ("empty", Vec::new()),
+        ] {
+            assert!(!admitted(&modulus, E), "modulus: {label}");
+        }
+        for (label, exponent) in [
+            ("one", vec![1]),
+            ("even", vec![2]),
+            ("zero", vec![0]),
+            ("over 33 bits", vec![0x02, 0, 0, 0, 0x01]),
+            ("4096 bits", vec![0xff; 512]),
+            ("empty", Vec::new()),
+        ] {
+            assert!(!admitted(&[0xff; 256], &exponent), "exponent: {label}");
+        }
     }
 
     #[test]
