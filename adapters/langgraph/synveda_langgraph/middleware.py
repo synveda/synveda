@@ -19,6 +19,7 @@ from langchain.agents.middleware.types import (
     PrivateStateAttr,
     ToolCallRequest,
 )
+from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.config import get_config
 from langgraph.runtime import Runtime
@@ -91,13 +92,12 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
     state_schema = SynvedaState
 
     async def abefore_agent(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
-        if not isinstance(runtime.context, SessionBinding):
-            raise SessionRefusedError("Pass a SessionBinding as the run's context")
+        binding = _binding(runtime)
         _thread_id()
         conversation = _with_tool_results(state)
         message = state["messages"][-1] if state["messages"] else None
         if isinstance(message, HumanMessage):
-            conversation = _with_question(conversation, message, runtime.context.user_id)
+            conversation = _with_question(conversation, message, binding.user_id)
         return {STATE_KEY: conversation} if conversation else None
 
     async def abefore_model(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
@@ -111,7 +111,7 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
         conversation = copy.deepcopy(request.state.get(STATE_KEY))
         if conversation is None:
             return await handler(request)
-        binding, turn = request.runtime.context, conversation["turn"]
+        binding, turn = _binding(request.runtime), conversation["turn"]
         participant = conversation["participants"][turn["owner_id"]]
         knowledge, reachable = None, False
         with _outage_tolerated("this model call has no Synveda context"):
@@ -139,12 +139,11 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
         conversation = request.state.get(STATE_KEY)
         if conversation is not None:
             try:
-                with _outage_tolerated("the tool runs without a Session permission check"):
-                    await _require_session_write(request.runtime.context, conversation)
-            except (ApiError, TransportError, SessionRefusedError) as refusal:
+                await _require_session_write(_binding(request.runtime), conversation)
+            except Exception as refusal:
                 # Raising would leave this person's decision saved for whoever resumes next.
-                logger.warning("Synveda refused a tool call: %s", refusal)
-                return ToolMessage("Not run: Synveda refused the person who resumed this conversation.",
+                logger.warning("A tool call was not run: %s", refusal)
+                return ToolMessage("Not run: Synveda did not confirm that the person running this may do so.",
                                    tool_call_id=request.tool_call["id"], name=request.tool_call["name"],
                                    status="error")
         return await handler(request)
@@ -201,10 +200,16 @@ async def _open_session(binding: SessionBinding, thread_id: str) -> str:
 
 
 async def _require_session_write(binding: SessionBinding, conversation: Conversation) -> None:
+    turn = conversation["turn"]
+    if binding.user_id == turn["owner_id"]:
+        with _outage_tolerated("the tool runs without an identity check"):
+            await _session_id(binding, conversation)
+        return
     session_id = await _session_id(binding, conversation)
-    if binding.user_id != conversation["turn"]["owner_id"] and session_id:
-        # The question is already recorded, so this only asks whether the caller may write.
-        await _append(binding.client, session_id, [conversation["turn"]["question"]])
+    if session_id is None:
+        raise SessionRefusedError("No Session was opened for the person who asked")
+    # The question is already recorded, so this only asks whether the caller may write.
+    await _append(binding.client, session_id, [turn["question"]])
 
 
 async def _send_events(client: Client, participant: Participant) -> None:
@@ -278,6 +283,12 @@ def _outage_tolerated(consequence: str) -> Iterator[None]:
         if error.status != 429 and error.status < 500:
             raise
         logger.warning("Synveda is unavailable (%s): %s", error.status, consequence)
+
+
+def _binding(runtime: Runtime[SessionBinding] | ToolRuntime[SessionBinding, Any]) -> SessionBinding:
+    if not isinstance(runtime.context, SessionBinding):
+        raise SessionRefusedError("Pass a SessionBinding as the run's context")
+    return runtime.context
 
 
 def _thread_id() -> str:

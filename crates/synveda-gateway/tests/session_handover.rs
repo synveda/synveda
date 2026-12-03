@@ -53,6 +53,36 @@ async fn shared_and_private_knowledge(world: &World) -> (String, String) {
     (shared, private)
 }
 
+async fn bobs_private_knowledge(world: &World) {
+    let mut tx = rls::begin_tenant_tx(&world.state.pool, world.tenant_id)
+        .await
+        .expect("tenant transaction");
+    let scope = identities::by_subject(&mut *tx, world.tenant_id, BOB)
+        .await
+        .expect("read identity")
+        .expect("Bob's identity")
+        .scope_id;
+    tx.commit().await.expect("commit read");
+    let title = format!("Zephyr {}", distinct_words("bob"));
+    let body = json!({"scope_id": scope, "owner_principal_id": BOB,
+        "knowledge_type": "convention", "origin": "authored",
+        "content": content(&title, "BOBPRIVATE zephyr", None),
+        "sources": [{"scope_id": scope, "source_type": "manual"}]});
+    let (status, created) = call(
+        &world.app,
+        "POST",
+        "/v1/knowledge",
+        &world.bob_token,
+        Some("bob-private"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let query = json!({"query": "zephyr"});
+    let (_, run) = run_with(world, &world.bob_token, &world.bob_session, "bob", query).await;
+    assert!(run.to_string().contains("BOBPRIVATE"), "{run}");
+}
+
 #[tokio::test]
 async fn a_member_may_append_to_anothers_session_under_their_own_name() {
     let _guard = serial().await;
@@ -154,6 +184,7 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
         .await
         .expect("acceptance requires the database fixture");
     shared_and_private_knowledge(&world).await;
+    bobs_private_knowledge(&world).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind gateway");
@@ -190,10 +221,12 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
     assert!(owner_prompt.contains("SHAREDBODY") && owner_prompt.contains("ALICEPRIVATE"));
     let approver_prompt = result["approver_prompt"].as_str().expect("approver prompt");
     assert!(approver_prompt.contains("SHAREDBODY"), "{approver_prompt}");
-    assert!(
-        !approver_prompt.contains("ALICEPRIVATE"),
-        "{approver_prompt}"
-    );
+    assert!(!approver_prompt.contains("PRIVATE"), "{approver_prompt}");
+    let bobs_question = result["second_question_prompt"].as_str().expect("prompt");
+    assert!(bobs_question.contains("hello from bob"));
+    assert!(!bobs_question.contains("BODY") && !bobs_question.contains("PRIVATE"));
+    assert!(result["second_session_id"].is_string());
+    assert_ne!(result["second_session_id"], result["session_id"]);
 
     let session = result["session_id"].as_str().expect("Session id");
     let (status, timeline) = call(
@@ -219,6 +252,8 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
         "tool.result",
         "tool.invoked",
         "tool.result",
+        "message.assistant",
+        "message.user",
         "message.assistant",
     ];
     assert_eq!(recorded, refused_then_approved);

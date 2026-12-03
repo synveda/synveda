@@ -104,15 +104,34 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("salary", self.model.prompts[-1])
 
     async def test_a_refused_approvers_edit_is_never_used_by_the_next_approver(self):
-        agent = self.approval_agent(pay_call(), pay_call(), "done")
-        await self.ask(agent, "alice", "pay the invoice")
+        async def expired(_refresh):
+            return "not a header value\n"
         edit = {"type": "edit", "edited_action": {"name": "pay", "args": {"amount": 999}}}
-        with self.assertRaises(ApiError):
-            await agent.ainvoke(Command(resume={"decisions": [edit]}), THREAD, context=self.binding("mallory"))
-        await agent.ainvoke(None, THREAD, context=self.binding("bob"))
-        self.assertEqual(self.paid, [])
-        await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
-        self.assertEqual(self.paid, [500])
+        refused = {"no permission": (self.binding("mallory"), ApiError),
+                   "no identity": (None, SessionRefusedError),
+                   "unusable token": (self.binding("bob", self.gateway.client_with(expired)), TransportError)}
+        for reason, (binding, error) in refused.items():
+            with self.subTest(reason):
+                self.paid.clear()
+                agent = self.approval_agent(pay_call(), pay_call(), "done")
+                await self.ask(agent, "alice", "pay the invoice")
+                with self.assertRaises(error):
+                    await agent.ainvoke(Command(resume={"decisions": [edit]}), THREAD, context=binding)
+                await agent.ainvoke(None, THREAD, context=self.binding("bob"))
+                self.assertEqual(self.paid, [])
+                await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+                self.assertEqual(self.paid, [500])
+
+    async def test_an_approver_who_cannot_be_checked_is_refused(self):
+        for reachable_at_question, reachable_at_approval in ((True, False), (False, True)):
+            with self.subTest(reachable_at_question=reachable_at_question):
+                self.gateway = FakeGateway(KNOWLEDGE)
+                agent = self.approval_agent(pay_call(), "not paid")
+                self.gateway.reachable = reachable_at_question
+                await self.ask(agent, "alice", "pay the invoice")
+                self.gateway.reachable = reachable_at_approval
+                await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+                self.assertEqual(self.paid, [])
 
     async def test_an_approver_labelled_as_the_owner_is_refused(self):
         agent = self.approval_agent(pay_call(), "done")

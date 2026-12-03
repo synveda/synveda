@@ -74,8 +74,9 @@ and still choose per SDK.
    approve a paused run, the application decides who may.
    - A message belongs to the user whose question it answers and is recorded in
      that user's Session, whoever runs that step. Cedar decides whether the runner
-     may write there, and audit names them. A refused person's decision is discarded,
-     so whoever resumes next cannot carry it out. A message whose question has no known
+     may write there, and audit names them. If the runner is refused or cannot be
+     checked, their approval or edit is discarded, so whoever resumes next cannot carry
+     it out. A message whose question has no known
      sender is not recorded.
    - Someone who resumes another user's turn gets context only from Knowledge
      already selected for that user which they may read too. Someone else's own
@@ -126,7 +127,8 @@ and still choose per SDK.
   user's Session. If a reply repeats it, Capture can propose it as the original user's
   preference. It is a candidate first, not Knowledge.
 - Accepted trade-off: anyone the application lets into a conversation can read
-  answers drawn from the original user's Knowledge.
+  answers drawn from the original user's Knowledge, and can reject a pending action.
+  The framework saves their comment before the adapter can check them.
 - Accepted trade-off: tracing tools record model input, so they hold delivered
   context. Where traces go is also the application's decision.
 - Reversal triggers: a named user has code that reads the generic store and can

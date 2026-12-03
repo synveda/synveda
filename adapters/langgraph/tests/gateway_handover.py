@@ -30,7 +30,8 @@ async def main():
         paid.append(amount)
         return f"paid {amount}"
 
-    model = ScriptedModel(messages=iter([pay_call(), pay_call(), AIMessage("The invoice is paid.")]), prompts=[])
+    model = ScriptedModel(messages=iter([
+        pay_call(), pay_call(), AIMessage("The invoice is paid."), AIMessage("Hello Alice."), AIMessage("Hello Bob.")]), prompts=[])
     agent = create_agent(model, [pay], context_schema=SessionBinding, checkpointer=MemorySaver(),
                          middleware=[SynvedaMiddleware(), HumanInTheLoopMiddleware(interrupt_on={"pay": True})])
     await agent.ainvoke({"messages": [("user", "zephyr")]}, THREAD, context=binding("ALICE"))
@@ -42,9 +43,14 @@ async def main():
         refused = error.detail["kind"]
     await agent.ainvoke(None, THREAD, context=binding("BOB"))
     await agent.ainvoke(Command(resume={"decisions": [{"type": "approve"}]}), THREAD, context=binding("BOB"))
+    approver_prompt = model.prompts[-1]
+    await agent.ainvoke({"messages": [("user", "hello from alice")]}, THREAD, context=binding("ALICE"))
+    await agent.ainvoke({"messages": [("user", "hello from bob")]}, THREAD, context=binding("BOB"))
     state = (await agent.aget_state(THREAD)).values
-    print(json.dumps({"session_id": recorded_session_id(state, os.environ["ALICE_ID"]), "refused": refused,
-                      "paid": paid, "owner_prompt": model.prompts[0], "approver_prompt": model.prompts[-1]}))
+    print(json.dumps({"session_id": recorded_session_id(state, os.environ["ALICE_ID"]),
+                      "second_session_id": recorded_session_id(state, os.environ["BOB_ID"]), "refused": refused,
+                      "paid": paid, "owner_prompt": model.prompts[0], "approver_prompt": approver_prompt,
+                      "second_question_prompt": model.prompts[-1]}))
 
 
 asyncio.run(main())

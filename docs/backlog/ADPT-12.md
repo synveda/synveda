@@ -50,9 +50,10 @@ They also showed that:
 5. Let a different user resume a paused run:
    - **Permission.** Before an approved tool runs, send the recorded question again
      with the second user's token. The gateway answers that it is a duplicate, or
-     refuses. A refusal is saved as the tool's result, so the refused decision cannot
-     be used by whoever resumes next, and the run then fails. If the gateway is
-     unreachable the tool runs, because the application decides who may approve.
+     refuses. A refusal is saved as the tool's result, so the refused approval or edit
+     cannot be used by whoever resumes next, and the run then fails. An unreachable
+     gateway also counts as a refusal. LangChain saves a typed rejection or reply
+     itself, so that text stays in the thread.
    - **Recording.** The rest of the turn goes to the original user's Session, written
      with the second user's token.
    - **Context.** Graph state keeps only the context run's ID. Read with the second
@@ -178,6 +179,8 @@ then lists no selections.
 2. Add the functions for `StateGraph`, the `recall` tool, the example and the registry
    entry.
 3. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
+4. Bound the unsent backlog, and decide what to do when the gateway refuses one of its
+   events for good, such as erased content. Today every later turn then fails.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write
