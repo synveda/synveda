@@ -107,4 +107,7 @@ must approve the .NET client and package scope, NuGet/PyPI namespaces, signing
 custody, supported Agent Framework and runtime versions, and test identity
 configuration. Verified-client claims also depend on ADR-0098 conformance
 evidence. The [agent SDK session-store adapters](ADPT-11.md) share the
-thread-to-Session mapping and should reuse one fixture set.
+thread-to-Session mapping and should reuse one fixture set. The framework adapter
+rules in
+[ADR-0165](../adr/adr-0165-framework-adapters-mirror-the-conversation.md) were
+written for LangGraph and LlamaIndex; check them against this framework first.

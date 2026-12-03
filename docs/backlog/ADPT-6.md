@@ -49,4 +49,8 @@ Publish as experimental for one pinned LlamaIndex/runtime pair, require explicit
 
 ## Dependencies
 
-ADPT-4 must provide the supported Python client and package/release policy. The owner must select the LlamaIndex version/runtime, approve its licence and dependency inventory, and provide a representative example. Any verified-client claim additionally follows ADR-0098 and the support-registry evidence rules.
+ADPT-4 must provide the supported Python client and package/release policy. The owner must select the LlamaIndex version/runtime, approve its licence and dependency inventory, and provide a representative example. Any verified-client claim additionally follows ADR-0098 and the support-registry evidence rules. The adapter follows the framework adapter rules in
+[ADR-0165](../adr/adr-0165-framework-adapters-mirror-the-conversation.md) and
+reuses the thread-to-Session fixtures from the [LangGraph adapter](ADPT-12.md).
+In `llama-index-core` 0.14.26, messages have no ID and a memory block sees a
+message only when it is flushed, so recording needs a different hook.

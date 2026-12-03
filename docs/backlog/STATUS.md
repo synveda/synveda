@@ -1,11 +1,11 @@
 # Feature inventory
 
-162 features in this index. This file owns feature identity and delivered/open
+163 features in this index. This file owns feature identity and delivered/open
 state. Delivered names identify historical slices; current behavior comes from
 code, generated contracts and accepted decisions. Only open features retain
 implementation briefs.
 
-118 delivered; 44 open. CI checks the counts, IDs and open-brief contract.
+118 delivered; 45 open. CI checks the counts, IDs and open-brief contract.
 
 The current [v0.4.12 release](https://github.com/synveda/synveda/releases/tag/v0.4.12)
 is available for controlled self-hosted evaluation. Three unfamiliar engineers'
@@ -478,6 +478,7 @@ CTX-6 now has an exact-role tested deterministic Claude checkpoint/restart path,
 - [ ] [ADPT-7: Microsoft Agent Framework context provider](ADPT-7.md) — open
 - [ ] [ADPT-10: Harness-native memory coexistence](ADPT-10.md) — open
 - [ ] [ADPT-11: Agent SDK session-store adapters](ADPT-11.md) — open
+- [ ] [ADPT-12: LangGraph memory adapter](ADPT-12.md) — open
 - [x] ADPT-8: Observation that survives a session that does not wait — delivered
 - [x] ADPT-9: GitHub Copilot CLI adapter — delivered
 - [ ] [PRMT-3: Prompt experiment evidence](PRMT-3.md) — open
