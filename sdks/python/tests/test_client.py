@@ -164,6 +164,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TransportError) as caught:
             await client.request("get_me")
         self.assertNotIn("private-credential", str(caught.exception))
+        self.assertEqual(caught.exception.kind, "credential")
 
 
 if __name__ == "__main__":

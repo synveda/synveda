@@ -18,7 +18,7 @@ export class ApiError extends Error {
   }
 }
 export class TransportError extends Error {
-  constructor(readonly kind: "cancelled" | "timeout" | "transport" | "invalid_response" | "response_too_large") {
+  constructor(readonly kind: "cancelled" | "credential" | "timeout" | "transport" | "invalid_response" | "response_too_large") {
     super(`Synveda request failed (${kind})`); this.name = "TransportError";
   }
 }
@@ -69,9 +69,9 @@ export class Client {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
     try {
-      let bearer = await abortable(this.token(false, signal), signal);
+      let bearer = await this.bearer(false, signal);
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (!validHeader(bearer, 16_384)) throw new TypeError("Bearer provider returned an invalid token");
+        if (!validHeader(bearer, 16_384)) throw new TransportError("credential");
         const response = await fetch(url, {
           method: route.method, body, signal, redirect: "error", credentials: "omit",
           headers: { authorization: `Bearer ${bearer}`, traceparent: parent,
@@ -88,7 +88,7 @@ export class Client {
         // Refresh once only where replay cannot duplicate a governed effect.
         // Other retry decisions (including Retry-After) remain explicit to the application.
         if (response.status === 401 && attempt === 0 && (route.method === "GET" || route.idempotent)) {
-          const refreshed = await abortable(this.token(true, signal), signal);
+          const refreshed = await this.bearer(true, signal);
           if (refreshed !== bearer) { bearer = refreshed; continue; }
         }
         const detail = typeof data === "object" && data !== null && "kind" in data && typeof data.kind === "string"
@@ -103,6 +103,12 @@ export class Client {
       // HTTP libraries may retain request headers in exceptions. Do not expose those.
       throw new TransportError("transport");
     }
+  }
+
+  private async bearer(refresh: boolean, signal: AbortSignal): Promise<string> {
+    // Provider errors can embed credentials, so only their kind propagates.
+    try { return await abortable(this.token(refresh, signal), signal); }
+    catch { throw new TransportError("credential"); }
   }
 
   private url(operation: OperationId, options: LooseOptions): string {

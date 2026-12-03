@@ -144,7 +144,7 @@ test("idempotent refresh preserves the request; transient errors stay explicit",
 test("provider errors never include credentials", async () => {
   const client = new Client("http://127.0.0.1:1", async () => { throw new TypeError("Bearer private-credential"); });
   await assert.rejects(client.request("get_me", {}),
-    (error) => error instanceof TransportError && !error.message.includes("private-credential"));
+    (error) => error instanceof TransportError && error.kind === "credential" && !error.message.includes("private-credential"));
 });
 
 test("response correlation follows the gateway after an edge replaces the caller trace", async (t) => {

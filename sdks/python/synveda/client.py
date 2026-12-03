@@ -137,7 +137,7 @@ class Client:
         except Exception:
             # Provider errors can embed credentials. Cancellation is a BaseException
             # and continues to propagate to the application's task owner.
-            raise TransportError("transport") from None
+            raise TransportError("credential") from None
 
     async def _read(self, response: httpx.Response) -> Any:
         if response.status_code == 204:

@@ -78,6 +78,20 @@ export const contract = {
         }
       ]
     },
+    "get_context_run": {
+      "path": "/v1/context-runs/{id}",
+      "method": "GET",
+      "idempotent": false,
+      "body": false,
+      "accepts_body": false,
+      "parameters": [
+        {
+          "name": "id",
+          "location": "path",
+          "required": true
+        }
+      ]
+    },
     "create_knowledge": {
       "path": "/v1/knowledge",
       "method": "POST",
