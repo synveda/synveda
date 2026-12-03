@@ -147,6 +147,12 @@ test("provider errors never include credentials", async () => {
     (error) => error instanceof TransportError && error.kind === "credential" && !error.message.includes("private-credential"));
 });
 
+test("an unusable token is a credential failure", async () => {
+  const client = new Client("http://127.0.0.1:1", async () => "not a header value\n");
+  await assert.rejects(client.request("get_me", {}),
+    (error) => error instanceof TransportError && error.kind === "credential");
+});
+
 test("response correlation follows the gateway after an edge replaces the caller trace", async (t) => {
   const serverTrace = "abcdef0123456789abcdef0123456789";
   let header = serverTrace;

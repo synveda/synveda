@@ -166,6 +166,14 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private-credential", str(caught.exception))
         self.assertEqual(caught.exception.kind, "credential")
 
+    async def test_an_unusable_token_is_a_credential_failure(self):
+        async def token(_refresh):
+            return "not a header value\n"
+        client = await self.client(lambda _: self.fail("no request"), token)
+        with self.assertRaises(TransportError) as caught:
+            await client.request("get_me")
+        self.assertEqual(caught.exception.kind, "credential")
+
 
 if __name__ == "__main__":
     unittest.main()

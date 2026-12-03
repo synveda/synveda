@@ -107,7 +107,7 @@ class Client:
         token = await self._bearer(False)
         for attempt in range(2):
             if not _header(token, 16_384):
-                raise ValueError("Bearer provider returned an invalid token")
+                raise TransportError("credential")
             headers = {"authorization": f"Bearer {token}", "traceparent": parent,
                        "x-synveda-client": f"synveda-python/{SDK_VERSION}", "accept": "application/json"}
             if body is not None:
