@@ -170,17 +170,13 @@ The [Python SDK](ADPT-4.md) must be published before this package can be. A
 second user gets no context when trace retention is disabled, because the context run
 then lists no selections.
 
-`adapters/langgraph` implements scope 1, 2, 5, 6 and 7. `make langgraph-check` and
-`make langgraph-acceptance` pass on LangChain 1.5.2 and LangGraph 1.2.25. Next:
+`adapters/langgraph` implements scope 1, 2, 5, 6 and 7, with a hashed dependency lock.
+The SDK job in CI runs its tests and the real-gateway test. Next:
 
-1. Generate a hashed dependency lock and add a CI job. PyPI was unreachable on
-   2026-12-03, so neither exists. The tests ran with `httpx` 0.29.0, not the SDK's
-   pinned 0.28.1, which the installed packages also accept.
-2. Add the functions for `StateGraph`, the `recall` tool, the example and the registry
-   entry.
-3. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
-4. Bound the unsent backlog, and decide what to do when the gateway refuses one of its
-   events for good, such as erased content. Today every later turn then fails.
+1. Add the runnable example, then the `recall` tool, the functions for `StateGraph` and
+   the registry entry.
+2. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
+3. Bound the unsent backlog.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write

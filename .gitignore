@@ -19,6 +19,7 @@ dist-test/
 # Local outputs from the documented Python SDK and evaluation checks.
 /sdks/python/.venv/
 /sdks/python/**/__pycache__/
+/adapters/langgraph/.venv/
 /adapters/langgraph/**/__pycache__/
 /eval-report/
 .DS_Store
