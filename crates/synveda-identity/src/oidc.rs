@@ -1496,21 +1496,18 @@ fn verifying_key(jwk: &Jwk, allowed: &[Algorithm]) -> Option<VerifyingKey> {
             return None;
         }
     }
-    let family: &[Algorithm] = match &jwk.algorithm {
-        AlgorithmParameters::RSA(parameters) => {
-            let modulus = URL_SAFE_NO_PAD.decode(&parameters.n).ok()?;
-            let exponent = URL_SAFE_NO_PAD.decode(&parameters.e).ok()?;
-            rsa::PublicKey::new_with_size_limits(
-                rsa::BoxedUint::from_be_slice_vartime(&modulus),
-                rsa::BoxedUint::from_be_slice_vartime(&exponent),
-                2048..=4096,
-            )
-            .ok()?;
-            &SUPPORTED_ALGORITHMS
-        }
-        // EC/OKP/oct keys verify algorithms this build does not compile.
-        _ => return None,
+    // EC/OKP/oct keys verify algorithms this build does not compile.
+    let AlgorithmParameters::RSA(parameters) = &jwk.algorithm else {
+        return None;
     };
+    let modulus = without_leading_zeros(&parameters.n)?;
+    let exponent = without_leading_zeros(&parameters.e)?;
+    rsa::PublicKey::new_with_size_limits(
+        rsa::BoxedUint::from_be_slice_vartime(&modulus),
+        rsa::BoxedUint::from_be_slice_vartime(&exponent),
+        2048..=4096,
+    )
+    .ok()?;
     // Narrow by the JWK's own alg when it declares one.
     let declared = match jwk.common.key_algorithm {
         None => None,
@@ -1524,14 +1521,22 @@ fn verifying_key(jwk: &Jwk, allowed: &[Algorithm]) -> Option<VerifyingKey> {
     let algorithms: Vec<Algorithm> = allowed
         .iter()
         .copied()
-        .filter(|alg| family.contains(alg))
+        .filter(|alg| SUPPORTED_ALGORITHMS.contains(alg))
         .filter(|alg| declared.is_none_or(|declared| declared == *alg))
         .collect();
     if algorithms.is_empty() {
         return None;
     }
-    let key = DecodingKey::from_jwk(jwk).ok()?;
+    let key = DecodingKey::from_rsa_raw_components(&modulus, &exponent);
     Some(VerifyingKey { key, algorithms })
+}
+
+/// Decodes one RSA component. The `rsa` crate sizes its arithmetic by the
+/// encoded length, so padding would slow every token verification.
+fn without_leading_zeros(component: &str) -> Option<Vec<u8>> {
+    let bytes = URL_SAFE_NO_PAD.decode(component).ok()?;
+    let start = bytes.iter().position(|byte| *byte != 0)?;
+    Some(bytes[start..].to_vec())
 }
 
 /// Harvests the provisioning claims (ADR-0013) from a verified
@@ -1644,6 +1649,7 @@ fn now() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonwebtoken::DecodingKeyKind;
 
     #[test]
     fn issuer_config_defaults_apply() {
@@ -2387,14 +2393,15 @@ mod tests {
     fn only_a_sound_rsa_public_key_is_admitted() {
         let fixture = include_str!("../tests/fixtures/idp_rsa_2048.jwk.json");
         let valid: Jwk = serde_json::from_str(fixture).expect("JWK fixture");
-        let admitted = |modulus: &[u8], exponent: &[u8]| {
+        let load = |modulus: &[u8], exponent: &[u8]| {
             let mut jwk = valid.clone();
             if let AlgorithmParameters::RSA(parameters) = &mut jwk.algorithm {
                 parameters.n = URL_SAFE_NO_PAD.encode(modulus);
                 parameters.e = URL_SAFE_NO_PAD.encode(exponent);
             }
-            verifying_key(&jwk, &[Algorithm::RS256]).is_some()
+            verifying_key(&jwk, &[Algorithm::RS256])
         };
+        let admitted = |modulus: &[u8], exponent: &[u8]| load(modulus, exponent).is_some();
         const E: &[u8] = &[1, 0, 1];
         let padded = |zeros: usize, rest: usize| [vec![0; zeros], vec![0xff; rest]].concat();
         let with_top_byte = |top: u8, len: usize| {
@@ -2405,7 +2412,11 @@ mod tests {
 
         assert!(admitted(&[0xff; 256], E), "2048 bits");
         assert!(admitted(&[0xff; 512], E), "4096 bits");
-        assert!(admitted(&padded(1, 256), E), "2048 bits behind a zero byte");
+        let loaded = load(&padded(1000, 256), &[0, 1, 0, 1]).expect("padded 2048-bit key");
+        let DecodingKeyKind::RsaModulusExponent { n, e } = loaded.key.kind() else {
+            panic!("an RSA key");
+        };
+        assert_eq!((n.len(), e.len()), (256, 3));
 
         for (label, modulus) in [
             ("1024 bits", vec![0xff; 128]),
