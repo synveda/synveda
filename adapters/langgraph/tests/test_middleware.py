@@ -217,6 +217,18 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([text for _, text, _ in self.gateway.recorded("alice")],
                          ["pay the invoice", '{"amount": 500}', "paid 500", "try again", "recovered"])
 
+    async def test_a_failed_run_is_resumed_or_resent_without_recording_its_question_again(self):
+        question = {"messages": [HumanMessage("pay the invoice", id="question-1")]}
+        for retry in (None, question):
+            with self.subTest(retry=retry):
+                self.gateway = FakeGateway(KNOWLEDGE)
+                agent = self.agent("FAIL", "answered")
+                with self.assertRaises(RuntimeError):
+                    await agent.ainvoke(question, THREAD, context=self.binding("alice"))
+                await agent.ainvoke(retry, THREAD, context=self.binding("alice"))
+                self.assertEqual([text for _, text, _ in self.gateway.recorded("alice")],
+                                 ["pay the invoice", "answered"])
+
     async def test_summarised_history_keeps_its_owner(self):
         summariser = SummarizationMiddleware(model=ScriptedModel(messages=iter([AIMessage("SUMMARY")] * 9)),
                                              trigger=("messages", 3), keep=("messages", 1))

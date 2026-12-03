@@ -84,7 +84,7 @@ and still choose per SDK.
      person's Knowledge would be saved where another can read them.
 6. **Each message is recorded once, as it appears.** Recording does not wait for
    the run to finish or the buffer to flush. Event IDs come from stable message
-   IDs, so a retry or resume of a saved conversation adds nothing twice. Where the framework has no
+   IDs, so a retry or resume that keeps them adds nothing twice. Where the framework has no
    message ID, the adapter assigns one and keeps it with the message.
 7. **Failures are visible.** A refused identity or permission fails the run. An
    unreachable gateway means no Synveda context and a warning, with recording

@@ -24,8 +24,9 @@ await agent.ainvoke(
 - **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
   this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
   so protect them. Tracing tools record model input, which includes the Knowledge.
-- **Checkpointer.** Use one. Without saved messages, retrying a run records its question
-  again.
+- **Retries.** Use a checkpointer, and resume a failed run with `None` as its input. If
+  you send the question again instead, give it the same message ID. Otherwise it is
+  recorded as a new question.
 - **Approvals.** Another person can resume a paused run with their own
   `SessionBinding`. They need permission to write to the original Session, and the
   model then sees only Knowledge already given to the person who asked that the approver
