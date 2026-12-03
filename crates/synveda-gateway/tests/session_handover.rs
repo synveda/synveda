@@ -1,0 +1,142 @@
+//! A second person continues a Session someone else opened.
+#[path = "support/context_world.rs"]
+mod context_world;
+use context_world::*;
+
+const OCCURRED_AT: &str = "2026-12-03T10:00:00.123456Z";
+
+async fn append(world: &World, token: &str, id: &str, occurred_at: &str) -> (StatusCode, Value) {
+    let event = json!({"event_type": "tool.invoked", "client_event_id": id,
+        "occurred_at": occurred_at, "payload": {"calls": [{"name": "pay", "input": "{}"}]}});
+    call(
+        &world.app,
+        "POST",
+        &format!("/v1/sessions/{}/events", world.alice_session),
+        token,
+        None,
+        Some(json!({"events": [event]})),
+    )
+    .await
+}
+
+async fn grant(world: &World, subject: &str, role: RoleKey) {
+    let mut tx = rls::begin_tenant_tx(&world.state.pool, world.tenant_id)
+        .await
+        .expect("tenant transaction");
+    seed_grant(&mut tx, world.tenant_id, world.project_scope, subject, role).await;
+    tx.commit().await.expect("commit grant");
+}
+
+#[tokio::test]
+async fn a_member_may_append_to_anothers_session_under_their_own_name() {
+    let _guard = serial().await;
+    let Some(world) = admitted_world().await else {
+        return;
+    };
+    let (status, _) = append(&world, &world.alice_token, "call-1", OCCURRED_AT).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, resent) = append(&world, &world.bob_token, "call-1", OCCURRED_AT).await;
+    assert_eq!(status, StatusCode::OK, "{resent}");
+    assert_eq!(resent["appended"], 0);
+    assert_eq!(resent["duplicates"], 1);
+
+    let (status, changed) =
+        append(&world, &world.bob_token, "call-1", "2026-12-03T10:00:01Z").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{changed}");
+
+    let (status, answered) = append(&world, &world.bob_token, "call-2", OCCURRED_AT).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["appended"], 1);
+    let actors: Vec<String> = audit_events(&world)
+        .await
+        .into_iter()
+        .filter(|event| event.payload["appended"] == 1)
+        .map(|event| event.actor_subject)
+        .collect();
+    assert_eq!(actors, [ALICE, BOB]);
+}
+
+#[tokio::test]
+async fn a_caller_without_session_write_is_refused_even_for_a_recorded_event() {
+    let _guard = serial().await;
+    let Some(world) = admitted_world().await else {
+        return;
+    };
+    append(&world, &world.alice_token, "call-1", OCCURRED_AT).await;
+    for role in [None, Some(RoleKey::Viewer), Some(RoleKey::Reviewer)] {
+        if let Some(role) = role {
+            grant(&world, MALLORY, role).await;
+        }
+        let (status, refused) = append(&world, &world.mallory_token, "call-1", OCCURRED_AT).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?} {refused}");
+        assert_eq!(refused["kind"], "policy_denied");
+    }
+}
+
+#[tokio::test]
+async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
+    let _guard = serial().await;
+    let Some(world) = admitted_world().await else {
+        return;
+    };
+    let (shared, _) = create_knowledge(
+        &world,
+        "shared",
+        world.project_scope,
+        Some(&world.project_id),
+        None,
+        &format!("Zephyr {}", distinct_words("shared")),
+        "SHAREDBODY zephyr",
+        None,
+    )
+    .await;
+    let (private, _) = create_knowledge(
+        &world,
+        "private",
+        world.alice_scope,
+        None,
+        Some(ALICE),
+        &format!("Zephyr {}", distinct_words("private")),
+        "ALICEPRIVATE zephyr",
+        None,
+    )
+    .await;
+    let session = &world.alice_session;
+    let query = json!({"query": "zephyr"});
+    let (_, run) = run_with(&world, &world.alice_token, session, "context", query).await;
+    let run_id = run["id"].as_str().expect("context run id");
+
+    let selected = |detail: &Value| -> Vec<String> {
+        detail["selections"]
+            .as_array()
+            .expect("selections")
+            .iter()
+            .filter_map(|selection| selection["knowledge_item_id"].as_str())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut alice_sees = selected(&detail(&world, &world.alice_token, run_id).await);
+    alice_sees.sort();
+    let mut both = vec![shared.clone(), private.clone()];
+    both.sort();
+    assert_eq!(alice_sees, both);
+
+    let bob_detail = detail(&world, &world.bob_token, run_id).await;
+    assert_eq!(selected(&bob_detail), std::slice::from_ref(&shared));
+    assert!(!bob_detail.to_string().contains("ALICEPRIVATE"));
+
+    let (status, expanded) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/sessions/{session}/knowledge-expand"),
+        &world.bob_token,
+        None,
+        Some(json!({"ids": [shared, private]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{expanded}");
+    assert_eq!(expanded["items"][0]["status"], "served");
+    assert_eq!(expanded["items"][1]["status"], "not_found_at_as_of");
+    assert!(!expanded.to_string().contains("ALICEPRIVATE"));
+}
