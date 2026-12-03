@@ -27,6 +27,32 @@ async fn grant(world: &World, subject: &str, role: RoleKey) {
     tx.commit().await.expect("commit grant");
 }
 
+async fn shared_and_private_knowledge(world: &World) -> (String, String) {
+    let (shared, _) = create_knowledge(
+        world,
+        "shared",
+        world.project_scope,
+        Some(&world.project_id),
+        None,
+        &format!("Zephyr {}", distinct_words("shared")),
+        "SHAREDBODY zephyr",
+        None,
+    )
+    .await;
+    let (private, _) = create_knowledge(
+        world,
+        "private",
+        world.alice_scope,
+        None,
+        Some(ALICE),
+        &format!("Zephyr {}", distinct_words("private")),
+        "ALICEPRIVATE zephyr",
+        None,
+    )
+    .await;
+    (shared, private)
+}
+
 #[tokio::test]
 async fn a_member_may_append_to_anothers_session_under_their_own_name() {
     let _guard = serial().await;
@@ -80,28 +106,7 @@ async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
     let Some(world) = admitted_world().await else {
         return;
     };
-    let (shared, _) = create_knowledge(
-        &world,
-        "shared",
-        world.project_scope,
-        Some(&world.project_id),
-        None,
-        &format!("Zephyr {}", distinct_words("shared")),
-        "SHAREDBODY zephyr",
-        None,
-    )
-    .await;
-    let (private, _) = create_knowledge(
-        &world,
-        "private",
-        world.alice_scope,
-        None,
-        Some(ALICE),
-        &format!("Zephyr {}", distinct_words("private")),
-        "ALICEPRIVATE zephyr",
-        None,
-    )
-    .await;
+    let (shared, private) = shared_and_private_knowledge(&world).await;
     let session = &world.alice_session;
     let query = json!({"query": "zephyr"});
     let (_, run) = run_with(&world, &world.alice_token, session, "context", query).await;
@@ -139,4 +144,82 @@ async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
     assert_eq!(expanded["items"][0]["status"], "served");
     assert_eq!(expanded["items"][1]["status"], "not_found_at_as_of");
     assert!(!expanded.to_string().contains("ALICEPRIVATE"));
+}
+
+#[tokio::test]
+#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
+async fn a_langgraph_thread_passes_between_people_on_one_session() {
+    let _guard = serial().await;
+    let world = admitted_world()
+        .await
+        .expect("acceptance requires the database fixture");
+    shared_and_private_knowledge(&world).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind gateway");
+    let gateway = format!("http://{}", listener.local_addr().expect("gateway address"));
+    let server = tokio::spawn(axum::serve(listener, world.app.clone()).into_future());
+
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let python = std::env::var("SYNVEDA_PYTHON").unwrap_or_else(|_| "python3".to_owned());
+    let script = tokio::process::Command::new(python)
+        .arg(repo.join("adapters/langgraph/tests/gateway_handover.py"))
+        .env("GATEWAY", gateway)
+        .env("WORKSPACE", &world.workspace_id)
+        .env("PROJECT", &world.project_id)
+        .envs([("ALICE_ID", ALICE), ("ALICE_TOKEN", &world.alice_token)])
+        .envs([("BOB_ID", BOB), ("BOB_TOKEN", &world.bob_token)])
+        .envs([
+            ("MALLORY_ID", MALLORY),
+            ("MALLORY_TOKEN", &world.mallory_token),
+        ])
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(60), script)
+        .await
+        .expect("LangGraph deadline")
+        .expect("run LangGraph");
+    server.abort();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let result: Value = serde_json::from_slice(&output.stdout).expect("LangGraph result");
+
+    assert_eq!(result["refused"], "policy_denied");
+    assert_eq!(result["paid"], json!([500]));
+    let owner_prompt = result["owner_prompt"].as_str().expect("owner prompt");
+    assert!(owner_prompt.contains("SHAREDBODY") && owner_prompt.contains("ALICEPRIVATE"));
+    let approver_prompt = result["approver_prompt"].as_str().expect("approver prompt");
+    assert!(approver_prompt.contains("SHAREDBODY"), "{approver_prompt}");
+    assert!(
+        !approver_prompt.contains("ALICEPRIVATE"),
+        "{approver_prompt}"
+    );
+
+    let session = result["session_id"].as_str().expect("Session id");
+    let (status, timeline) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/sessions/{session}/timeline"),
+        &world.alice_token,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{timeline}");
+    let recorded: Vec<&str> = timeline["entries"]
+        .as_array()
+        .expect("timeline entries")
+        .iter()
+        .filter_map(|entry| entry["event_type"].as_str())
+        .filter(|event_type| *event_type != "context.knowledge_expanded")
+        .collect();
+    let refused_then_approved = [
+        "message.user",
+        "tool.invoked",
+        "tool.result",
+        "tool.invoked",
+        "tool.result",
+        "message.assistant",
+    ];
+    assert_eq!(recorded, refused_then_approved);
 }

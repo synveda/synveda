@@ -27,6 +27,8 @@ with LangChain 1.5.2 on 2026-12-03 show why that matters:
   user. Wrapping the model call avoided both.
 - A thread paused by one user and resumed by another ran its remaining tool and
   model calls as the second user.
+- When an error stopped a resumed run before its tool ran, that person's edit to the
+  tool call stayed saved. The next person to approve ran the edited call.
 
 A gateway test on the same day, with the standard policy pack, covered that second
 user, a workspace member:
@@ -72,7 +74,8 @@ and still choose per SDK.
    approve a paused run, the application decides who may.
    - A message belongs to the user whose question it answers and is recorded in
      that user's Session, whoever runs that step. Cedar decides whether the runner
-     may write there, and audit names them. A message whose question has no known
+     may write there, and audit names them. A refused person's decision is discarded,
+     so whoever resumes next cannot carry it out. A message whose question has no known
      sender is not recorded.
    - Someone who resumes another user's turn gets context only from Knowledge
      already selected for that user which they may read too. Someone else's own
@@ -84,7 +87,7 @@ and still choose per SDK.
    message ID, the adapter assigns one and keeps it with the message.
 7. **Failures are visible.** A refused identity or permission fails the run. An
    unreachable gateway means no Synveda context and a warning, with recording
-   retried on the conversation's next run. There is no local memory fallback.
+   retried on that person's next turn. There is no local memory fallback.
 
 ## Options considered
 

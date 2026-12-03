@@ -1,0 +1,291 @@
+"""Agent middleware that mirrors a LangGraph conversation to a Synveda Session."""
+from __future__ import annotations
+
+import copy
+import logging
+import uuid
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from itertools import takewhile
+from typing import Annotated, Any, NotRequired, TypedDict
+
+from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware.types import (
+    ExtendedModelResponse,
+    ModelRequest,
+    ModelResponse,
+    PrivateStateAttr,
+    ToolCallRequest,
+)
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langgraph.config import get_config
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+from synveda import ApiError, Client, TransportError
+from synveda import operations as api
+
+from .events import SessionEvent, question_event, reply_events, stable_id, tool_result_event
+
+logger = logging.getLogger(__name__)
+
+CLIENT_NAME = "langgraph"
+STATE_KEY = "synveda_conversation"
+# Full-size events in one batch stay inside the gateway's 2 MiB request limit.
+MAX_EVENTS_PER_REQUEST = 25
+MAX_QUERY_CHARS = 4_096
+MAX_EXPANDED_ITEMS = 32
+
+
+class SessionRefusedError(Exception):
+    """The run cannot be recorded in the Session it names."""
+
+
+@dataclass
+class SessionBinding:
+    """The end user behind one run, passed as the agent's runtime context."""
+
+    client: Client
+    user_id: str
+    workspace_id: str
+    project_id: str | None = None
+    _session_ids: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+
+
+class Turn(TypedDict):
+    """One question and everything that answers it."""
+
+    owner_id: str
+    question: SessionEvent
+    context_key: str
+    context_run_id: str | None
+    open_call_ids: list[str]
+
+
+class Participant(TypedDict):
+    session_id: str | None
+    unsent: list[SessionEvent]
+
+
+class Conversation(TypedDict):
+    starter_id: str
+    turn: Turn
+    participants: dict[str, Participant]
+
+
+class SynvedaState(AgentState[Any]):
+    synveda_conversation: Annotated[NotRequired[Conversation], PrivateStateAttr]
+
+
+def recorded_session_id(state: Mapping[str, Any], user_id: str) -> str | None:
+    """The Session holding this user's part of a thread, from the thread's state values."""
+    conversation = state.get(STATE_KEY)
+    participant = conversation["participants"].get(user_id) if conversation else None
+    return participant["session_id"] if participant else None
+
+
+class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
+    """List this first, so a failure in other middleware cannot leave a question without an owner."""
+
+    state_schema = SynvedaState
+
+    async def abefore_agent(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
+        if not isinstance(runtime.context, SessionBinding):
+            raise SessionRefusedError("Pass a SessionBinding as the run's context")
+        _thread_id()
+        conversation = _with_tool_results(state)
+        message = state["messages"][-1] if state["messages"] else None
+        if isinstance(message, HumanMessage):
+            conversation = _with_question(conversation, message, runtime.context.user_id)
+        return {STATE_KEY: conversation} if conversation else None
+
+    async def abefore_model(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
+        conversation = _with_tool_results(state)
+        return {STATE_KEY: conversation} if conversation else None
+
+    async def awrap_model_call(
+        self, request: ModelRequest[SessionBinding],
+        handler: Callable[[ModelRequest[SessionBinding]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
+        conversation = copy.deepcopy(request.state.get(STATE_KEY))
+        if conversation is None:
+            return await handler(request)
+        binding, turn = request.runtime.context, conversation["turn"]
+        participant = conversation["participants"][turn["owner_id"]]
+        knowledge, reachable = None, False
+        with _outage_tolerated("this model call has no Synveda context"):
+            participant["session_id"] = await _session_id(binding, conversation)
+            await _send_events(binding.client, participant)
+            knowledge = await _knowledge_for(binding, conversation)
+            reachable = True
+
+        response = await handler(request.override(messages=_with_knowledge(request.messages, knowledge)))
+
+        for message in response.result:
+            if isinstance(message, AIMessage):
+                message.id = message.id or str(uuid.uuid4())
+                participant["unsent"] += reply_events(message, _now())
+                turn["open_call_ids"] = [call["id"] for call in message.tool_calls]
+        if reachable:
+            with _outage_tolerated("the reply will be recorded later"):
+                await _send_events(binding.client, participant)
+        return ExtendedModelResponse(model_response=response, command=Command(update={STATE_KEY: conversation}))
+
+    async def awrap_tool_call(
+        self, request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        conversation = request.state.get(STATE_KEY)
+        if conversation is not None:
+            try:
+                with _outage_tolerated("the tool runs without a Session permission check"):
+                    await _require_session_write(request.runtime.context, conversation)
+            except (ApiError, TransportError, SessionRefusedError) as refusal:
+                # Raising would leave this person's decision saved for whoever resumes next.
+                logger.warning("Synveda refused a tool call: %s", refusal)
+                return ToolMessage("Not run: Synveda refused the person who resumed this conversation.",
+                                   tool_call_id=request.tool_call["id"], name=request.tool_call["name"],
+                                   status="error")
+        return await handler(request)
+
+
+def _with_tool_results(state: SynvedaState) -> Conversation | None:
+    conversation = copy.deepcopy(state.get(STATE_KEY))
+    if conversation is None:
+        return None
+    turn = conversation["turn"]
+    # Some providers reuse tool call IDs, so only results after the latest reply count.
+    since_reply = takewhile(lambda message: not isinstance(message, AIMessage), reversed(state["messages"]))
+    results = [message for message in since_reply
+               if isinstance(message, ToolMessage) and message.tool_call_id in turn["open_call_ids"]][::-1]
+    conversation["participants"][turn["owner_id"]]["unsent"] += [
+        tool_result_event(message, _now()) for message in results]
+    answered = {message.tool_call_id for message in results}
+    turn["open_call_ids"] = [call_id for call_id in turn["open_call_ids"] if call_id not in answered]
+    return conversation
+
+
+def _with_question(conversation: Conversation | None, message: HumanMessage, user_id: str) -> Conversation:
+    question = question_event(message, _now())
+    if conversation and conversation["turn"]["question"]["client_event_id"] == question["client_event_id"]:
+        return conversation
+    participants = conversation["participants"] if conversation else {}
+    participants.setdefault(user_id, {"session_id": None, "unsent": []})["unsent"].append(question)
+    return {"starter_id": conversation["starter_id"] if conversation else user_id,
+            "participants": participants,
+            "turn": {"owner_id": user_id, "question": question, "context_key": question["client_event_id"],
+                     "context_run_id": None, "open_call_ids": []}}
+
+
+async def _session_id(binding: SessionBinding, conversation: Conversation) -> str | None:
+    owner_id = conversation["turn"]["owner_id"]
+    if binding.user_id != owner_id:
+        return conversation["participants"][owner_id]["session_id"]
+    thread_id = _thread_id()
+    if thread_id not in binding._session_ids:
+        binding._session_ids[thread_id] = await _open_session(binding, thread_id)
+    return binding._session_ids[thread_id]
+
+
+async def _open_session(binding: SessionBinding, thread_id: str) -> str:
+    key = stable_id("session", binding.workspace_id, binding.project_id or "", thread_id)
+    session = (await api.open_session(binding.client, {
+        "workspace_id": binding.workspace_id, "project_id": binding.project_id,
+        "client_name": CLIENT_NAME, "external_session_id": thread_id}, idempotency_key=key)).data
+    if session["principal_id"] != binding.user_id:
+        raise SessionRefusedError("The bearer token does not belong to the user named in the SessionBinding")
+    if session["status"] != "active":
+        raise SessionRefusedError(f"The Session for this thread is {session['status']}; start a new thread")
+    return session["id"]
+
+
+async def _require_session_write(binding: SessionBinding, conversation: Conversation) -> None:
+    session_id = await _session_id(binding, conversation)
+    if binding.user_id != conversation["turn"]["owner_id"] and session_id:
+        # The question is already recorded, so this only asks whether the caller may write.
+        await _append(binding.client, session_id, [conversation["turn"]["question"]])
+
+
+async def _send_events(client: Client, participant: Participant) -> None:
+    while participant["session_id"] and participant["unsent"]:
+        await _append(client, participant["session_id"], participant["unsent"][:MAX_EVENTS_PER_REQUEST])
+        participant["unsent"] = participant["unsent"][MAX_EVENTS_PER_REQUEST:]
+
+
+async def _append(client: Client, session_id: str, events: list[SessionEvent]) -> None:
+    await api.append_session_events(client, {"events": events}, path={"session_id": session_id})
+
+
+async def _knowledge_for(binding: SessionBinding, conversation: Conversation) -> str | None:
+    turn = conversation["turn"]
+    if binding.user_id != turn["owner_id"]:
+        return await _shared_knowledge(binding.client, conversation)
+    if binding.user_id != conversation["starter_id"]:
+        return None
+    path = {"session_id": binding._session_ids[_thread_id()]}
+    query = turn["question"]["payload"]["text"].strip()[:MAX_QUERY_CHARS]
+    body = {"query": query} if query else {}
+    try:
+        run = await api.create_context_run(binding.client, body, path=path, idempotency_key=turn["context_key"])
+    except ApiError as error:
+        if error.status != 409:
+            raise
+        # The saved delivery is no longer admissible; a new key composes a current one.
+        turn["context_key"] = uuid.uuid4().hex
+        run = await api.create_context_run(binding.client, body, path=path, idempotency_key=turn["context_key"])
+    turn["context_run_id"] = run.data["id"]
+    return run.data.get("rendered")
+
+
+async def _shared_knowledge(client: Client, conversation: Conversation) -> str | None:
+    """Knowledge selected for the turn's owner that the caller may read too."""
+    turn = conversation["turn"]
+    session_id = conversation["participants"][turn["owner_id"]]["session_id"]
+    if not turn["context_run_id"] or not session_id:
+        return None
+    detail = (await api.get_context_run(client, path={"id": turn["context_run_id"]})).data
+    item_ids = list(dict.fromkeys(selection["knowledge_item_id"] for selection in detail["selections"]
+                                  if selection.get("knowledge_item_id")))[:MAX_EXPANDED_ITEMS]
+    if not item_ids:
+        return None
+    expanded = (await api.expand_session_knowledge(client, {"ids": item_ids}, path={"session_id": session_id})).data
+    remaining, sections = detail["run"]["budget_tokens"], []
+    for item in expanded["items"]:
+        if item["status"] == "served" and item["tokens"] <= remaining:
+            remaining -= item["tokens"]
+            revision = item["knowledge"]["current_revision"]
+            sections.append(f"## {revision['title']}\n{revision['body_markdown']}")
+    return "\n\n".join(["# Synveda Knowledge", *sections]) if sections else None
+
+
+def _with_knowledge(messages: Sequence[AnyMessage], knowledge: str | None) -> list[AnyMessage]:
+    if not knowledge:
+        return list(messages)
+    question = max((index for index, message in enumerate(messages) if isinstance(message, HumanMessage)), default=0)
+    return [*messages[:question], HumanMessage(knowledge), *messages[question:]]
+
+
+@contextmanager
+def _outage_tolerated(consequence: str) -> Iterator[None]:
+    try:
+        yield
+    except TransportError as error:
+        if error.kind == "credential":
+            raise
+        logger.warning("Synveda is unreachable (%s): %s", error.kind, consequence)
+    except ApiError as error:
+        if error.status != 429 and error.status < 500:
+            raise
+        logger.warning("Synveda is unavailable (%s): %s", error.status, consequence)
+
+
+def _thread_id() -> str:
+    thread_id = get_config().get("configurable", {}).get("thread_id")
+    if not thread_id:
+        raise SessionRefusedError('Set config["configurable"]["thread_id"]; it names the Session')
+    return str(thread_id)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()

@@ -31,26 +31,28 @@ They also showed that:
 2. Provide agent middleware that does three things:
    - **Name the turn's owner.** Graph state records who asked the question, and the
      question itself. Everything up to the next question belongs to that person, even
-     if summarisation rewrites the history. This needs no I/O. The application names
-     the sender on its own input, or lists this middleware first. Otherwise a failure
-     in another middleware can leave a question with no known sender, and it is not
-     recorded.
+     if summarisation rewrites the history. This needs no I/O. The application lists
+     this middleware first. Otherwise a failure in another middleware can leave a
+     question with no known sender, and it is not recorded.
    - **Supply context.** Before each model call, request a context run for the
      question and add the result to that request. Calls within one turn reuse the
      idempotency key, so they replay one context run. If the gateway says the saved
      delivery is no longer admissible, retry once with a new key.
    - **Record messages.** Around each model call, append new messages to the owner's
      Session. `after_model` can run late when approval middleware pauses the run.
-     Graph state keeps the Session ID and the IDs of unsent messages, so whoever runs
-     the thread next can send what an outage left behind.
+     Graph state keeps the Session ID and the unsent events, because the gateway
+     accepts a repeat only if it is identical. An outage's backlog goes out on that
+     person's next turn.
 3. Expose the same steps as functions for graphs built by hand with `StateGraph`.
 4. In a second slice, provide a read-only `recall` tool over the Session's Knowledge
    query. Its saved result holds at most 32 Knowledge IDs, which the middleware
    expands before each model call for the rest of that turn.
 5. Let a different user resume a paused run:
-   - **Permission.** Before an approved tool runs, send the recorded tool call again
+   - **Permission.** Before an approved tool runs, send the recorded question again
      with the second user's token. The gateway answers that it is a duplicate, or
-     refuses and the run stops.
+     refuses. A refusal is saved as the tool's result, so the refused decision cannot
+     be used by whoever resumes next, and the run then fails. If the gateway is
+     unreachable the tool runs, because the application decides who may approve.
    - **Recording.** The rest of the turn goes to the original user's Session, written
      with the second user's token.
    - **Context.** Graph state keeps only the context run's ID. Read with the second
@@ -124,8 +126,8 @@ owns Session writes, so a co-configured `synveda mcp` runs with `--writes host`
   holds the question, the tool call, its result and the answer. Audit names the
   second user for what they wrote. Their model calls receive the Knowledge both may
   read, and nothing private to either.
-- An approver who may not write to that Session is refused, and the approved tool
-  has not run.
+- An approver who may not write to that Session is refused. The approved tool has
+  not run, and a later approver cannot run the refused person's edit of it.
 - The bearer token appears in no checkpoint or trace. Delivered context appears
   in no checkpoint. The documentation says that traces include it.
 - Interrupted, resumed, failed and restarted runs record each message with a known
@@ -163,12 +165,19 @@ support matrix. Recorded Sessions and Knowledge stay governed.
 
 ## Dependencies
 
-The [Python SDK](ADPT-4.md) must be published before this package can be. Work
-against the source SDK can start now. The documentation must require a checkpointer, or message IDs set by the application.
+The [Python SDK](ADPT-4.md) must be published before this package can be. A
+second user gets no context when trace retention is disabled, because the context run
+then lists no selections.
 
-A second user's context needs the context run detail, which the SDK does not expose
-yet. Its selections are empty when trace retention is disabled, and they then get no
-context.
+`adapters/langgraph` implements scope 1, 2, 5, 6 and 7. `make langgraph-check` and
+`make langgraph-acceptance` pass on LangChain 1.5.2 and LangGraph 1.2.25. Next:
+
+1. Generate a hashed dependency lock and add a CI job. PyPI was unreachable on
+   2026-12-03, so neither exists. The tests ran with `httpx` 0.29.0, not the SDK's
+   pinned 0.28.1, which the installed packages also accept.
+2. Add the functions for `StateGraph`, the `recall` tool, the example and the registry
+   entry.
+3. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write

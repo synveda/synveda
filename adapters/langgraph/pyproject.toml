@@ -1,0 +1,15 @@
+[build-system]
+requires = ["hatchling==1.30.1"]
+build-backend = "hatchling.build"
+
+[project]
+name = "synveda-langgraph"
+version = "0.1.0"
+description = "Governed Synveda context and Session recording for LangGraph agents"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dependencies = ["langchain==1.5.2", "langgraph==1.2.25", "synveda-sdk==0.1.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["synveda_langgraph"]
