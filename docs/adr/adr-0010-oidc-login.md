@@ -114,8 +114,8 @@ Forces at play:
    lines over `jsonwebtoken` + `reqwest`.
 2. **`jsonwebtoken` v9 / `jwt-simple` / `josekit`** — v9 verifies through
    `ring` (licence inadmissible); `josekit` binds OpenSSL (same); pure-Rust
-   `jwt-simple` is viable but `jsonwebtoken` v10's `rust_crypto` backend is
-   the maintained mainstream choice. Chosen: `jsonwebtoken` v10.
+   `jwt-simple` is viable but the `rust_crypto` backend `jsonwebtoken` has had
+   since v10 is the maintained mainstream choice. Chosen: `jsonwebtoken`.
 3. **Custom `tid` claim in dev Rauthy instead of static tenant binding** —
    keeps "tenant from token claims" literal, but forces admin-API
    gymnastics (custom scope + user attribute) into every dev bootstrap and
