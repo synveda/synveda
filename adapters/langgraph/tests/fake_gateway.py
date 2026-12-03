@@ -55,8 +55,9 @@ class FakeGateway:
                               for item, revision in self.context_runs[run_id].items()
                               if principal in self.knowledge[item][0]] + [{"capture_candidate_id": "candidate"}]
                 return httpx.Response(200, json={"selections": selections, "run": {"budget_tokens": 100}})
-            case ["sessions", _, "knowledge-expand"]:
-                return httpx.Response(200, json={"items": [self._expand(principal, item) for item in body["ids"]]})
+            case ["sessions", session_id, "knowledge-expand"]:
+                people = {principal, self.sessions[session_id]["principal_id"]}
+                return httpx.Response(200, json={"items": [self._expand(people, item) for item in body["ids"]]})
         raise AssertionError(f"unexpected request {request.method} {request.url.path}")
 
     def _session(self, session_id):
@@ -80,9 +81,9 @@ class FakeGateway:
         rendered = "\n".join(self.knowledge[item][1] for item in selected)
         return httpx.Response(200, json={"id": key, "rendered": rendered})
 
-    def _expand(self, principal, item):
+    def _expand(self, people, item):
         readers, body = self.knowledge[item]
-        if principal not in readers:
+        if not people <= set(readers):
             return {"id": item, "status": "not_found_at_as_of"}
         return {"id": item, "status": "served", "tokens": 10,
                 "knowledge": {"current_revision": {"id": self.revisions[item], "title": item, "body_markdown": body}}}

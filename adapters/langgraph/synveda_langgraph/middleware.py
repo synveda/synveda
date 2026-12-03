@@ -284,7 +284,7 @@ async def _shared_knowledge(client: Client, conversation: Conversation) -> str |
         if item["status"] != "served":
             continue
         revision = item["knowledge"]["current_revision"]
-        # The turn's owner may not be allowed to read a later revision.
+        # A later revision was never given to the turn's owner.
         if revision["id"] == selected_revisions[item["id"]] and item["tokens"] <= remaining:
             remaining -= item["tokens"]
             # As in the gateway's own block, quoting keeps a body from posing as the text around it.

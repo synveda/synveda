@@ -29,8 +29,8 @@ await agent.ainvoke(
   recorded as a new question.
 - **Approvals.** Another person can resume a paused run with their own
   `SessionBinding`. They need permission to write to the original Session, and the
-  model then sees only Knowledge already given to the person who asked that the approver
-  may read too. If Synveda refuses them or cannot be reached, the tool does not run and
+  model then sees only Knowledge already given to the person who asked, and only while
+  both of them may read it. If Synveda refuses them or cannot be reached, the tool does not run and
   their approval or edit is discarded. A rejection or reply they typed stays in the
   thread, and the model reads it. Your application decides who may resume.
 - **A second person's own question** goes to their own Session, without Knowledge.
