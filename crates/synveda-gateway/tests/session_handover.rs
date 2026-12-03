@@ -54,20 +54,11 @@ async fn shared_and_private_knowledge(world: &World) -> (String, String) {
 }
 
 async fn bobs_private_knowledge(world: &World) {
-    let mut tx = rls::begin_tenant_tx(&world.state.pool, world.tenant_id)
-        .await
-        .expect("tenant transaction");
-    let scope = identities::by_subject(&mut *tx, world.tenant_id, BOB)
-        .await
-        .expect("read identity")
-        .expect("Bob's identity")
-        .scope_id;
-    tx.commit().await.expect("commit read");
     let title = format!("Zephyr {}", distinct_words("bob"));
-    let body = json!({"scope_id": scope, "owner_principal_id": BOB,
+    let body = json!({"scope_id": world.bob_scope, "owner_principal_id": BOB,
         "knowledge_type": "convention", "origin": "authored",
         "content": content(&title, "BOBPRIVATE zephyr", None),
-        "sources": [{"scope_id": scope, "source_type": "manual"}]});
+        "sources": [{"scope_id": world.bob_scope, "source_type": "manual"}]});
     let (status, created) = call(
         &world.app,
         "POST",
@@ -78,8 +69,8 @@ async fn bobs_private_knowledge(world: &World) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let query = json!({"query": "zephyr"});
-    let (_, run) = run_with(world, &world.bob_token, &world.bob_session, "bob", query).await;
+    let (token, session) = (&world.bob_token, &world.bob_session);
+    let run = context_run(world, token, session, "bob", "zephyr", None).await;
     assert!(run.to_string().contains("BOBPRIVATE"), "{run}");
 }
 
@@ -143,8 +134,8 @@ async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
     };
     let (shared, private) = shared_and_private_knowledge(&world).await;
     let session = &world.alice_session;
-    let query = json!({"query": "zephyr"});
-    let (_, run) = run_with(&world, &world.alice_token, session, "context", query).await;
+    let (run, alice_detail) =
+        traverse(&world, &world.alice_token, session, "context", "zephyr").await;
     let run_id = run["id"].as_str().expect("context run id");
 
     let selected = |detail: &Value| -> Vec<String> {
@@ -156,7 +147,7 @@ async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
             .map(str::to_owned)
             .collect()
     };
-    let mut alice_sees = selected(&detail(&world, &world.alice_token, run_id).await);
+    let mut alice_sees = selected(&alice_detail);
     alice_sees.sort();
     let mut both = vec![shared.clone(), private.clone()];
     both.sort();
@@ -197,9 +188,13 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
     let server = tokio::spawn(axum::serve(listener, world.app.clone()).into_future());
 
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let python_path =
+        std::env::join_paths([repo.join("sdks/python"), repo.join("adapters/langgraph")])
+            .expect("Python path");
     let python = std::env::var("SYNVEDA_PYTHON").unwrap_or_else(|_| "python3".to_owned());
     let script = tokio::process::Command::new(python)
         .arg(repo.join("adapters/langgraph/tests/gateway_handover.py"))
+        .env("PYTHONPATH", python_path)
         .env("GATEWAY", gateway)
         .env("WORKSPACE", &world.workspace_id)
         .env("PROJECT", &world.project_id)

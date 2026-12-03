@@ -48,7 +48,7 @@ class FakeGateway:
             case ["sessions", session_id, "events"]:
                 return self._append(session_id, principal, body["events"])
             case ["sessions", session_id, "context-runs"]:
-                return self._compose(principal, request.headers["idempotency-key"], body)
+                return self._compose(principal, request.headers["idempotency-key"])
             case ["context-runs", run_id]:
                 selections = [{"knowledge_item_id": item} for item in self.context_runs[run_id]
                               if principal in self.knowledge[item][0]] + [{"capture_candidate_id": "candidate"}]
@@ -70,13 +70,13 @@ class FakeGateway:
             assert stored == event, "one event ID names two different events"
         return httpx.Response(200, json={})
 
-    def _compose(self, principal, key, body):
+    def _compose(self, principal, key):
         if key in self.inadmissible_keys:
             return httpx.Response(409, json={"kind": "conflict"})
         selected = [item for item, (readers, _) in self.knowledge.items() if principal in readers]
         self.context_runs[key] = selected
         rendered = "\n".join(self.knowledge[item][1] for item in selected)
-        return httpx.Response(200, json={"id": key, "rendered": rendered, "query": body.get("query")})
+        return httpx.Response(200, json={"id": key, "rendered": rendered})
 
     def _expand(self, principal, item):
         readers, body = self.knowledge[item]

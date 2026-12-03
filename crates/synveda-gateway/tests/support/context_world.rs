@@ -138,6 +138,7 @@ pub(crate) struct World {
     pub(crate) app: Router,
     pub(crate) tenant_id: TenantId,
     pub(crate) alice_scope: ScopeId,
+    pub(crate) bob_scope: ScopeId,
     pub(crate) alice_token: String,
     pub(crate) bob_token: String,
     pub(crate) mallory_token: String,
@@ -259,7 +260,7 @@ pub(crate) async fn admitted_world() -> Option<World> {
         .await
         .expect("mint tenant root");
     let alice_scope = seed_identity(&mut tx, tenant_id, ALICE).await;
-    seed_identity(&mut tx, tenant_id, BOB).await;
+    let bob_scope = seed_identity(&mut tx, tenant_id, BOB).await;
     seed_identity(&mut tx, tenant_id, MALLORY).await;
     seed_grant(&mut tx, tenant_id, root.id, ALICE, RoleKey::Administrator).await;
     configuration_support::bind_pack(&mut tx, tenant_id, root.id, synveda_policy::STANDARD).await;
@@ -347,6 +348,7 @@ pub(crate) async fn admitted_world() -> Option<World> {
         app,
         tenant_id,
         alice_scope,
+        bob_scope,
         alice_token,
         bob_token,
         mallory_token,

@@ -70,24 +70,8 @@ They also showed that:
    `plugin` and `mcp` connections, so this needs an ADR-0098 amendment that adds
    a kind for libraries.
 
-Intended use. Names are provisional:
-
-```python
-agent = create_agent(
-    model, tools,
-    middleware=[SynvedaMiddleware()],
-    context_schema=SessionBinding,
-    checkpointer=checkpointer,
-)
-await agent.ainvoke(
-    {"messages": [("user", "What is our FX settlement cut-off?")]},
-    {"configurable": {"thread_id": "t-123"}},
-    context=SessionBinding(client=user_client, user_id=user_id, workspace_id=workspace_id),
-)
-```
-
-`user_client` is a `synveda.Client` built with the end user's bearer provider.
-`user_id` is their token subject. It names the turn's owner even when the gateway is
+The [adapter README](../../adapters/langgraph/README.md) shows the intended use.
+`user_id` is the token subject. It names the turn's owner even when the gateway is
 unreachable, and is checked against the principal of any Session opened for them. An
 approver resumes the thread with their own `SessionBinding`.
 
@@ -176,7 +160,10 @@ The SDK job in CI runs its tests and the real-gateway test. Next:
 1. Add the runnable example, then the `recall` tool, the functions for `StateGraph` and
    the registry entry.
 2. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
-3. Bound the unsent backlog.
+3. Bound the unsent backlog, and wait out an outage once per run instead of at each call.
+
+Two gateway changes would remove workarounds in the adapter: an outcome per event for
+erased content, and a rendered, budgeted block from Knowledge expansion.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write

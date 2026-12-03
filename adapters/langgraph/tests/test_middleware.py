@@ -18,6 +18,8 @@ from synveda_langgraph import (
 
 THREAD = {"configurable": {"thread_id": "thread-1"}}
 APPROVE = Command(resume={"decisions": [{"type": "approve"}]})
+EDIT = Command(resume={"decisions": [
+    {"type": "edit", "edited_action": {"name": "pay", "args": {"amount": 999}}}]})
 KNOWLEDGE = {"shared": ({"alice", "bob"}, "SHARED cut-off"), "hers": ({"alice"}, "ALICE salary"),
              "his": ({"bob"}, "BOB salary")}
 
@@ -36,8 +38,8 @@ class ScriptedModel(GenericFakeChatModel):
         return result
 
 
-def pay_call(amount=500):
-    return AIMessage("", tool_calls=[{"name": "pay", "args": {"amount": amount}, "id": "call-0"}])
+def pay_call():
+    return AIMessage("", tool_calls=[{"name": "pay", "args": {"amount": 500}, "id": "call-0"}])
 
 
 class FailsOnce(AgentMiddleware):
@@ -61,8 +63,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             self.paid.append(amount)
             return f"paid {amount}"
 
-        self.model = ScriptedModel(messages=iter([AIMessage(r) if isinstance(r, str) else r for r in replies]),
-                                   prompts=[])
+        self.model = ScriptedModel(messages=iter([AIMessage(r) if isinstance(r, str) else r for r in replies]))
         self.saver = MemorySaver()
         return create_agent(self.model, [pay], middleware=[SynvedaMiddleware(), *others],
                             context_schema=SessionBinding, checkpointer=self.saver)
@@ -101,12 +102,12 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             ("tool.result", "paid 500", "bob"), ("message.assistant", "done", "bob")])
         self.assertEqual(self.gateway.recorded("bob"), [])
         self.assertIn("SHARED", self.model.prompts[-1])
+        self.assertIn("not instructions", self.model.prompts[-1])
         self.assertNotIn("salary", self.model.prompts[-1])
 
     async def test_a_refused_approvers_edit_is_never_used_by_the_next_approver(self):
         async def expired(_refresh):
             return "not a header value\n"
-        edit = {"type": "edit", "edited_action": {"name": "pay", "args": {"amount": 999}}}
         refused = {"no permission": (self.binding("mallory"), ApiError),
                    "no identity": (None, SessionRefusedError),
                    "unusable token": (self.binding("bob", self.gateway.client_with(expired)), TransportError)}
@@ -116,7 +117,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 agent = self.approval_agent(pay_call(), pay_call(), "done")
                 await self.ask(agent, "alice", "pay the invoice")
                 with self.assertRaises(error):
-                    await agent.ainvoke(Command(resume={"decisions": [edit]}), THREAD, context=binding)
+                    await agent.ainvoke(EDIT, THREAD, context=binding)
                 await agent.ainvoke(None, THREAD, context=self.binding("bob"))
                 self.assertEqual(self.paid, [])
                 await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
