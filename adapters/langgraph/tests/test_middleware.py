@@ -160,6 +160,37 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([text for _, text, _ in self.gateway.recorded("alice")],
                          ["pay the invoice", '{"amount": 500}', "paid 500", "done", "hello", "back"])
 
+    async def test_an_erased_event_is_left_out_and_the_rest_are_recorded(self):
+        agent = self.agent(pay_call(), "done", "back", "later")
+        self.gateway.reachable = False
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.reachable = True
+        self.gateway.erased_texts.add("paid 500")
+        with self.assertLogs("synveda_langgraph", "WARNING") as logs:
+            await self.ask(agent, "alice", "hello")
+        self.assertNotIn("paid 500", "".join(logs.output))
+        await self.ask(agent, "alice", "bye")
+        self.assertEqual([text for _, text, _ in self.gateway.recorded("alice")],
+                         ["pay the invoice", '{"amount": 500}', "done", "hello", "back", "bye", "later"])
+
+    async def test_a_session_ended_before_approval_fails_the_run_and_drops_nothing(self):
+        agent = self.approval_agent(pay_call(), "never")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.status = "ended"
+        with self.assertRaisesRegex(SessionRefusedError, "ended"):
+            await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+        self.assertEqual(self.paid, [])
+        state = (await agent.aget_state(THREAD)).values
+        unsent = state["synveda_conversation"]["participants"]["alice"]["unsent"]
+        self.assertEqual([event["event_type"] for event in unsent], ["tool.result"])
+
+    async def test_another_person_cannot_approve_once_the_question_is_erased(self):
+        agent = self.approval_agent(pay_call(), "not paid")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.erased_texts.add("pay the invoice")
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+        self.assertEqual(self.paid, [])
+
     async def test_a_question_survives_a_failure_in_later_middleware(self):
         agent = self.agent("answer", "later", others=[FailsOnce()])
         with self.assertRaises(RuntimeError):

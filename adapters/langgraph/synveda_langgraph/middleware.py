@@ -194,9 +194,13 @@ async def _open_session(binding: SessionBinding, thread_id: str) -> str:
         "client_name": CLIENT_NAME, "external_session_id": thread_id}, idempotency_key=key)).data
     if session["principal_id"] != binding.user_id:
         raise SessionRefusedError("The bearer token does not belong to the user named in the SessionBinding")
+    _require_active(session)
+    return session["id"]
+
+
+def _require_active(session: Mapping[str, Any]) -> None:
     if session["status"] != "active":
         raise SessionRefusedError(f"The Session for this thread is {session['status']}; start a new thread")
-    return session["id"]
 
 
 async def _require_session_write(binding: SessionBinding, conversation: Conversation) -> None:
@@ -214,8 +218,27 @@ async def _require_session_write(binding: SessionBinding, conversation: Conversa
 
 async def _send_events(client: Client, participant: Participant) -> None:
     while participant["session_id"] and participant["unsent"]:
-        await _append(client, participant["session_id"], participant["unsent"][:MAX_EVENTS_PER_REQUEST])
+        batch = participant["unsent"][:MAX_EVENTS_PER_REQUEST]
+        try:
+            await _append(client, participant["session_id"], batch)
+        except ApiError as error:
+            if error.status != 409:
+                raise
+            await _send_singly(client, participant["session_id"], batch)
         participant["unsent"] = participant["unsent"][MAX_EVENTS_PER_REQUEST:]
+
+
+async def _send_singly(client: Client, session_id: str, events: list[SessionEvent]) -> None:
+    """Leaves out events the gateway refuses for good, such as erased content."""
+    for event in events:
+        try:
+            await _append(client, session_id, [event])
+        except ApiError as error:
+            if error.status != 409:
+                raise
+            # A closed Session also answers 409, and then nothing may be left out.
+            _require_active((await api.get_session(client, path={"session_id": session_id})).data)
+            logger.warning("Synveda refused one %s event, so it is not recorded", event["event_type"])
 
 
 async def _append(client: Client, session_id: str, events: list[SessionEvent]) -> None:

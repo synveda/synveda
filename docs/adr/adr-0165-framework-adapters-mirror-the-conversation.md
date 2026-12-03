@@ -88,7 +88,9 @@ and still choose per SDK.
    message ID, the adapter assigns one and keeps it with the message.
 7. **Failures are visible.** A refused identity or permission fails the run. An
    unreachable gateway means no Synveda context and a warning, with recording
-   retried on that person's next turn. There is no local memory fallback.
+   retried on that person's next turn. A message the gateway refuses for good, such as
+   erased content, is left out with a warning while the Session is open. There is no
+   local memory fallback.
 
 ## Options considered
 

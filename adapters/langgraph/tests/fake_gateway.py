@@ -11,7 +11,7 @@ class FakeGateway:
         self.writers = {"alice", "bob"}
         self.sessions, self.events, self.context_runs = {}, {}, {}
         self.reachable = True
-        self.inadmissible_keys = set()
+        self.inadmissible_keys, self.erased_texts = set(), set()
         self.status = "active"
 
     def client(self, principal):
@@ -41,8 +41,10 @@ class FakeGateway:
         match parts:
             case ["sessions"]:
                 session_id = f"{principal}:{body['external_session_id']}"
-                session = {"id": session_id, "principal_id": principal, "status": self.status}
-                return httpx.Response(200, json=self.sessions.setdefault(session_id, session))
+                self.sessions[session_id] = {"id": session_id, "principal_id": principal}
+                return self._session(session_id)
+            case ["sessions", session_id]:
+                return self._session(session_id)
             case ["sessions", session_id, "events"]:
                 return self._append(session_id, principal, body["events"])
             case ["sessions", session_id, "context-runs"]:
@@ -55,12 +57,17 @@ class FakeGateway:
                 return httpx.Response(200, json={"items": [self._expand(principal, item) for item in body["ids"]]})
         raise AssertionError(f"unexpected request {request.method} {request.url.path}")
 
+    def _session(self, session_id):
+        return httpx.Response(200, json={**self.sessions[session_id], "status": self.status})
+
     def _append(self, session_id, principal, events):
+        if self.status != "active" or any(_text(event["payload"]) in self.erased_texts for event in events):
+            return httpx.Response(409, json={"kind": "conflict"})
         held = self.events.setdefault(session_id, {})
         for event in events:
             stored, _ = held.setdefault(event["client_event_id"], (event, principal))
-            if stored != event:
-                return httpx.Response(409, json={"kind": "conflict"})
+            # The gateway answers 409, which the adapter would take for erased content.
+            assert stored == event, "one event ID names two different events"
         return httpx.Response(200, json={})
 
     def _compose(self, principal, key, body):

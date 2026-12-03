@@ -33,9 +33,19 @@ await agent.ainvoke(
 - **Outages.** The run continues without Knowledge, logs a warning and sends the
   missing events on that person's next turn. Each model or tool call waits up to the
   client's `timeout`, so set a short one.
+- **Erased content.** A message the gateway refuses because it was erased is left out
+  with a warning. If it is the question being answered, only the person who asked can
+  approve that turn's tools.
 - **Ending a Session.** `recorded_session_id(state.values, user_id)` returns the
   Session for Capture or for ending it. A thread whose Session has ended is refused.
 - **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice.
 
-Run `make langgraph-check`, or `make langgraph-acceptance` for the test against a
-real gateway. Both need `SYNVEDA_PYTHON` to name a Python with the pinned versions.
+To run the tests from the repository root:
+
+```sh
+python3 -m venv adapters/langgraph/.venv
+adapters/langgraph/.venv/bin/python -m pip install --require-hashes -r adapters/langgraph/requirements.lock
+make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
+```
+
+`make langgraph-acceptance`, with the same `SYNVEDA_PYTHON`, tests against a real gateway.

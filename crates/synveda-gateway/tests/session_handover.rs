@@ -101,6 +101,11 @@ async fn a_member_may_append_to_anothers_session_under_their_own_name() {
         append(&world, &world.bob_token, "call-1", "2026-12-03T10:00:01Z").await;
     assert_eq!(status, StatusCode::CONFLICT, "{changed}");
 
+    let path = format!("/v1/sessions/{}", world.alice_session);
+    let (status, session) = call(&world.app, "GET", &path, &world.bob_token, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    assert_eq!(session["status"], "active");
+
     let (status, answered) = append(&world, &world.bob_token, "call-2", OCCURRED_AT).await;
     assert_eq!(status, StatusCode::OK, "{answered}");
     assert_eq!(answered["appended"], 1);
