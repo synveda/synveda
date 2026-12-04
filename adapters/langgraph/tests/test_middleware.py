@@ -2,7 +2,13 @@ import unittest
 
 from fake_gateway import FakeGateway
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, SummarizationMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    HumanInTheLoopMiddleware,
+    ModelCallLimitMiddleware,
+    SummarizationMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain.tools import tool
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -56,8 +62,8 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.gateway = FakeGateway(KNOWLEDGE)
         self.paid = []
 
-    def agent(self, *replies, others=()):
-        @tool
+    def agent(self, *replies, others=(), return_direct=False):
+        @tool(return_direct=return_direct)
         async def pay(amount: int) -> str:
             """Pay an invoice."""
             self.paid.append(amount)
@@ -68,8 +74,9 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         return create_agent(self.model, [pay], middleware=[SynvedaMiddleware(), *others],
                             context_schema=SessionBinding, checkpointer=self.saver)
 
-    def approval_agent(self, *replies):
-        return self.agent(*replies, others=[HumanInTheLoopMiddleware(interrupt_on={"pay": True})])
+    def approval_agent(self, *replies, others=(), **options):
+        approval = HumanInTheLoopMiddleware(interrupt_on={"pay": True})
+        return self.agent(*replies, others=[approval, *others], **options)
 
     def binding(self, user, client=None):
         return SessionBinding(client=client or self.gateway.client(user), user_id=user, workspace_id="w")
@@ -129,6 +136,28 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.paid, [])
                 await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
                 self.assertEqual(self.paid, [500])
+
+    async def test_a_tool_result_is_recorded_when_no_model_call_follows(self):
+        endings = {"returns directly": {"return_direct": True},
+                   "model call limit": {"others": [ModelCallLimitMiddleware(run_limit=1)]},
+                   "tool call limit": {"others": [ToolCallLimitMiddleware(run_limit=0, exit_behavior="end")]}}
+        for ending, options in endings.items():
+            with self.subTest(ending):
+                self.gateway = FakeGateway(KNOWLEDGE)
+                await self.ask(self.agent(pay_call(), **options), "alice", "pay the invoice")
+                self.assertEqual([event_type for event_type, _, _ in self.gateway.recorded("alice")],
+                                 ["message.user", "tool.invoked", "tool.result"])
+
+    async def test_a_refused_approver_fails_the_run_when_no_model_call_follows(self):
+        for options in ({"return_direct": True}, {"others": [ModelCallLimitMiddleware(thread_limit=1)]}):
+            with self.subTest(options):
+                self.gateway = FakeGateway(KNOWLEDGE)
+                agent = self.approval_agent(pay_call(), **options)
+                await self.ask(agent, "alice", "pay the invoice")
+                with self.assertRaises(ApiError):
+                    await agent.ainvoke(EDIT, THREAD, context=self.binding("mallory"))
+                await agent.ainvoke(None, THREAD, context=self.binding("bob"))
+                self.assertEqual(self.paid, [])
 
     async def test_an_approver_who_cannot_be_checked_is_refused(self):
         for reachable_at_question, reachable_at_approval in ((True, False), (False, True)):
@@ -241,10 +270,10 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                          ["pay the invoice", '{"amount": 500}', "paid 500", "done"])
         self.assertEqual(self.gateway.recorded("bob"), [])
 
-    async def test_an_inadmissible_delivery_is_composed_again(self):
+    async def test_a_delivery_revised_since_the_question_is_composed_again(self):
         agent = self.approval_agent(pay_call(), "done")
         await self.ask(agent, "alice", "pay the invoice")
-        self.gateway.inadmissible_keys.update(self.gateway.context_runs)
+        self.gateway.revisions["shared"] = "revision-2"
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
         self.assertIn("SHARED", self.model.prompts[-1])
 

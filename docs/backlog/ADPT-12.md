@@ -40,6 +40,7 @@ They also showed that:
      delivery is no longer admissible, retry once with a new key.
    - **Record messages.** Around each model call, append new messages to the owner's
      Session. `after_model` can run late when approval middleware pauses the run.
+     When the run ends, append what is left, because a tool result can be the last message.
      Graph state keeps the Session ID and the unsent events, because the gateway
      accepts a repeat only if it is identical. An outage's backlog goes out on that
      person's next turn.

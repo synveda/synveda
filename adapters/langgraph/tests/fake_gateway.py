@@ -12,7 +12,7 @@ class FakeGateway:
         self.writers = {"alice", "bob"}
         self.sessions, self.events, self.context_runs = {}, {}, {}
         self.reachable = True
-        self.inadmissible_keys, self.erased_texts = set(), set()
+        self.erased_texts = set()
         self.status = "active"
 
     def client(self, principal):
@@ -73,10 +73,10 @@ class FakeGateway:
         return httpx.Response(200, json={})
 
     def _compose(self, principal, key):
-        if key in self.inadmissible_keys:
+        current = {item: self.revisions[item] for item, (readers, _) in self.knowledge.items() if principal in readers}
+        selected = self.context_runs.setdefault(key, current)
+        if not selected.items() <= current.items():
             return httpx.Response(409, json={"kind": "conflict"})
-        selected = {item: self.revisions[item] for item, (readers, _) in self.knowledge.items() if principal in readers}
-        self.context_runs[key] = selected
         rendered = "\n".join(self.knowledge[item][1] for item in selected)
         return httpx.Response(200, json={"id": key, "rendered": rendered})
 

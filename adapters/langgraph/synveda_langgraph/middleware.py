@@ -114,12 +114,10 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
         if conversation is None:
             return await handler(request)
         binding, turn = _binding(request.runtime), conversation["turn"]
-        participant = conversation["participants"][turn["owner_id"]]
+        participant = _turn_owner(conversation)
         knowledge, reachable = None, False
         with _outage_tolerated("this model call has no Synveda context"):
-            if binding.user_id == turn["owner_id"]:
-                participant["session_id"] = await _own_session_id(binding)
-            await _send_events(binding.client, participant)
+            await _record_turn(binding, conversation)
             knowledge = await _knowledge_for(binding, conversation)
             reachable = True
 
@@ -151,18 +149,32 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
                                    status="error")
         return await handler(request)
 
+    async def aafter_agent(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
+        conversation = _with_tool_results(state)
+        if conversation is None or not _turn_owner(conversation)["unsent"]:
+            return None
+        # A run can end without another model call, which would have recorded the last tool
+        # result and failed for a person who was refused.
+        with _outage_tolerated("the rest of this turn will be recorded later"):
+            await _record_turn(_binding(runtime), conversation)
+        return {STATE_KEY: conversation}
+
+
+def _turn_owner(conversation: Conversation) -> Participant:
+    return conversation["participants"][conversation["turn"]["owner_id"]]
+
 
 def _with_tool_results(state: SynvedaState) -> Conversation | None:
     conversation = copy.deepcopy(state.get(STATE_KEY))
     if conversation is None:
         return None
     turn = conversation["turn"]
-    # Some providers reuse tool call IDs, so only results after the latest reply count.
-    since_reply = takewhile(lambda message: not isinstance(message, AIMessage), reversed(state["messages"]))
-    results = [message for message in since_reply
+    # Some providers reuse tool call IDs, so only results after the latest calls count.
+    since_calls = takewhile(lambda message: not (isinstance(message, AIMessage) and message.tool_calls),
+                            reversed(state["messages"]))
+    results = [message for message in since_calls
                if isinstance(message, ToolMessage) and message.tool_call_id in turn["open_call_ids"]][::-1]
-    conversation["participants"][turn["owner_id"]]["unsent"] += [
-        tool_result_event(message, _now()) for message in results]
+    _turn_owner(conversation)["unsent"] += [tool_result_event(message, _now()) for message in results]
     answered = {message.tool_call_id for message in results}
     turn["open_call_ids"] = [call_id for call_id in turn["open_call_ids"] if call_id not in answered]
     return conversation
@@ -209,11 +221,18 @@ async def _require_session_write(binding: SessionBinding, conversation: Conversa
         with _outage_tolerated("the tool runs without an identity check"):
             await _own_session_id(binding)
         return
-    session_id = conversation["participants"][turn["owner_id"]]["session_id"]
+    session_id = _turn_owner(conversation)["session_id"]
     if session_id is None:
         raise SessionRefusedError("No Session was opened for the person who asked")
     # The question is already recorded, so this only asks whether the caller may write.
     await _append(binding.client, session_id, [turn["question"]])
+
+
+async def _record_turn(binding: SessionBinding, conversation: Conversation) -> None:
+    participant = _turn_owner(conversation)
+    if binding.user_id == conversation["turn"]["owner_id"]:
+        participant["session_id"] = await _own_session_id(binding)
+    await _send_events(binding.client, participant)
 
 
 async def _send_events(client: Client, participant: Participant) -> None:
@@ -251,7 +270,7 @@ async def _knowledge_for(binding: SessionBinding, conversation: Conversation) ->
         return await _shared_knowledge(binding.client, conversation)
     if binding.user_id != conversation["starter_id"]:
         return None
-    path = {"session_id": conversation["participants"][turn["owner_id"]]["session_id"]}
+    path = {"session_id": _turn_owner(conversation)["session_id"]}
     query = turn["question"]["payload"]["text"].strip()[:MAX_QUERY_CHARS]
     body = {"query": query} if query else {}
     try:
@@ -269,7 +288,7 @@ async def _knowledge_for(binding: SessionBinding, conversation: Conversation) ->
 async def _shared_knowledge(client: Client, conversation: Conversation) -> str | None:
     """Knowledge already given to the turn's owner that the caller may read too."""
     turn = conversation["turn"]
-    session_id = conversation["participants"][turn["owner_id"]]["session_id"]
+    session_id = _turn_owner(conversation)["session_id"]
     if not turn["context_run_id"] or not session_id:
         return None
     detail = (await api.get_context_run(client, path={"id": turn["context_run_id"]})).data
