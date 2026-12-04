@@ -45,7 +45,27 @@ await agent.ainvoke(
   Session for Capture or for ending it. A thread whose Session has ended is refused.
 - **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice.
 
-To run the tests from the repository root:
+## Example
+
+`example.py` holds one conversation, then offers what was said for review. Run it from the
+repository root after `synveda login`, with the virtual environment below and your model
+provider's LangChain package installed in it.
+
+```sh
+export PYTHONPATH=sdks/python:adapters/langgraph
+export MODEL=provider:model   # as LangChain's init_chat_model takes it
+synveda setup                 # lists your projects
+adapters/langgraph/.venv/bin/python adapters/langgraph/example.py PROJECT_ID \
+  "We decided that the FX settlement cut-off is 16:00 London time."
+```
+
+Accept the decision in **New Learnings** in the console. Then run it again, as a new
+conversation, with "When is our FX settlement cut-off?". The model is given the decision
+without calling a tool.
+
+## Tests
+
+From the repository root:
 
 ```sh
 python3 -m venv adapters/langgraph/.venv

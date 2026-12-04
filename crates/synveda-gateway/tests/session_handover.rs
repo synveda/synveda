@@ -1,7 +1,9 @@
-//! A second person continues a Session someone else opened.
+//! A Session continued by a second person, and Knowledge carried into a later one.
 #[path = "support/context_world.rs"]
 mod context_world;
 use context_world::*;
+use synveda_ingest::capture_worker;
+use synveda_ingest::extraction::{AnyExtractor, DeterministicExtractor};
 
 const OCCURRED_AT: &str = "2026-12-03T10:00:00.123456Z";
 
@@ -243,15 +245,7 @@ async fn nothing_is_served_to_another_in_a_session_no_person_opened() {
     }
 }
 
-#[tokio::test]
-#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
-async fn a_langgraph_thread_passes_between_people_on_one_session() {
-    let _guard = serial().await;
-    let world = admitted_world()
-        .await
-        .expect("acceptance requires the database fixture");
-    shared_and_private_knowledge(&world).await;
-    bobs_private_knowledge(&world).await;
+async fn run_langgraph(world: &World, script: &str, env: &[(&str, &str)]) -> Value {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind gateway");
@@ -263,8 +257,8 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
         std::env::join_paths([repo.join("sdks/python"), repo.join("adapters/langgraph")])
             .expect("Python path");
     let python = std::env::var("SYNVEDA_PYTHON").unwrap_or_else(|_| "python3".to_owned());
-    let script = tokio::process::Command::new(python)
-        .arg(repo.join("adapters/langgraph/tests/gateway_handover.py"))
+    let run = tokio::process::Command::new(python)
+        .arg(repo.join("adapters/langgraph/tests").join(script))
         .env("PYTHONPATH", python_path)
         .env("GATEWAY", gateway)
         .env("WORKSPACE", &world.workspace_id)
@@ -275,16 +269,29 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
             ("MALLORY_ID", MALLORY),
             ("MALLORY_TOKEN", &world.mallory_token),
         ])
+        .envs(env.iter().copied())
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(Duration::from_secs(60), script)
+    let output = tokio::time::timeout(Duration::from_secs(60), run)
         .await
         .expect("LangGraph deadline")
         .expect("run LangGraph");
     server.abort();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    let result: Value = serde_json::from_slice(&output.stdout).expect("LangGraph result");
+    serde_json::from_slice(&output.stdout).expect("LangGraph result")
+}
+
+#[tokio::test]
+#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
+async fn a_langgraph_thread_passes_between_people_on_one_session() {
+    let _guard = serial().await;
+    let world = admitted_world()
+        .await
+        .expect("acceptance requires the database fixture");
+    shared_and_private_knowledge(&world).await;
+    bobs_private_knowledge(&world).await;
+    let result = run_langgraph(&world, "gateway_handover.py", &[]).await;
 
     assert_eq!(result["refused"], "policy_denied");
     assert_eq!(result["paid"], json!([500]));
@@ -328,4 +335,58 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
         "message.assistant",
     ];
     assert_eq!(recorded, refused_then_approved);
+}
+
+async fn run_capture(world: &World) {
+    let deps = capture_worker::Deps {
+        pool: world.state.pool.clone(),
+        pdp: Arc::clone(&world.state.pdp),
+        extractor: Arc::new(AnyExtractor::Deterministic(DeterministicExtractor::new())),
+    };
+    let config = capture_worker::Config::default();
+    let summary = capture_worker::sweep_tenant_once(&deps, &config, world.tenant_id)
+        .await
+        .expect("capture sweep");
+    assert!(summary.completed > 0, "{summary:?}");
+}
+
+/// Accepts the candidate with exactly this text and returns its published `item@revision`.
+async fn accept_candidate(world: &World, text: &str) -> String {
+    let (app, token) = (&world.app, &world.alice_token);
+    let path = "/v1/capture-candidates?limit=200";
+    let (status, listed) = call(app, "GET", path, token, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let candidate = listed["candidates"]
+        .as_array()
+        .expect("candidates")
+        .iter()
+        .find(|candidate| candidate["content"]["body_markdown"] == text)
+        .expect("a candidate for what the person said");
+    let id = candidate["id"].as_str().expect("candidate id");
+    let path = format!("/v1/capture-candidates/{id}/accept");
+    let (status, accepted) = call(app, "POST", &path, token, Some("accept"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    let published = &accepted["candidate"];
+    let item = published["resulting_knowledge_item_id"].as_str();
+    let revision = published["resulting_revision_id"].as_str();
+    format!("{}@{}", item.expect("item"), revision.expect("revision"))
+}
+
+#[tokio::test]
+#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
+async fn a_later_langgraph_thread_receives_what_an_earlier_one_taught() {
+    let _guard = serial().await;
+    let world = admitted_world()
+        .await
+        .expect("acceptance requires the database fixture");
+    let decision = "We decided that the FX settlement cut-off is 16:00 London time.";
+    run_langgraph(&world, "gateway_example.py", &[("MESSAGE", decision)]).await;
+    run_capture(&world).await;
+    let published = accept_candidate(&world, decision).await;
+
+    let question = [("MESSAGE", "When is our FX settlement cut-off?")];
+    let result = run_langgraph(&world, "gateway_example.py", &question).await;
+    let prompt = result["prompt"].as_str().expect("prompt");
+    assert!(prompt.contains(decision), "{prompt}");
+    assert!(prompt.contains(&published), "{prompt}");
 }

@@ -156,11 +156,12 @@ The [Python SDK](ADPT-4.md) must be published before this package can be. A
 second user gets no context when trace retention is disabled, because the context run
 then lists no selections.
 
-`adapters/langgraph` implements scope 1, 2, 5, 6 and 7, with a hashed dependency lock.
-The SDK job in CI runs its tests and the real-gateway test. Next:
+`adapters/langgraph` implements scope 1, 2, 5, 6 and 7, with a hashed dependency lock and
+a runnable example. The SDK job in CI runs its tests and, with a scripted model, the
+real-gateway tests and the example. Next:
 
-1. Add the runnable example, then the `recall` tool, the functions for `StateGraph` and
-   the registry entry.
+1. Run the example with a live model. Add the `recall` tool, then the functions for
+   `StateGraph` and the registry entry.
 2. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
 3. Bound the unsent backlog, and wait out an outage once per run instead of at each call.
 
