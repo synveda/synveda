@@ -38,12 +38,11 @@ ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
 
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-17-pgvector=0.8.7-1.pgdg12+1; \
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    set -eux; \
+    /run/install-pgdg-packages postgresql-17-pgvector=0.8.7-1.pgdg12+1; \
     test -x /usr/bin/timeout; \
-    install -d -m 0555 /usr/local/share/synveda; \
-    rm -rf /var/lib/apt/lists/*
+    install -d -m 0555 /usr/local/share/synveda;
 
 COPY --chmod=0555 deploy/compose/postgres/synveda-database-bootstrap /usr/local/bin/synveda-database-bootstrap
 RUN mkdir -p /usr/share/licenses/synveda \
@@ -90,12 +89,11 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends pgbackrest=2.59.1-1.pgdg12+1; \
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    set -eux; \
+    /run/install-pgdg-packages pgbackrest=2.59.1-1.pgdg12+1; \
     test "$(pgbackrest version)" = 'pgBackRest 2.59.1'; \
-    test -s /usr/share/doc/pgbackrest/copyright; \
-    rm -rf /var/lib/apt/lists/*
+    test -s /usr/share/doc/pgbackrest/copyright
 COPY --chmod=0555 deploy/compose/postgres/synveda-pgbackrest-entrypoint /usr/local/bin/synveda-pgbackrest-entrypoint
 COPY --chmod=0555 deploy/compose/postgres/synveda-pgbackrest-repository /usr/local/bin/synveda-pgbackrest-repository
 
@@ -269,15 +267,10 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-# PGDG's main repository keeps only recent builds; its HTTPS-only archive keeps this one.
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates; \
-    sed -i 's|http://apt.postgresql.org/pub/repos/apt bookworm-pgdg |https://apt-archive.postgresql.org/pub/repos/apt bookworm-pgdg-archive |' /etc/apt/sources.list.d/pgdg.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends --allow-downgrades postgresql-17-pgvector=0.8.6-1.pgdg12+2; \
-    test "$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' postgresql-17-pgvector)" = 'ii  0.8.6-1.pgdg12+2'; \
-    rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    set -eux; \
+    /run/install-pgdg-packages postgresql-17-pgvector=0.8.6-1.pgdg12+2; \
+    test "$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' postgresql-17-pgvector)" = 'ii  0.8.6-1.pgdg12+2'
 
 # PostgreSQL-major compatibility fixtures. Each stage is a current
 # official server image of one major plus that major's genuine PGDG pgvector
@@ -296,10 +289,8 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-14-pgvector=0.8.7-1.pgdg12+1; \
-    rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    /run/install-pgdg-packages postgresql-14-pgvector=0.8.7-1.pgdg12+1
 
 FROM postgres:15.19-bookworm@sha256:d4a8e1f88f475ee3e0137fa89d21ebc59f6c6ab16bf369ee92907607cc3455ae AS postgres-15-fixture
 ARG HTTP_PROXY
@@ -314,10 +305,8 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-15-pgvector=0.8.7-1.pgdg12+1; \
-    rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    /run/install-pgdg-packages postgresql-15-pgvector=0.8.7-1.pgdg12+1
 
 FROM postgres:16.15-bookworm@sha256:0ea6700a3b4f0ae6ce746519073558aed4d88a79d8d07622a9a644946c7319c4 AS postgres-16-fixture
 ARG HTTP_PROXY
@@ -332,10 +321,8 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-16-pgvector=0.8.7-1.pgdg12+1; \
-    rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    /run/install-pgdg-packages postgresql-16-pgvector=0.8.7-1.pgdg12+1
 
 # PostgreSQL 17 reuses the bundled reference server; its bootstrap command is
 # present but never invoked by this fixture.
@@ -366,10 +353,8 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-18-pgvector=0.8.7-1.pgdg12+1; \
-    rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
+    /run/install-pgdg-packages postgresql-18-pgvector=0.8.7-1.pgdg12+1
 
 # Default final stage for development, reference, tests and release builds.
 # Database creation and extensions always use the reviewed bootstrap command;
