@@ -54,7 +54,8 @@ Measured inputs (2026-10-21):
    role and local reset create or verify pgvector **0.8.7**. Every per-major
    fixture installs the genuine PGDG 0.8.7 package. The CNPG base moves to the
    measured image above. Package and image pins stay readable and
-   digest-bound.
+   digest-bound. Since 2026-12-04, image builds install PGDG packages from
+   PostgreSQL's apt archive, because its main repository drops older builds.
 2. **Two new measured profiles.** Add `vector` 0.8.7 on 14–16 and on 17–18
    with the digests above. Every earlier row, bound, owner/role/schema proof and
    byte-pinned migration is unchanged. No schema migration is needed: the

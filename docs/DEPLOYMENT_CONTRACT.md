@@ -556,9 +556,10 @@ update is a deliberate DBA action that only adds comments.
      contains ADR-0153. Its PostgreSQL image carries PGDG 0.8.7, and
      recreating the container or pod is the restart.
    - A server you manage: install `postgresql-<major>-pgvector=0.8.7-1.pgdg12+1`
-     (or your distribution's verified 0.8.7 build), then restart PostgreSQL. A
-     reload is not enough: a running backend keeps the old library mapped
-     until it exits.
+     (or your distribution's verified 0.8.7 build), then restart PostgreSQL. If
+     PostgreSQL's main apt repository no longer lists that build, use its
+     [archive](https://apt-archive.postgresql.org/). A reload is not enough: a
+     running backend keeps the old library mapped until it exits.
    - A managed provider: apply the provider's extension or minor update, and
      get its statement that the native library is 0.8.7 or a verifiable
      backport.
