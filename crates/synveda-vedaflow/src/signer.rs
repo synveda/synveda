@@ -136,7 +136,7 @@ impl CommitSigner for Ed25519Signer {
 
     fn sign(&self, hash: CommitHash) -> Option<CommitSignature> {
         Some(CommitSignature {
-            signature: self.key.sign(hash.as_slice()).to_vec(),
+            signature: self.key.sign(hash.as_slice()).to_bytes().to_vec(),
             key_id: self.key_id.clone(),
         })
     }
@@ -210,6 +210,19 @@ mod tests {
             &signed.signature,
             &other.verifying_key()
         ));
+    }
+
+    // Signed by ed25519-dalek 2.2.0; commits hold signatures for as long as they exist.
+    #[test]
+    fn a_stored_signature_still_verifies() {
+        let halves = [
+            "9bbd1da548b34f0dfca2ce5d7b387ae87afeab15385008b4b7f442b13b9cb842",
+            "c496e7f6594af78322cf4dc40871feecd493c2027b89e3c73cfcd028b370810a",
+        ];
+        let stored = halves.map(|half| decode_hex_32(half).unwrap()).concat();
+        let signer = Ed25519Signer::new(SEED, "k").unwrap();
+        assert!(verify_ed25519(hash(1), &stored, &signer.verifying_key()));
+        assert_eq!(signer.sign(hash(1)).unwrap().signature, stored);
     }
 
     #[test]

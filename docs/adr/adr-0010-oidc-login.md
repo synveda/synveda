@@ -69,7 +69,7 @@ Forces at play:
    access token). Pending logins live in a bounded in-memory store with a
    10-minute TTL — single-replica only, acceptable until the enterprise
    profile makes login-state affinity a deployment concern.
-6. **Dependencies.** `jsonwebtoken` v10 with the `rust_crypto` backend
+6. **Dependencies.** `jsonwebtoken` v12 with the `rust_crypto` backend
    (pure-Rust RSA, no `ring` — licence-clean) for JWT + JWK verification;
    the accepted algorithm vocabulary is exactly RS256/RS384/RS512.
    `reqwest` uses `default-features = false` with `json` and the reviewed
@@ -114,8 +114,8 @@ Forces at play:
    lines over `jsonwebtoken` + `reqwest`.
 2. **`jsonwebtoken` v9 / `jwt-simple` / `josekit`** — v9 verifies through
    `ring` (licence inadmissible); `josekit` binds OpenSSL (same); pure-Rust
-   `jwt-simple` is viable but `jsonwebtoken` v10's `rust_crypto` backend is
-   the maintained mainstream choice. Chosen: `jsonwebtoken` v10.
+   `jwt-simple` is viable but the `rust_crypto` backend `jsonwebtoken` has had
+   since v10 is the maintained mainstream choice. Chosen: `jsonwebtoken`.
 3. **Custom `tid` claim in dev Rauthy instead of static tenant binding** —
    keeps "tenant from token claims" literal, but forces admin-API
    gymnastics (custom scope + user attribute) into every dev bootstrap and
@@ -140,10 +140,7 @@ Forces at play:
 - Negative / accepted trade-offs: native TLS is present, but explicit custom
   CA and outbound-proxy configuration are not yet implemented; in-memory
   pending-login state pins login flows to one
-  replica until the enterprise profile; the RustCrypto `rsa` crate carries the Marvin
-  advisory (RUSTSEC-2023-0071) — acceptable because Synveda performs
-  public-key verification only, never RSA private-key operations; if
-  cargo-deny flags it, the ignore entry cites exactly that.
+  replica until the enterprise profile.
 - Reversal trigger: if a deployment needs opaque access tokens
   (introspection instead of JWKS), a second `TokenVerifier` implementation
   slots in behind the same trait; if pending-login state must survive
