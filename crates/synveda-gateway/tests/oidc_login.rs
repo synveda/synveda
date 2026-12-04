@@ -163,6 +163,10 @@ impl MockIdp {
 
     /// A bearer token as this IdP would mint for `/v1` calls.
     fn access_token(&self, aud: &str, exp_in: i64) -> String {
+        self.sign(&self.access_claims(aud, exp_in))
+    }
+
+    fn access_claims(&self, aud: &str, exp_in: i64) -> Value {
         let mut claims = json!({
             "iss": self.issuer,
             "sub": SUBJECT,
@@ -173,7 +177,7 @@ impl MockIdp {
         if let Some(tid) = &self.tid {
             claims["tid"] = json!(tid);
         }
-        self.sign(&claims)
+        claims
     }
 
     /// A validly signed ID-token-shaped JWT for the login client. It must
@@ -1523,6 +1527,51 @@ async fn id_token_issuer_is_one_exact_string_after_signature_verification() {
         (StatusCode::SERVICE_UNAVAILABLE, "storage"),
         "an ordinary exact issuer must reach the tenant lookup"
     );
+}
+
+#[tokio::test]
+async fn an_issuer_or_audience_of_the_wrong_type_is_refused() {
+    let _serial = serial().await;
+    let tenant = TenantId::new();
+    let idp = MockIdp::spawn(Some(tenant.to_string())).await;
+    let app = router(oidc_state(
+        UNREACHABLE_URL,
+        &idp.issuer,
+        &Binding::Claim,
+        Duration::ZERO,
+    ));
+    let login = async |claim: &'static str, value: Value| {
+        idp.set_id_token_overrides([(claim, Some(value))]);
+        let callback = drive_to_callback(&app, true).await;
+        let request = get_request(&callback, None);
+        status_and_kind(app.clone().oneshot(request).await.unwrap()).await
+    };
+    let bearer = async |claim: &'static str, value: Value| {
+        let mut claims = idp.access_claims(API_AUDIENCE, 600);
+        claims[claim] = value;
+        let request = get_request("/v1/whoami", Some(&idp.sign(&claims)));
+        status_and_kind(app.clone().oneshot(request).await.unwrap()).await
+    };
+    let refused = (StatusCode::UNAUTHORIZED, "unauthenticated".to_owned());
+    let wrong_types = |accepted: &str| {
+        let (object, mixed) = (json!({"value": accepted}), json!([accepted, 1234]));
+        [json!(1234), json!(true), object, mixed]
+    };
+    for claim in ["iss", "aud"] {
+        let is_issuer = claim == "iss";
+        for wrong in wrong_types(if is_issuer { &idp.issuer } else { CLIENT_ID }) {
+            let outcome = login(claim, wrong.clone()).await;
+            assert_eq!(outcome, refused, "ID token {claim} {wrong}");
+        }
+        for wrong in wrong_types(if is_issuer { &idp.issuer } else { API_AUDIENCE }) {
+            let outcome = bearer(claim, wrong.clone()).await;
+            assert_eq!(outcome, refused, "bearer {claim} {wrong}");
+        }
+    }
+    // Valid claims get as far as the unreachable database.
+    let admitted = (StatusCode::SERVICE_UNAVAILABLE, "storage".to_owned());
+    assert_eq!(login("aud", json!(CLIENT_ID)).await, admitted);
+    assert_eq!(bearer("aud", json!(API_AUDIENCE)).await, admitted);
 }
 
 #[tokio::test]

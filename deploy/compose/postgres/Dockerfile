@@ -269,7 +269,11 @@ ARG ALL_PROXY
 ARG all_proxy
 COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bin/assert-build-proxy-closed
 RUN /usr/local/bin/assert-build-proxy-closed
+# PGDG's main repository keeps only recent builds; its HTTPS-only archive keeps this one.
 RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates; \
+    sed -i 's|http://apt.postgresql.org/pub/repos/apt bookworm-pgdg |https://apt-archive.postgresql.org/pub/repos/apt bookworm-pgdg-archive |' /etc/apt/sources.list.d/pgdg.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends --allow-downgrades postgresql-17-pgvector=0.8.6-1.pgdg12+2; \
     test "$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' postgresql-17-pgvector)" = 'ii  0.8.6-1.pgdg12+2'; \
