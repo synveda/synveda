@@ -9,9 +9,11 @@ class FakeGateway:
     def __init__(self, knowledge):
         self.knowledge = knowledge  # item ID -> (readers, body)
         self.revisions = dict.fromkeys(knowledge, "revision-1")
+        self.found_only_by_recall = set()
         self.writers = {"alice", "bob"}
         self.sessions, self.events, self.context_runs = {}, {}, {}
-        self.reachable = True
+        self.reachable = self.expansion_reachable = True
+        self.context_budget_tokens = 100
         self.erased_texts = set()
         self.status = "active"
 
@@ -32,7 +34,7 @@ class FakeGateway:
                 for event, actor in self.events.get(session, {}).values()]
 
     def _respond(self, request):
-        if not self.reachable:
+        if not self.reachable or (request.url.path.endswith("knowledge-expand") and not self.expansion_reachable):
             raise httpx.ConnectError("down")
         principal = request.headers["authorization"].removeprefix("Bearer secret-token-")
         body = json.loads(request.content) if request.content else {}
@@ -54,7 +56,14 @@ class FakeGateway:
                 selections = [{"knowledge_item_id": item, "knowledge_revision_id": revision}
                               for item, revision in self.context_runs[run_id].items()
                               if principal in self.knowledge[item][0]] + [{"capture_candidate_id": "candidate"}]
-                return httpx.Response(200, json={"selections": selections, "run": {"budget_tokens": 100}})
+                run = {"budget_tokens": self.context_budget_tokens}
+                return httpx.Response(200, json={"selections": selections, "run": run})
+            case ["sessions", _, "knowledge-query"]:
+                found = [{"id": item, "revision_id": self.revisions[item], "summary": text,
+                          "expand_cost_tokens": len(text)}
+                         for item, (readers, text) in self.knowledge.items()
+                         if principal in readers and body["query"] in text]
+                return httpx.Response(200, json={"summaries": found[:body["limit"]]} if found else {})
             case ["sessions", session_id, "knowledge-expand"]:
                 people = {principal, self.sessions[session_id]["principal_id"]}
                 return httpx.Response(200, json={"items": [self._expand(people, item) for item in body["ids"]]})
@@ -74,7 +83,8 @@ class FakeGateway:
         return httpx.Response(200, json={})
 
     def _compose(self, principal, key):
-        current = {item: self.revisions[item] for item, (readers, _) in self.knowledge.items() if principal in readers}
+        current = {item: self.revisions[item] for item, (readers, _) in self.knowledge.items()
+                   if principal in readers and item not in self.found_only_by_recall}
         selected = self.context_runs.setdefault(key, current)
         if not selected.items() <= current.items():
             return httpx.Response(409, json={"kind": "conflict"})

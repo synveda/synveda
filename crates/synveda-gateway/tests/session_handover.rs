@@ -337,6 +337,32 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
     assert_eq!(recorded, refused_then_approved);
 }
 
+#[tokio::test]
+#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
+async fn langgraph_recall_finds_what_the_question_did_not_and_shares_only_what_both_may_read() {
+    let _guard = serial().await;
+    let world = admitted_world()
+        .await
+        .expect("acceptance requires the database fixture");
+    shared_and_private_knowledge(&world).await;
+    let result = run_langgraph(&world, "gateway_recall.py", &[]).await;
+    let prompt = |call: usize| result["prompts"][call].as_str().expect("prompt");
+    assert!(!prompt(0).contains("BODY") && !prompt(0).contains("PRIVATE"));
+    assert!(
+        prompt(1).contains("No Knowledge was found"),
+        "{}",
+        prompt(1)
+    );
+    let recalled = prompt(2);
+    assert!(
+        recalled.contains("SHAREDBODY") && recalled.contains("ALICEPRIVATE"),
+        "{recalled}"
+    );
+    let approver = prompt(3);
+    assert!(approver.contains("SHAREDBODY"), "{approver}");
+    assert!(!approver.contains("PRIVATE"), "{approver}");
+}
+
 async fn run_capture(world: &World) {
     let deps = capture_worker::Deps {
         pool: world.state.pool.clone(),

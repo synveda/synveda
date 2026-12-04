@@ -24,6 +24,9 @@ await agent.ainvoke(
 - **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
   this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
   so protect them. Tracing tools record model input, which includes the Knowledge.
+- **Looking things up.** Add `recall` to the agent's tools to let the model search
+  Knowledge itself. It works only for the person who started the thread. The thread keeps
+  the IDs of what was found, and the model sees the text until the question is answered.
 - **Retries.** Use a checkpointer, and resume a failed run with `None` as its input. If
   you send the question again instead, give it the same message ID. Otherwise it is
   recorded as a new question.
@@ -44,7 +47,8 @@ await agent.ainvoke(
 - **Ending a Session.** `recorded_session_id(state.values, user_id)` returns the
   Session for Capture or for ending it, or `None` while some of that person's messages are
   unsent. A thread whose Session has ended is refused.
-- **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice.
+- **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice, and leave
+  out this adapter's `recall`. Both tools have that name.
 
 ## Example
 
