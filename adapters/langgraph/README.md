@@ -35,8 +35,8 @@ await agent.ainvoke(
   thread, and the model reads it. Your application decides who may resume.
 - **A second person's own question** goes to their own Session, without Knowledge.
 - **Outages.** The run continues without Knowledge, logs a warning and sends the
-  missing events on that person's next turn. Each model or tool call waits up to the
-  client's `timeout`, so set a short one.
+  missing events on that person's next turn. Each model or tool call, and the end of the
+  run, waits up to the client's `timeout`, so set a short one.
 - **Erased content.** A message the gateway refuses because it was erased is left out
   with a warning. If it is the question being answered, only the person who asked can
   approve that turn's tools.
