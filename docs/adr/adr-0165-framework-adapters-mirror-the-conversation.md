@@ -126,6 +126,10 @@ and still choose per SDK.
   application's job.
 - Accepted trade-off: after someone else resumes a run, the model loses Knowledge
   only the original user may read.
+- Accepted trade-off (2026-12-04): after an outage, whoever resumes a turn also sends the
+  original user's unsent messages, so audit names the sender and not the writer. If only
+  the writer could send them, some would be recorded out of order, or never if that person
+  does not return.
 - Accepted trade-off: text an approver types is saved as a tool result in the original
   user's Session. If a reply repeats it, Capture can propose it as the original user's
   preference. It is a candidate first, not Knowledge.

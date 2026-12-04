@@ -169,12 +169,10 @@ erased content, and a rendered, budgeted block from Knowledge expansion.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write
-to the original user's Session. The standard pack refuses viewers and reviewers. Still
-to decide:
+to the original user's Session. The standard pack refuses viewers and reviewers. On
+2026-12-04 the owner accepted that, after an outage, whoever resumes a turn also sends the
+original user's unsent messages. Still to decide:
 
-- whether someone who resumes a turn after an outage may send the original user's unsent
-  messages, so audit names the sender. If only their writer could send them, they could be
-  recorded out of order, or never if that person does not return;
 - whether async only and Python 3.11+, both inherited from the SDK, are enough;
 - whether a supervisor with worker agents requests context once or per worker;
 - whether remote LangGraph Platform runs matter enough for a later slice.
