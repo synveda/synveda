@@ -224,7 +224,8 @@ async def _require_session_write(binding: SessionBinding, conversation: Conversa
     session_id = _turn_owner(conversation)["session_id"]
     if session_id is None:
         raise SessionRefusedError("No Session was opened for the person who asked")
-    # The question is already recorded, so this only asks whether the caller may write.
+    # Unless an outage delayed it, the question is already recorded, so this only asks
+    # whether the caller may write.
     await _append(binding.client, session_id, [turn["question"]])
 
 

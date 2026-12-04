@@ -276,6 +276,8 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.gateway.revisions["shared"] = "revision-2"
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
         self.assertIn("SHARED", self.model.prompts[-1])
+        self.assertEqual([delivered["shared"] for delivered in self.gateway.context_runs.values()],
+                         ["revision-1", "revision-2"])
 
     async def test_a_failed_credential_fails_the_run(self):
         async def expired(_refresh):
