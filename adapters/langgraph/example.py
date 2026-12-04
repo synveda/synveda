@@ -25,7 +25,10 @@ async def converse(client, project_id, model, message):
 
     state = await agent.aget_state(thread)
     session_id = recorded_session_id(state.values, binding.user_id)
-    await api.end_session(client, {"status": "ended"}, path={"session_id": session_id})
+    if session_id:
+        await api.end_session(client, {"status": "ended"}, path={"session_id": session_id})
+    else:
+        print("Synveda did not receive the whole conversation, so it was not offered for review.", file=sys.stderr)
     return result["messages"][-1].text
 
 

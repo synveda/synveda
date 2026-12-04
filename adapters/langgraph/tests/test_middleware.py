@@ -187,7 +187,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("SHARED", self.model.prompts[-1])
 
     async def test_an_outage_leaves_the_run_working_and_the_backlog_for_the_next_one(self):
-        agent = self.agent(pay_call(), "done", "back")
+        agent = self.agent(pay_call(), "done", "back", "unsent")
         self.gateway.reachable = False
         with self.assertLogs("synveda_langgraph", "WARNING"):
             await self.ask(agent, "alice", "pay the invoice")
@@ -196,6 +196,10 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         await self.ask(agent, "alice", "hello")
         self.assertEqual([text for _, text, _ in self.gateway.recorded("alice")],
                          ["pay the invoice", '{"amount": 500}', "paid 500", "done", "hello", "back"])
+        self.assertEqual(recorded_session_id((await agent.aget_state(THREAD)).values, "alice"), "alice:thread-1")
+        self.gateway.reachable = False
+        await self.ask(agent, "alice", "and again")
+        self.assertIsNone(recorded_session_id((await agent.aget_state(THREAD)).values, "alice"))
 
     async def test_an_erased_event_is_left_out_and_the_rest_are_recorded(self):
         agent = self.agent(pay_call(), "done", "back", "later")

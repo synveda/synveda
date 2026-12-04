@@ -42,7 +42,8 @@ await agent.ainvoke(
   with a warning. If it is the question being answered, only the person who asked can
   approve that turn's tools.
 - **Ending a Session.** `recorded_session_id(state.values, user_id)` returns the
-  Session for Capture or for ending it. A thread whose Session has ended is refused.
+  Session for Capture or for ending it, or `None` while some of that person's messages are
+  unsent. A thread whose Session has ended is refused.
 - **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice.
 
 ## Example
