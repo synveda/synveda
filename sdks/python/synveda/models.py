@@ -232,6 +232,15 @@ class NewEventBody(TypedDict, closed=True):
     payload: NotRequired[dict[str, Any] | None]
 
 
+class ContextFeedbackView(TypedDict):
+    context_selection_id: str
+    created_at: str
+    feedback_type: str
+    id: str
+    knowledge_revision_id: str
+    principal_id: str
+
+
 class AnchorCapabilities(TypedDict):
     actions: dict[str, bool]
     direct: bool
@@ -364,7 +373,38 @@ class SkillBindingView(TypedDict):
     updated_by: str
 
 
-AccessReason: TypeAlias = Literal['no_shared_access', 'no_usable_project']
+class ContextGraphStepView(TypedDict):
+    asserting_revision_id: NotRequired[str | None]
+    direction: str
+    edge_weight_micros: int
+    entity_link_id: NotRequired[str | None]
+    from_content_hash: str
+    from_item_id: NotRequired[str | None]
+    from_revision_id: NotRequired[str | None]
+    hop: int
+    ordinal: int
+    predicate: NotRequired[
+        Literal[
+            'org:memberOf',
+            'org:headOf',
+            'org:reportsTo',
+            'org:subOrganizationOf',
+            'schema:worksFor',
+            'schema:owns',
+            'prov:wasAttributedTo',
+            'dcterms:subject',
+            'synveda:customerOf',
+            'synveda:dependsOn',
+            'synveda:accountableFor',
+        ]
+    ]
+    relation_hash: str
+    relation_id: NotRequired[str | None]
+    relation_type: NotRequired[str | None]
+    supporting: bool
+    to_content_hash: str
+    to_item_id: NotRequired[str | None]
+    to_revision_id: NotRequired[str | None]
 
 
 class KnowledgeSourceView(TypedDict):
@@ -386,6 +426,9 @@ class KnowledgeSourceView(TypedDict):
         'okf',
         'system_derived',
     ]
+
+
+AccessReason: TypeAlias = Literal['no_shared_access', 'no_usable_project']
 
 
 class RecallLinkView(TypedDict):
@@ -423,47 +466,6 @@ class RecallLinkView(TypedDict):
         'synveda:accountableFor',
     ]
     title: str
-
-
-ProposalMemberEffect: TypeAlias = Literal['add', 'update', 'apply', 'none']
-
-
-class SessionEventView(TypedDict):
-    client_event_id: str
-    event_schema_version: int
-    event_type: Literal[
-        'session.started',
-        'session.ended',
-        'session.compaction_boundary',
-        'session.checkpoint',
-        'session.task_state',
-        'task.outcome',
-        'procedure.improvement',
-        'context.knowledge_expanded',
-        'message.user',
-        'message.assistant',
-        'tool.invoked',
-        'tool.result',
-        'file.read',
-        'file.changed',
-        'command.executed',
-        'skill.loaded',
-        'context.requested',
-        'adapter.warning',
-        'memory.asserted',
-    ]
-    id: str
-    occurred_at: str
-    payload: dict[str, Any]
-    payload_hash: str
-    received_at: str
-    sequence: int
-    session_id: str
-
-
-class ApprovalRoleView(TypedDict):
-    count: int
-    role: str
 
 
 class KnowledgeRevisionView(TypedDict):
@@ -504,6 +506,85 @@ class KnowledgeRevisionView(TypedDict):
     verification_metadata: dict[str, Any]
 
 
+class ContextScoreView(TypedDict):
+    anchor_micros: int
+    current_state_micros: int
+    edge_weight_micros: int
+    final_micros: int
+    freshness_micros: int
+    hop_penalty_micros: int
+    keyword_micros: int
+    pin_micros: int
+    semantic_micros: int
+
+
+ProposalMemberEffect: TypeAlias = Literal['add', 'update', 'apply', 'none']
+
+
+class SessionEventView(TypedDict):
+    client_event_id: str
+    event_schema_version: int
+    event_type: Literal[
+        'session.started',
+        'session.ended',
+        'session.compaction_boundary',
+        'session.checkpoint',
+        'session.task_state',
+        'task.outcome',
+        'procedure.improvement',
+        'context.knowledge_expanded',
+        'message.user',
+        'message.assistant',
+        'tool.invoked',
+        'tool.result',
+        'file.read',
+        'file.changed',
+        'command.executed',
+        'skill.loaded',
+        'context.requested',
+        'adapter.warning',
+        'memory.asserted',
+    ]
+    id: str
+    occurred_at: str
+    payload: dict[str, Any]
+    payload_hash: str
+    received_at: str
+    sequence: int
+    session_id: str
+
+
+ContextHealthAction: TypeAlias = Literal[
+    'inspect_revision',
+    'inspect_candidate',
+    'inspect_trace',
+    'request_current_context',
+    'inspect_source',
+    'inspect_conflict',
+    'inspect_proposal',
+    'inspect_outcome',
+    'inspect_evaluation',
+]
+
+
+ContextHealthDimension: TypeAlias = Literal[
+    'provenance', 'freshness', 'conflicts', 'budget', 'outcomes', 'review'
+]
+
+
+ContextHealthStatus: TypeAlias = Literal['observed', 'needs_attention', 'unknown']
+
+
+ContextPipelineStage: TypeAlias = Literal[
+    'representation', 'eligibility', 'retrieval', 'assembly', 'delivery_use'
+]
+
+
+class ApprovalRoleView(TypedDict):
+    count: int
+    role: str
+
+
 TenantProfileState: TypeAlias = Literal['open', 'prepared', 'unavailable', 'chosen']
 
 
@@ -529,6 +610,60 @@ class KnowledgeRelationView(TypedDict):
     ]
     source_item_id: str
     target_item_id: str
+
+
+class ContextHealthEvidence1(TypedDict):
+    changed: bool
+    definition_matches: bool
+    kind: Literal['source']
+    observed_at: NotRequired[str | None]
+    operation_id: NotRequired[str | None]
+    operation_state: NotRequired[str | None]
+    path_state: NotRequired[str | None]
+    project_id: str
+    source_id: str
+
+
+class ContextHealthEvidence2(TypedDict):
+    conflict_set_id: str
+    kind: Literal['conflict']
+
+
+class ContextHealthEvidence3(TypedDict):
+    kind: Literal['proposal']
+    proposal_id: str
+
+
+class ContextHealthEvidence4(TypedDict):
+    event_id: str
+    evidence_class: str
+    kind: Literal['outcome']
+    outcome: str
+    session_id: str
+
+
+class ContextHealthEvidence5(TypedDict):
+    attempt_id: str
+    candidate_id: str
+    kind: Literal['evaluation']
+    qualified: NotRequired[bool | None]
+
+
+ContextHealthEvidence: TypeAlias = (
+    ContextHealthEvidence1
+    | ContextHealthEvidence2
+    | ContextHealthEvidence3
+    | ContextHealthEvidence4
+    | ContextHealthEvidence5
+)
+
+
+class CaptureMatchView(TypedDict):
+    kind: Literal['duplicate', 'support', 'contradiction', 'supersession', 'transition']
+    knowledge_item_id: str
+    knowledge_revision_id: str
+    reason_code: str
+    similarity_permille: int
 
 
 class CreateKnowledgeBody(TypedDict, closed=True):
@@ -680,6 +815,24 @@ class ProposalMemberView(TypedDict):
     unchanged: bool
 
 
+class ContextHealthFindingView(TypedDict):
+    action: ContextHealthAction
+    capture_candidate_id: NotRequired[str | None]
+    dimension: ContextHealthDimension
+    evidence: NotRequired[ContextHealthEvidence | None]
+    explanation: str
+    knowledge_item_id: NotRequired[str | None]
+    knowledge_revision_id: NotRequired[str | None]
+    observed_at: str
+    status: ContextHealthStatus
+
+
+class ContextStageObservationView(TypedDict):
+    explanation: str
+    stage: ContextPipelineStage
+    status: ContextHealthStatus
+
+
 class KnowledgeItemView(TypedDict):
     created_at: str
     created_by: NotRequired[str | None]
@@ -722,6 +875,43 @@ class TenantProfileView(TypedDict):
     template: NotRequired[Literal['personal', 'team', 'enterprise']]
 
 
+class CaptureCandidateView(TypedDict):
+    batch_id: str
+    content: KnowledgeContentBody
+    content_erased: bool
+    content_hash: str
+    created_at: str
+    decided_at: NotRequired[str | None]
+    decided_by: NotRequired[str | None]
+    decision_reason: NotRequired[str | None]
+    id: str
+    import_job_id: NotRequired[str | None]
+    knowledge_type: str
+    matches: list[CaptureMatchView]
+    ordinal: int
+    origin: str
+    proposed_owner_principal_id: NotRequired[str | None]
+    proposed_project_id: NotRequired[str | None]
+    proposed_scope_id: str
+    resulting_change_id: NotRequired[str | None]
+    resulting_knowledge_item_id: NotRequired[str | None]
+    resulting_outcome: NotRequired[Literal['applied', 'pending_review', 'rejected']]
+    resulting_revision_id: NotRequired[str | None]
+    session_id: NotRequired[str | None]
+    source_artifact_ids: list[str]
+    source_event_ids: list[str]
+    source_kind: Literal['session', 'okf_import']
+    state: Literal[
+        'pending',
+        'accepted',
+        'edited_and_accepted',
+        'merged',
+        'replaced',
+        'dismissed',
+        'failed',
+    ]
+
+
 class AppendResponse(TypedDict):
     appended: int
     denied: int
@@ -733,6 +923,13 @@ class AppendResponse(TypedDict):
 class AvailableSkillListView(TypedDict):
     scope_id: str
     skills: list[AvailableSkillView]
+
+
+class ContextHealthView(TypedDict):
+    assessed_at: str
+    findings: list[ContextHealthFindingView]
+    pipeline: list[ContextStageObservationView]
+    schema_version: int
 
 
 class OnboardingView(TypedDict):
@@ -769,6 +966,41 @@ class ProposalSummary(TypedDict):
     updated_at: str
 
 
+class ContextCandidateView(TypedDict):
+    capture_candidate_id: NotRequired[str | None]
+    channel: str
+    content_hash: str
+    exclusion_reason: NotRequired[str | None]
+    graph_path: NotRequired[list[ContextGraphStepView]]
+    id: str
+    knowledge_item_id: NotRequired[str | None]
+    knowledge_revision_id: NotRequired[str | None]
+    lifecycle_state: NotRequired[str | None]
+    ordinal: int
+    reason_codes: list[str]
+    revision: NotRequired[KnowledgeRevisionView | None]
+    scores: NotRequired[ContextScoreView | None]
+    sources: NotRequired[list[KnowledgeSourceView]]
+    unreviewed_candidate: NotRequired[CaptureCandidateView | None]
+
+
+class ContextSelectionView(TypedDict):
+    capture_candidate_id: NotRequired[str | None]
+    channel: str
+    content_hash: str
+    context_candidate_id: str
+    graph_path: NotRequired[list[ContextGraphStepView]]
+    id: str
+    knowledge_item_id: NotRequired[str | None]
+    knowledge_revision_id: NotRequired[str | None]
+    rank: int
+    reason_codes: list[str]
+    revision: NotRequired[KnowledgeRevisionView | None]
+    sources: NotRequired[list[KnowledgeSourceView]]
+    token_count: int
+    unreviewed_candidate: NotRequired[CaptureCandidateView | None]
+
+
 class KnowledgeExpandItemView(TypedDict):
     id: str
     knowledge: NotRequired[KnowledgeItemView | None]
@@ -783,6 +1015,16 @@ class ContextKnowledgeView(TypedDict):
     links: NotRequired[list[RecallLinkView]]
     links_truncated: NotRequired[bool]
     sources: list[KnowledgeSourceView]
+
+
+class ContextRunDetailView(TypedDict):
+    candidates: list[ContextCandidateView]
+    delivery_withheld: bool
+    feedback: list[ContextFeedbackView]
+    health: ContextHealthView
+    policy_exclusion_message: NotRequired[str | None]
+    run: ContextRunView
+    selections: list[ContextSelectionView]
 
 
 class MeView(TypedDict):

@@ -249,6 +249,46 @@ export type AuditEventsResponse = AuditFrame & {
   };
 
 /**
+ * Freshly re-authorised detail for one context run.
+ */
+export type ContextRunDetailView = {
+    /**
+     * Retained visible candidates. Empty in disabled mode.
+     */
+    candidates: ContextCandidateView[];
+    /**
+     * True when this read withholds the run's rendered block, its hash, token
+     * count, rendered entry count, advertised Skills and host allowance. The
+     * empty or zero values in `run` are then placeholders, not measurements.
+     */
+    delivery_withheld: boolean;
+    /**
+     * Explicit feedback whose revision remains visible.
+     */
+    feedback: ContextFeedbackView[];
+    /**
+     * Actionable observations derived only from this freshly authorized
+     * trace. Unknown coverage, delivery acknowledgment and model use remain
+     * explicit; there is no tenant-wide health score or denied count.
+     */
+    health: ContextHealthView;
+    /**
+     * Aggregate notice naming why detail is filtered or withheld: current
+     * policy, changed sources, or authored context whose delivery decisions
+     * cannot be rechecked. It never names a denied object or count.
+     */
+    policy_exclusion_message?: string | null;
+    /**
+     * Core immutable run/delivery record.
+     */
+    run: ContextRunView;
+    /**
+     * Retained visible selections. Empty in disabled mode.
+     */
+    selections: ContextSelectionView[];
+  };
+
+/**
  * Every Knowledge mutation's stable VedaFlow result envelope.
  */
 export type KnowledgeMutationView = {
@@ -954,6 +994,25 @@ export type AuditFrame = {
   };
 
 /**
+ * Current projection of a retained trace, without unrestricted store scans.
+ */
+export type ContextHealthView = {
+    /**
+     * When the current authorized view was assessed.
+     */
+    assessed_at: string;
+    /**
+     * Exactly six independent dimensions, each with bounded evidence.
+     */
+    findings: ContextHealthFindingView[];
+    /**
+     * Exactly five stages; unknown is explicit.
+     */
+    pipeline: ContextStageObservationView[];
+    schema_version: number;
+  };
+
+/**
  * A normalised provenance descriptor submitted with a revision.
  */
 export type KnowledgeSourceBody = {
@@ -1195,6 +1254,150 @@ export type NewEventBody = {
      * The content: a JSON object, at most 64 KiB encoded.
      */
     payload?: Record<string, unknown> | null;
+  };
+
+/**
+ * One retained, freshly re-authorised planner candidate.
+ */
+export type ContextCandidateView = {
+    /**
+     * Pending capture proposal, absent for Knowledge and hashes-only mode.
+     */
+    capture_candidate_id?: string | null;
+    /**
+     * `current_knowledge` or the visibly unreviewed candidate channel.
+     */
+    channel: string;
+    /**
+     * Canonical content hash.
+     */
+    content_hash: string;
+    /**
+     * Why this visible candidate was not selected.
+     */
+    exclusion_reason?: string | null;
+    /**
+     * Best visible relationship path. Empty means this is an ordinary
+     * lexical/vector/pinned anchor.
+     */
+    graph_path?: ContextGraphStepView[];
+    /**
+     * Trace-row id.
+     */
+    id: string;
+    /**
+     * Stable Knowledge item, absent in hashes-only mode.
+     */
+    knowledge_item_id?: string | null;
+    /**
+     * Exact immutable revision, absent in hashes-only mode.
+     */
+    knowledge_revision_id?: string | null;
+    /**
+     * Lifecycle observed at planning time.
+     */
+    lifecycle_state?: string | null;
+    /**
+     * Consideration position.
+     */
+    ordinal: number;
+    /**
+     * Why it was considered.
+     */
+    reason_codes: string[];
+    revision?: null | KnowledgeRevisionView;
+    scores?: null | ContextScoreView;
+    /**
+     * Independently visible provenance, full mode only.
+     */
+    sources?: KnowledgeSourceView[];
+    unreviewed_candidate?: null | CaptureCandidateView;
+  };
+
+/**
+ * One explicit feedback assertion.
+ */
+export type ContextFeedbackView = {
+    /**
+     * Exact selection.
+     */
+    context_selection_id: string;
+    /**
+     * Assertion time.
+     */
+    created_at: string;
+    /**
+     * Feedback vocabulary.
+     */
+    feedback_type: string;
+    /**
+     * Feedback id.
+     */
+    id: string;
+    /**
+     * Exact immutable revision.
+     */
+    knowledge_revision_id: string;
+    /**
+     * Authenticated subject that supplied it.
+     */
+    principal_id: string;
+  };
+
+/**
+ * One retained selected revision.
+ */
+export type ContextSelectionView = {
+    /**
+     * Pending capture proposal, absent for Knowledge and hashes-only mode.
+     */
+    capture_candidate_id?: string | null;
+    /**
+     * `current_knowledge` or the visibly unreviewed candidate channel.
+     */
+    channel: string;
+    /**
+     * Canonical content hash.
+     */
+    content_hash: string;
+    /**
+     * Exact retained candidate selected by the planner.
+     */
+    context_candidate_id: string;
+    /**
+     * Best visible relationship path inherited from the selected candidate.
+     */
+    graph_path?: ContextGraphStepView[];
+    /**
+     * Selection id.
+     */
+    id: string;
+    /**
+     * Stable Knowledge item, absent in hashes-only mode.
+     */
+    knowledge_item_id?: string | null;
+    /**
+     * Exact immutable revision, absent in hashes-only mode.
+     */
+    knowledge_revision_id?: string | null;
+    /**
+     * One-based delivery rank.
+     */
+    rank: number;
+    /**
+     * Why it was selected.
+     */
+    reason_codes: string[];
+    revision?: null | KnowledgeRevisionView;
+    /**
+     * Independently visible provenance, full mode only.
+     */
+    sources?: KnowledgeSourceView[];
+    /**
+     * Estimated tokens charged.
+     */
+    token_count: number;
+    unreviewed_candidate?: null | CaptureCandidateView;
   };
 
 /**
@@ -1757,6 +1960,33 @@ export type ProposalTimelineEvent = {
   };
 
 /**
+ * One bounded finding with at most one already authorized evidence example.
+ */
+export type ContextHealthFindingView = {
+    action: ContextHealthAction;
+    capture_candidate_id?: string | null;
+    dimension: ContextHealthDimension;
+    evidence?: null | ContextHealthEvidence;
+    explanation: string;
+    knowledge_item_id?: string | null;
+    knowledge_revision_id?: string | null;
+    /**
+     * Time of the trace/feedback observation, not a synchronization timestamp.
+     */
+    observed_at: string;
+    status: ContextHealthStatus;
+  };
+
+/**
+ * A production observation cannot claim knowledge of missing oracle evidence.
+ */
+export type ContextStageObservationView = {
+    explanation: string;
+    stage: ContextPipelineStage;
+    status: ContextHealthStatus;
+  };
+
+/**
  * Content-free typed address shared by every governed artifact family.
  */
 export type ProposalArtifactReference = {
@@ -1882,28 +2112,77 @@ export type SkillBindingView = {
   };
 
 /**
- * Which gap `access_required` is.
+ * One visible step of a candidate's best bounded relationship path. It
+ * follows either a Knowledge relation, named by `relation_type`, or a
+ * business link, named by `predicate`.
  */
-export type AccessReason = "no_shared_access" | "no_usable_project";
-
-/**
- * The tenant root's policy profile, as onboarding offers it.
- */
-export type TenantProfileView = {
+export type ContextGraphStepView = {
     /**
-     * The root-governed artifact to bind; present exactly when `prepared`.
+     * Revision that asserted the relation or link, absent in hashes-only
+     * mode.
      */
-    artifact_id?: string | null;
+    asserting_revision_id?: string | null;
     /**
-     * The policy pack the tenant root runs now. Until a profile is bound
-     * there it is the `regulated-strict` fail-safe.
+     * `outbound` or `inbound` relative to traversal.
      */
-    policy_pack: string;
+    direction: string;
     /**
-     * What this caller can do about the choice now.
+     * Score contribution; zero for a contradiction warning.
      */
-    state: TenantProfileState;
-    template?: "personal" | "team" | "enterprise";
+    edge_weight_micros: number;
+    /**
+     * Exact business link, absent in hashes-only mode.
+     */
+    entity_link_id?: string | null;
+    /**
+     * Starting revision digest.
+     */
+    from_content_hash: string;
+    /**
+     * Exact starting item, absent in hashes-only mode.
+     */
+    from_item_id?: string | null;
+    /**
+     * Exact starting revision, absent in hashes-only mode.
+     */
+    from_revision_id?: string | null;
+    /**
+     * One-based hop number.
+     */
+    hop: number;
+    /**
+     * Zero-based order within the retained path.
+     */
+    ordinal: number;
+    predicate?: "org:memberOf" | "org:headOf" | "org:reportsTo" | "org:subOrganizationOf" | "schema:worksFor" | "schema:owns" | "prov:wasAttributedTo" | "dcterms:subject" | "synveda:customerOf" | "synveda:dependsOn" | "synveda:accountableFor";
+    /**
+     * Content-free evidence hash.
+     */
+    relation_hash: string;
+    /**
+     * Exact immutable relation, absent in hashes-only mode.
+     */
+    relation_id?: string | null;
+    /**
+     * Stable Knowledge relation vocabulary, for a relation step.
+     */
+    relation_type?: string | null;
+    /**
+     * False only for a visible contradiction warning.
+     */
+    supporting: boolean;
+    /**
+     * Reached revision digest.
+     */
+    to_content_hash: string;
+    /**
+     * Exact reached item, absent in hashes-only mode.
+     */
+    to_item_id?: string | null;
+    /**
+     * Exact reached revision, absent in hashes-only mode.
+     */
+    to_revision_id?: string | null;
   };
 
 /**
@@ -1950,6 +2229,31 @@ export type KnowledgeSourceView = {
   };
 
 /**
+ * Which gap `access_required` is.
+ */
+export type AccessReason = "no_shared_access" | "no_usable_project";
+
+/**
+ * The tenant root's policy profile, as onboarding offers it.
+ */
+export type TenantProfileView = {
+    /**
+     * The root-governed artifact to bind; present exactly when `prepared`.
+     */
+    artifact_id?: string | null;
+    /**
+     * The policy pack the tenant root runs now. Until a profile is bound
+     * there it is the `regulated-strict` fail-safe.
+     */
+    policy_pack: string;
+    /**
+     * What this caller can do about the choice now.
+     */
+    state: TenantProfileState;
+    template?: "personal" | "team" | "enterprise";
+  };
+
+/**
  * One current business link on a recall hit. Its other end passed its own
  * read decision.
  */
@@ -1973,65 +2277,6 @@ export type RecallLinkView = {
      * Its current title.
      */
     title: string;
-  };
-
-/**
- * What publishing this proposal would do to the target's published
- * channel, for one member (ADR-0035 decision 5). Membership in
- * the target's tree is the predicate — the same sense of "this scope
- * holds it" ADR-0034 decision 3 used one scope over.
- */
-export type ProposalMemberEffect = "add" | "update" | "apply" | "none";
-
-/**
- * One immutable session event, as the API serves it.
- */
-export type SessionEventView = {
-    /**
-     * The client's own id for it.
-     */
-    client_event_id: string;
-    /**
-     * The payload shape the client declared.
-     */
-    event_schema_version: number;
-    event_type: "session.started" | "session.ended" | "session.compaction_boundary" | "session.checkpoint" | "session.task_state" | "task.outcome" | "procedure.improvement" | "context.knowledge_expanded" | "message.user" | "message.assistant" | "tool.invoked" | "tool.result" | "file.read" | "file.changed" | "command.executed" | "skill.loaded" | "context.requested" | "adapter.warning" | "memory.asserted";
-    /**
-     * The event's id in this deployment.
-     */
-    id: string;
-    /**
-     * When the client says it happened.
-     */
-    occurred_at: string;
-    /**
-     * The content.
-     */
-    payload: Record<string, unknown>;
-    /**
-     * BLAKE3-256 of the canonical payload, hex — the server's.
-     */
-    payload_hash: string;
-    /**
-     * When the gateway received it.
-     */
-    received_at: string;
-    /**
-     * Position in the session, assigned by the server.
-     */
-    sequence: number;
-    /**
-     * The session it belongs to.
-     */
-    session_id: string;
-  };
-
-/**
- * One role line.
- */
-export type ApprovalRoleView = {
-    count: number;
-    role: string;
   };
 
 /**
@@ -2118,6 +2363,228 @@ export type KnowledgeRevisionView = {
   };
 
 /**
+ * Integer score components retained for an authorised candidate.
+ */
+export type ContextScoreView = {
+    /**
+     * Ordinary authorised anchor contribution, per million.
+     */
+    anchor_micros: number;
+    /**
+     * Current-state contribution, per million.
+     */
+    current_state_micros: number;
+    /**
+     * Sum of visible relationship weights on the best path.
+     */
+    edge_weight_micros: number;
+    /**
+     * Final deterministic score, per million.
+     */
+    final_micros: number;
+    /**
+     * Freshness contribution, per million.
+     */
+    freshness_micros: number;
+    /**
+     * Hop penalty subtracted from the path score.
+     */
+    hop_penalty_micros: number;
+    /**
+     * Lexical contribution, per million.
+     */
+    keyword_micros: number;
+    /**
+     * Explicit-pin contribution, per million.
+     */
+    pin_micros: number;
+    /**
+     * Semantic contribution, per million.
+     */
+    semantic_micros: number;
+  };
+
+/**
+ * One reviewable proposal. It is not active Knowledge.
+ */
+export type CaptureCandidateView = {
+    /**
+     * Owning batch.
+     */
+    batch_id: string;
+    /**
+     * Proposed immutable revision content.
+     */
+    content: KnowledgeContentBody;
+    /**
+     * Whether governed erasure removed the proposal plaintext.
+     */
+    content_erased: boolean;
+    /**
+     * Canonical proposed-content hash.
+     */
+    content_hash: string;
+    /**
+     * Creation instant.
+     */
+    created_at: string;
+    /**
+     * Decision instant.
+     */
+    decided_at?: string | null;
+    /**
+     * Actor that made the terminal decision.
+     */
+    decided_by?: string | null;
+    /**
+     * Bounded dismissal reason.
+     */
+    decision_reason?: string | null;
+    /**
+     * Stable candidate id.
+     */
+    id: string;
+    /**
+     * Source import job, for OKF materialisation.
+     */
+    import_job_id?: string | null;
+    /**
+     * Proposed Knowledge type.
+     */
+    knowledge_type: string;
+    /**
+     * Only matches that passed a fresh Knowledge read decision for this caller.
+     */
+    matches: CaptureMatchView[];
+    /**
+     * Stable position within the batch.
+     */
+    ordinal: number;
+    /**
+     * Proposed origin.
+     */
+    origin: string;
+    /**
+     * Proposed personal owner.
+     */
+    proposed_owner_principal_id?: string | null;
+    /**
+     * Proposed project association.
+     */
+    proposed_project_id?: string | null;
+    /**
+     * Proposed governing scope.
+     */
+    proposed_scope_id: string;
+    /**
+     * VedaFlow change opened by the decision.
+     */
+    resulting_change_id?: string | null;
+    /**
+     * Resulting Knowledge aggregate.
+     */
+    resulting_knowledge_item_id?: string | null;
+    resulting_outcome?: "applied" | "pending_review" | "rejected";
+    /**
+     * Resulting immutable revision, once applied.
+     */
+    resulting_revision_id?: string | null;
+    /**
+     * Source session, for session extraction.
+     */
+    session_id?: string | null;
+    /**
+     * Exact immutable OKF artifacts, for imported candidates.
+     */
+    source_artifact_ids: string[];
+    /**
+     * Exact immutable source event ids.
+     */
+    source_event_ids: string[];
+    source_kind: "session" | "okf_import";
+    state: "pending" | "accepted" | "edited_and_accepted" | "merged" | "replaced" | "dismissed" | "failed";
+  };
+
+/**
+ * What publishing this proposal would do to the target's published
+ * channel, for one member (ADR-0035 decision 5). Membership in
+ * the target's tree is the predicate — the same sense of "this scope
+ * holds it" ADR-0034 decision 3 used one scope over.
+ */
+export type ProposalMemberEffect = "add" | "update" | "apply" | "none";
+
+/**
+ * One immutable session event, as the API serves it.
+ */
+export type SessionEventView = {
+    /**
+     * The client's own id for it.
+     */
+    client_event_id: string;
+    /**
+     * The payload shape the client declared.
+     */
+    event_schema_version: number;
+    event_type: "session.started" | "session.ended" | "session.compaction_boundary" | "session.checkpoint" | "session.task_state" | "task.outcome" | "procedure.improvement" | "context.knowledge_expanded" | "message.user" | "message.assistant" | "tool.invoked" | "tool.result" | "file.read" | "file.changed" | "command.executed" | "skill.loaded" | "context.requested" | "adapter.warning" | "memory.asserted";
+    /**
+     * The event's id in this deployment.
+     */
+    id: string;
+    /**
+     * When the client says it happened.
+     */
+    occurred_at: string;
+    /**
+     * The content.
+     */
+    payload: Record<string, unknown>;
+    /**
+     * BLAKE3-256 of the canonical payload, hex — the server's.
+     */
+    payload_hash: string;
+    /**
+     * When the gateway received it.
+     */
+    received_at: string;
+    /**
+     * Position in the session, assigned by the server.
+     */
+    sequence: number;
+    /**
+     * The session it belongs to.
+     */
+    session_id: string;
+  };
+
+/**
+ * Supported existing workflow destinations; following one reauthorizes it.
+ */
+export type ContextHealthAction = "inspect_revision" | "inspect_candidate" | "inspect_trace" | "request_current_context" | "inspect_source" | "inspect_conflict" | "inspect_proposal" | "inspect_outcome" | "inspect_evaluation";
+
+/**
+ * Separate observable dimensions; there is deliberately no aggregate score.
+ */
+export type ContextHealthDimension = "provenance" | "freshness" | "conflicts" | "budget" | "outcomes" | "review";
+
+/**
+ * Evidence availability, rather than a claim of universal context quality.
+ */
+export type ContextHealthStatus = "observed" | "needs_attention" | "unknown";
+
+/**
+ * Distinct causal stages; multiple observations may require attention.
+ */
+export type ContextPipelineStage = "representation" | "eligibility" | "retrieval" | "assembly" | "delivery_use";
+
+/**
+ * One role line.
+ */
+export type ApprovalRoleView = {
+    count: number;
+    role: string;
+  };
+
+/**
  * Where the tenant's profile choice stands for this caller.
  */
 export type TenantProfileState = "open" | "prepared" | "unavailable" | "chosen";
@@ -2177,6 +2644,85 @@ export type KnowledgeRelationView = {
   };
 
 /**
+ * Exact supported evidence destinations, without denied addresses or counts.
+ */
+export type ContextHealthEvidence = {
+    /**
+     * Whether approved bytes differ from the observed current bytes.
+     */
+    changed: boolean;
+    /**
+     * Whether the current live descriptor matches the observed definition.
+     */
+    definition_matches: boolean;
+    kind: "source";
+    /**
+     * Database clock of the latest complete snapshot, when one exists.
+     */
+    observed_at?: string | null;
+    /**
+     * Latest refresh request; separate from synchronization time.
+     */
+    operation_id?: string | null;
+    /**
+     * Closed durable refresh lifecycle.
+     */
+    operation_state?: string | null;
+    /**
+     * Exact covered path state, not inferred source inventory.
+     */
+    path_state?: string | null;
+    /**
+     * Exact project.
+     */
+    project_id: string;
+    /**
+     * Exact configured source.
+     */
+    source_id: string;
+  } | {
+    conflict_set_id: string;
+    kind: "conflict";
+  } | {
+    kind: "proposal";
+    proposal_id: string;
+  } | {
+    event_id: string;
+    evidence_class: string;
+    kind: "outcome";
+    outcome: string;
+    session_id: string;
+  } | {
+    attempt_id: string;
+    candidate_id: string;
+    kind: "evaluation";
+    qualified?: boolean | null;
+  };
+
+/**
+ * One independently authorised current-Knowledge comparison.
+ */
+export type CaptureMatchView = {
+    kind: "duplicate" | "support" | "contradiction" | "supersession" | "transition";
+    /**
+     * Existing stable aggregate.
+     */
+    knowledge_item_id: string;
+    /**
+     * Exact revision compared during extraction.
+     */
+    knowledge_revision_id: string;
+    /**
+     * Stable, content-free classifier reason.
+     */
+    reason_code: string;
+    /**
+     * Deterministic score in `0..=1000`.
+     */
+    similarity_permille: number;
+  };
+
+/**
  * Every operation the contract declares, keyed by its operation id.
  *
  * `body` is present exactly when the operation takes a request body;
@@ -2193,6 +2739,14 @@ export type Operations = {
     readonly path: "/v1/audit/events";
     readonly method: "GET";
     readonly response: AuditEventsResponse;
+  };
+  /**
+   * `GET /v1/context-runs/{id}` — re-authorised planner detail.
+   */
+  readonly get_context_run: {
+    readonly path: "/v1/context-runs/{id}";
+    readonly method: "GET";
+    readonly response: ContextRunDetailView;
   };
   /**
    * `POST /v1/knowledge` — create one governed aggregate and first revision.
@@ -2342,6 +2896,7 @@ export type OperationId = keyof Operations;
  */
 export const OPERATIONS = {
   list_audit_events: { path: "/v1/audit/events", method: "GET" },
+  get_context_run: { path: "/v1/context-runs/{id}", method: "GET" },
   create_knowledge: { path: "/v1/knowledge", method: "POST", idempotent: true },
   get_me: { path: "/v1/me", method: "GET" },
   get_proposal: { path: "/v1/proposals/{id}", method: "GET" },

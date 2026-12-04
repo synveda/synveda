@@ -279,19 +279,29 @@ sdk-check:
 	pnpm --filter @synveda/sdk test
 	PYTHONPATH=sdks/python $(SYNVEDA_PYTHON) -m unittest discover -s sdks/python/tests -v
 
+.PHONY: langgraph-check langgraph-acceptance
+langgraph-check:
+	PYTHONPATH=sdks/python:adapters/langgraph $(SYNVEDA_PYTHON) -m unittest discover -s adapters/langgraph/tests
+
+langgraph-acceptance:
+	SYNVEDA_PYTHON="$(SYNVEDA_PYTHON)" bash scripts/db-test.sh \
+		-p synveda-gateway --test session_handover -- --include-ignored
+
 # Prepared wheelhouse and locked development dependencies are prerequisites;
 # both consumers install offline and reuse the existing SDK test suites.
 sdk-package-check:
 	node scripts/check-sdk-package.mjs
 	$(SYNVEDA_PYTHON) scripts/check-sdk-package.py
 
+# CI adds session_handover, so one database fixture serves both.
+INTEROP_TESTS ?= --test skills
 interop-acceptance:
 	cargo build -q -p synveda-cli
 	pnpm --filter @synveda/claude-code-adapter build
 	pnpm --filter @synveda/sdk build
 	node --test --test-timeout=30000 scripts/interop-mcp.test.mjs
 	SYNVEDA_PYTHON="$(SYNVEDA_PYTHON)" bash scripts/db-test.sh \
-		-p synveda-gateway --test skills -- --include-ignored --test-threads=1
+		-p synveda-gateway $(INTEROP_TESTS) -- --include-ignored --test-threads=1
 
 # The deterministic tier: authentic Claude Code frames through the built
 # hook and the plugin's MCP entry over the built CLI, the real

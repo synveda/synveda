@@ -1,0 +1,56 @@
+# LangGraph adapter
+
+Gives a LangGraph agent Synveda context and records its conversation in a
+Synveda Session. It is experimental and unpublished, and is tested with
+LangChain 1.5.2 and LangGraph 1.2.25. It is async only.
+
+```python
+agent = create_agent(
+    model, tools,
+    middleware=[SynvedaMiddleware(), ...],  # list it first
+    context_schema=SessionBinding,
+    checkpointer=checkpointer,
+)
+await agent.ainvoke(
+    {"messages": [("user", "What is our FX settlement cut-off?")]},
+    {"configurable": {"thread_id": "t-123"}},
+    context=SessionBinding(client=user_client, user_id=user_id, workspace_id=workspace_id),
+)
+```
+
+`user_client` is a `synveda.Client` with the end user's bearer provider, and
+`user_id` is that token's subject. Create a `SessionBinding` for each run.
+
+- **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
+  this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
+  so protect them. Tracing tools record model input, which includes the Knowledge.
+- **Retries.** Use a checkpointer, and resume a failed run with `None` as its input. If
+  you send the question again instead, give it the same message ID. Otherwise it is
+  recorded as a new question.
+- **Approvals.** Another person can resume a paused run with their own
+  `SessionBinding`. They need permission to write to the original Session, and the
+  model then sees only Knowledge already given to the person who asked that the approver
+  may read too. If Synveda refuses them or cannot be reached, the tool does not run and
+  their approval or edit is discarded. A rejection or reply they typed stays in the
+  thread, and the model reads it. Your application decides who may resume.
+- **A second person's own question** goes to their own Session, without Knowledge.
+- **Outages.** The run continues without Knowledge, logs a warning and sends the
+  missing events on that person's next turn. If someone else resumes the turn first, the
+  events go out with their token, and audit names them. Each model or tool call, and the
+  end of the run, waits up to the client's `timeout`, so set a short one.
+- **Erased content.** A message the gateway refuses because it was erased is left out
+  with a warning. If it is the question being answered, only the person who asked can
+  approve that turn's tools.
+- **Ending a Session.** `recorded_session_id(state.values, user_id)` returns the
+  Session for Capture or for ending it. A thread whose Session has ended is refused.
+- **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice.
+
+To run the tests from the repository root:
+
+```sh
+python3 -m venv adapters/langgraph/.venv
+adapters/langgraph/.venv/bin/python -m pip install --require-hashes -r adapters/langgraph/requirements.lock
+make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
+```
+
+`make langgraph-acceptance`, with the same `SYNVEDA_PYTHON`, tests against a real gateway.

@@ -107,7 +107,7 @@ class Client:
         token = await self._bearer(False)
         for attempt in range(2):
             if not _header(token, 16_384):
-                raise ValueError("Bearer provider returned an invalid token")
+                raise TransportError("credential")
             headers = {"authorization": f"Bearer {token}", "traceparent": parent,
                        "x-synveda-client": f"synveda-python/{SDK_VERSION}", "accept": "application/json"}
             if body is not None:
@@ -137,7 +137,7 @@ class Client:
         except Exception:
             # Provider errors can embed credentials. Cancellation is a BaseException
             # and continues to propagate to the application's task owner.
-            raise TransportError("transport") from None
+            raise TransportError("credential") from None
 
     async def _read(self, response: httpx.Response) -> Any:
         if response.status_code == 204:

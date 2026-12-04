@@ -10,6 +10,12 @@ async def list_audit_events(client: Client, *, idempotency_key: str | None = Non
     return await client.request("list_audit_events", path=path, query=query,
         idempotency_key=idempotency_key, traceparent=traceparent)
 
+async def get_context_run(client: Client, *, idempotency_key: str | None = None,
+    path: dict[str, str] | None = None, query: dict[str, str | int | bool | None] | None = None,
+    traceparent: str | None = None) -> ApiResponse[models.ContextRunDetailView]:
+    return await client.request("get_context_run", path=path, query=query,
+        idempotency_key=idempotency_key, traceparent=traceparent)
+
 async def create_knowledge(client: Client, body: models.CreateKnowledgeBody, *, idempotency_key: str,
     path: dict[str, str] | None = None, query: dict[str, str | int | bool | None] | None = None,
     traceparent: str | None = None) -> ApiResponse[models.KnowledgeMutationView]:

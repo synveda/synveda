@@ -223,7 +223,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: sdks/python/requirements-dev.lock
+          cache-dependency-path: |
+            sdks/python/requirements-dev.lock
+            adapters/langgraph/requirements.lock
       - run: pnpm install --frozen-lockfile
       - run: |
           python -m pip download --require-hashes --only-binary=:all: \
@@ -233,7 +235,16 @@ jobs:
       - run: make sdk-check sdk-package-check
         env:
           SYNVEDA_SDK_WHEELHOUSE: ${{ runner.temp }}/sdk-wheelhouse
-      - run: make interop-acceptance
+      # The SDK's development lock pins versions LangChain does not accept.
+      - name: Install the LangGraph adapter's dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/langgraph"
+          "$RUNNER_TEMP/langgraph/bin/python" -m pip install --require-hashes --only-binary=:all: \
+            -r adapters/langgraph/requirements.lock
+      - run: make langgraph-check SYNVEDA_PYTHON="$RUNNER_TEMP/langgraph/bin/python"
+      - run: |
+          make interop-acceptance SYNVEDA_PYTHON="$RUNNER_TEMP/langgraph/bin/python" \
+            INTEROP_TESTS="--test skills --test session_handover"
         if: matrix.interop
 
 

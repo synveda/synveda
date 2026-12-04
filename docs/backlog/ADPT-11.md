@@ -10,18 +10,16 @@ memory. The external facts below come from a survey checked on 2026-11-01:
 | Claude Agent SDK | `SessionStore` with `append` and `load` ([docs](https://code.claude.com/docs/en/agent-sdk/session-storage)) | S3, Redis, PostgreSQL |
 | OpenAI Agents SDK | `Session` protocol, four methods ([docs](https://openai.github.io/openai-agents-python/sessions/)) | Redis, SQLAlchemy, MongoDB, Dapr, Conversations |
 | Google ADK | `BaseMemoryService` (`add_memory`, `search_memory` and others) ([docs](https://adk.dev/sessions/memory/)) | Vertex Memory Bank |
-| LangGraph | checkpointers and `BaseStore` | several |
 
 Mem0 publishes adapters for LangChain and LangGraph, LlamaIndex, CrewAI,
 AutoGen, Vercel, OpenAI Agents, ADK and Mastra
 ([Mem0](https://docs.mem0.ai/integrations)).
 
 At `8a22b0e5` Synveda has an initial, unpublished Python and TypeScript SDK
-slice generated from the public API, open briefs for [LlamaIndex](ADPT-6.md) and
-[Microsoft Agent Framework](ADPT-7.md), and none for these four. The seed's
-principle that the harness is a guest names LangGraph, and ADR-0057's
-consequences already note that a framework shim and the MCP server must not
-both write the same turn.
+slice generated from the public API, open briefs for [LlamaIndex](ADPT-6.md),
+[Microsoft Agent Framework](ADPT-7.md) and [LangGraph](ADPT-12.md), and none for
+these three. ADR-0057's consequences already note that a framework shim and the
+MCP server must not both write the same turn.
 
 One design question decides the shape. A session store must return what was
 appended so the framework can resume. Synveda scans and redacts every Session
@@ -95,5 +93,6 @@ support matrix; recorded Sessions stay governed.
 
 The [Python & TS SDKs](ADPT-4.md) must be published first. The owner chooses
 the first SDK and the mirror or store decision. The thread-to-Session mapping
-and fixtures should be shared with the [LlamaIndex adapter](ADPT-6.md) and the
+and fixtures should be shared with the [LangGraph](ADPT-12.md) and
+[LlamaIndex](ADPT-6.md) adapters and the
 [Microsoft Agent Framework provider](ADPT-7.md).
