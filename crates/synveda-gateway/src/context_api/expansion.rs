@@ -16,9 +16,9 @@ use sqlx::PgConnection;
 use synveda_policy::Action;
 use synveda_retrieval::TokenCounter;
 use synveda_store::knowledge::{self, KnowledgeSnapshot};
-use synveda_store::{rls, sessions};
+use synveda_store::{identities, rls, sessions};
 use synveda_types::knowledge::KnowledgeSource;
-use synveda_types::session::{ContextRun, SessionEventType};
+use synveda_types::session::{ContextRun, Session, SessionEventType};
 use synveda_types::{
     ContextRunId, Error, KnowledgeItemId, KnowledgeRevisionId, Result, ScopeId, Sensitivity,
     SessionId, TenantId, TraceRetentionMode,
@@ -32,6 +32,7 @@ use super::{
 };
 use crate::app::AppState;
 use crate::audit;
+use crate::knowledge_api::ReadableItems;
 use crate::request::{body as request_body, commit, tenant_id};
 use crate::workspaces::ApiErrorBody;
 
@@ -232,6 +233,7 @@ async fn readable_item(
     item_id: KnowledgeItemId,
     at: DateTime<Utc>,
     universe: &[ScopeId],
+    opener_reads: Option<&HashSet<KnowledgeRevisionId>>,
 ) -> Result<Option<(KnowledgeSnapshot, Vec<KnowledgeSource>)>> {
     let Some(snapshot) = knowledge::current(&mut *tx, tenant_id, item_id).await? else {
         return Ok(None);
@@ -244,11 +246,42 @@ async fn readable_item(
         Err(Error::PolicyDenied { .. } | Error::NotFound { .. }) => return Ok(None),
         Err(error) => return Err(error),
     }
+    if opener_reads.is_some_and(|revisions| !revisions.contains(&snapshot.revision.id)) {
+        return Ok(None);
+    }
     match visible_sources_with_policy(state, tx, tenant_id, &snapshot.revision).await {
         Ok((sources, _)) => Ok(Some((snapshot, sources))),
         Err(Error::PolicyDenied { .. } | Error::NotFound { .. }) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The current revisions among `ids` that whoever opened the Session may read
+/// now, or `None` when that is the caller.
+async fn readable_by_opener(
+    state: &AppState,
+    tx: &mut PgConnection,
+    session: &Session,
+    caller: &str,
+    ids: &[KnowledgeItemId],
+) -> Result<Option<HashSet<KnowledgeRevisionId>>> {
+    if session.principal_id == caller {
+        return Ok(None);
+    }
+    let tenant_id = session.tenant_id;
+    let opener = identities::by_subject(&mut *tx, tenant_id, &session.principal_id).await?;
+    let Some(opener) = opener else {
+        return Ok(Some(HashSet::new()));
+    };
+    let state = super::policy_snapshot::current(state, tx, tenant_id).await?;
+    let mut items = ReadableItems::for_reader(&state, tenant_id, opener);
+    items.decide(tx, ids.iter().copied()).await?;
+    let revisions = ids.iter().filter_map(|id| items.readable(*id));
+    Ok(Some(
+        revisions
+            .map(|head| head.item.current_revision_id)
+            .collect(),
+    ))
 }
 
 /// The revision the named manifest delivered for each item, from the run's
@@ -362,14 +395,24 @@ pub(crate) async fn knowledge_expand(
         let counter = expansion_counter(manifest.as_ref())?;
         let at = Utc::now();
         let universe = query_scope_ids(&input);
+        let caller = &input.principal.subject;
+        let opener_reads = readable_by_opener(&state, &mut tx, &session, caller, &body.ids).await?;
 
         let mut items = Vec::with_capacity(body.ids.len());
         let mut served = Vec::new();
         let mut used = 0_usize;
         let mut tokens_returned = 0_u32;
         for item_id in body.ids.iter().copied() {
-            let Some((snapshot, sources)) =
-                readable_item(&state, &mut tx, tenant_id, item_id, at, &universe).await?
+            let Some((snapshot, sources)) = readable_item(
+                &state,
+                &mut tx,
+                tenant_id,
+                item_id,
+                at,
+                &universe,
+                opener_reads.as_ref(),
+            )
+            .await?
             else {
                 items.push(KnowledgeExpandItemView::refused(item_id));
                 continue;

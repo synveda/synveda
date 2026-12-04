@@ -196,7 +196,7 @@ installed = distribution('synveda-sdk')
 assert installed.metadata['License-Expression'] == sys.argv[4]
 for name, expected in zip(('LICENSE', 'NOTICE'), sys.argv[5:7], strict=True):
     assert hashlib.sha256(installed.read_text('licenses/' + name).encode()).hexdigest() == expected
-assert len(contract['operations']) == 17
+assert set(contract['operations']) == set(json.loads(sys.argv[7]))
 assert files('synveda').joinpath('py.typed').is_file()
 assert callable(operations.open_session) and models.OpenSessionBody
 """,
@@ -206,6 +206,7 @@ assert callable(operations.open_session) and models.OpenSessionBody
                 metadata["project"]["license"],
                 digest(ROOT / "LICENSE"),
                 digest(ROOT / "NOTICE"),
+                (ROOT / "sdks/operations.json").read_text(),
             ],
             scratch,
         )

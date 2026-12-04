@@ -59,7 +59,8 @@ They also showed that:
      with the second user's token.
    - **Context.** Graph state keeps only the context run's ID. Read with the second
      user's token, that run lists only the selected items they may see. Expand those,
-     up to 32 items and the run's token budget.
+     up to 32 items and the run's token budget. The gateway serves an item only while
+     the original user may read it too.
    - **Their own questions** go to their own Session, with no Synveda context or
      `recall`.
 6. Refuse a run, with a clear error, when it has no thread ID, when the application
@@ -99,7 +100,7 @@ The package is a public-API client. LangGraph and LangChain types stop at its
 boundary and map to Session events, context runs and Knowledge results. Mapping
 and batching are pure functions; only the middleware performs I/O. The adapter
 owns Session writes, so a co-configured `synveda mcp` runs with `--writes host`
-(ADR-0057). No core crate changes.
+(ADR-0057). The one core change is the second-person check in Knowledge expansion.
 
 ## Acceptance criteria
 
@@ -164,8 +165,7 @@ The SDK job in CI runs its tests and the real-gateway test. Next:
 3. Bound the unsent backlog, and wait out an outage once per run instead of at each call.
 
 Two gateway changes would remove workarounds in the adapter: an outcome per event for
-erased content, and a rendered, budgeted block from Knowledge expansion that also checks
-the original user's current access.
+erased content, and a rendered, budgeted block from Knowledge expansion.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write

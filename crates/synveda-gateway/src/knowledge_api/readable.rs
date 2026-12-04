@@ -4,16 +4,19 @@
 //! carries some, then a Knowledge read at its sensitivity. The decision input
 //! is gathered once per scope and project rather than once per item. A
 //! request's sensitivity ceiling is applied first, so an item above it is
-//! not decided at all.
+//! not decided at all. [`ReadableItems::for_reader`] decides for someone else
+//! and refuses an item with historical evidence instead of rechecking it.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use sqlx::PgConnection;
 use synveda_store::knowledge::{self as store, KnowledgeHead};
-use synveda_types::{KnowledgeItemId, ProjectId, Result, ScopeId, Sensitivity, TenantId};
+use synveda_types::{Identity, KnowledgeItemId, ProjectId, Result, ScopeId, Sensitivity, TenantId};
 
-use super::{authorize_historical, hide_refusal, read_input, with_historical_evidence};
+use super::{
+    authorize_historical, hide_refusal, read_input, read_input_as, with_historical_evidence,
+};
 use crate::app::AppState;
 use crate::authz::{self, DecisionInput};
 
@@ -22,10 +25,12 @@ use crate::authz::{self, DecisionInput};
 pub(crate) struct ReadableItems<'a> {
     state: &'a AppState,
     tenant_id: TenantId,
+    /// Whose access decides, when it is not the caller's.
+    reader: Option<Identity>,
     /// The request's sensitivity ceiling. An item above it is not decided and
     /// reads as unreadable.
     ceiling: Option<Sensitivity>,
-    /// `None` for an absent item and for one the caller may not read alike.
+    /// `None` for an absent item and for one the reader may not read alike.
     decided: HashMap<KnowledgeItemId, Option<KnowledgeHead>>,
     /// `None` when nothing at the placement can be read.
     inputs: HashMap<(ScopeId, Option<ProjectId>), Option<DecisionInput>>,
@@ -41,9 +46,18 @@ impl<'a> ReadableItems<'a> {
         Self {
             state,
             tenant_id,
+            reader: None,
             ceiling,
             decided: HashMap::new(),
             inputs: HashMap::new(),
+        }
+    }
+
+    /// Decisions for someone other than the caller, under `state`'s policy.
+    pub(crate) fn for_reader(state: &'a AppState, tenant_id: TenantId, reader: Identity) -> Self {
+        Self {
+            reader: Some(reader),
+            ..Self::new(state, tenant_id, None)
         }
     }
 
@@ -75,6 +89,10 @@ impl<'a> ReadableItems<'a> {
         for head in heads {
             let revision = head.item.current_revision_id.as_uuid();
             if with_evidence.contains(&revision) {
+                // The recheck below decides for the caller only.
+                if self.reader.is_some() {
+                    continue;
+                }
                 let recheck = authorize_historical(
                     self.state,
                     tx,
@@ -93,7 +111,7 @@ impl<'a> ReadableItems<'a> {
         Ok(())
     }
 
-    /// The current head of a decided item the caller may read.
+    /// The current head of a decided item the reader may read.
     pub(crate) fn readable(&self, item_id: KnowledgeItemId) -> Option<&KnowledgeHead> {
         self.decided.get(&item_id).and_then(Option::as_ref)
     }
@@ -103,7 +121,10 @@ impl<'a> ReadableItems<'a> {
         let input = match self.inputs.entry((item.scope_id, item.project_id)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let gathered = read_input(self.state, tx, self.tenant_id, item).await;
+                let gathered = match &self.reader {
+                    Some(reader) => read_input_as(reader, tx, self.tenant_id, item).await,
+                    None => read_input(self.state, tx, self.tenant_id, item).await,
+                };
                 entry.insert(hide_refusal(gathered)?)
             }
         };

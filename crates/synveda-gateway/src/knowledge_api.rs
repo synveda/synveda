@@ -35,9 +35,10 @@ use synveda_types::knowledge::{
     KnowledgeSourceDraft, KnowledgeSourceType, KnowledgeType, assess_freshness,
     normalise_knowledge_tags,
 };
+use synveda_types::scope::Scope;
 use synveda_types::{
-    ContextSelectionId, Error, KnowledgeItemId, KnowledgeRevisionId, ProjectId, ProposalId, Result,
-    ScopeId, Sensitivity, SessionEventId, SessionId, TenantId, WorkspaceId,
+    ContextSelectionId, Error, Identity, KnowledgeItemId, KnowledgeRevisionId, ProjectId,
+    ProposalId, Result, ScopeId, Sensitivity, SessionEventId, SessionId, TenantId, WorkspaceId,
 };
 use utoipa::ToSchema;
 
@@ -1400,23 +1401,39 @@ pub(crate) async fn read_input(
     tenant_id: TenantId,
     item: &synveda_types::knowledge::KnowledgeItem,
 ) -> Result<authz::DecisionInput> {
+    let (scope, selection, resources) = read_target(tx, tenant_id, item).await?;
+    authz::gather(state, tx, Some(&scope), selection, resources).await
+}
+
+/// [`read_input`] for someone other than the caller, from their stored access.
+async fn read_input_as(
+    reader: &Identity,
+    tx: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    item: &synveda_types::knowledge::KnowledgeItem,
+) -> Result<authz::DecisionInput> {
+    let (scope, selection, resources) = read_target(tx, tenant_id, item).await?;
+    let reader = reader.clone();
+    authz::gather_for_operation_identity(tx, tenant_id, reader, Some(&scope), selection, resources)
+        .await
+}
+
+async fn read_target(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    item: &synveda_types::knowledge::KnowledgeItem,
+) -> Result<(Scope, AnchorSelection, Vec<ResourceEntity>)> {
     let scope = scopes::get(&mut *tx, tenant_id, item.scope_id)
         .await?
         .ok_or_else(|| item_not_found(item.id))?;
     let selection = item
         .project_id
         .map_or_else(AnchorSelection::none, AnchorSelection::project);
-    authz::gather(
-        state,
-        tx,
-        Some(&scope),
-        selection,
-        vec![ResourceEntity::KnowledgeItem {
-            id: item.id,
-            scope_id: item.scope_id,
-        }],
-    )
-    .await
+    let resource = ResourceEntity::KnowledgeItem {
+        id: item.id,
+        scope_id: item.scope_id,
+    };
+    Ok((scope, selection, vec![resource]))
 }
 
 pub(crate) async fn listing_gate(

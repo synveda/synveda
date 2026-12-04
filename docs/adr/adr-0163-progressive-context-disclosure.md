@@ -1,8 +1,10 @@
 # ADR-0163: Progressive context disclosure — a manifest is a ContextRun, an expansion is a re-authorised delivery, and every refusal looks the same
 
 - **Status**: Accepted, amended 2026-11-16 by friendlier progressive disclosure
+  and 2026-12-03 by expansion in another person's Session
 - **Date**: 2026-11-09
-- **Feature(s)**: Progressive context disclosure, Friendlier progressive disclosure
+- **Feature(s)**: Progressive context disclosure, Friendlier progressive disclosure,
+  LangGraph memory adapter
 - **Deciders**: sujitn
 
 ## Amendment (2026-11-16): entries a model can read, expansion that does not miss on an edit
@@ -82,6 +84,35 @@ Still deferred:
   decision;
 - a model-chosen, equal-budget evaluation on at least two models and a
   coding-task set, which needs model credentials and approved spend.
+
+## Amendment (2026-12-03): expansion in another person's Session needs both people's access
+
+Someone with `SessionWrite` can expand Knowledge in a Session another person
+opened. The LangGraph adapter does this when one person resumes a run another
+started (ADR-0165). Only the caller's access was checked, so an item that person
+had lost access to could still shape an answer saved in their conversation. This
+amendment adds to decision 3, for the expansion route only. A `restart` run still
+rechecks recorded expansions for its caller alone, like the rest of its context.
+
+1. **Both people must be able to read the item now.** When the caller did not open
+   the Session, an item is served only if Cedar also allows `KnowledgeRead` to the
+   person who did. The gateway takes that person from the Session, never from the
+   request. It reads their groups, grants and relaxations from storage, as durable
+   operations already do, so it needs no token from them.
+2. **Doubt refuses.** Nothing is served when that person has no identity, has left,
+   or is a service identity, whose token limits cannot be rebuilt. An item whose
+   revision carries historical evidence is refused too, because that evidence is
+   rechecked only for the caller.
+3. **The refusal is the existing `not_found_at_as_of`.** The request, the response
+   and expansion in one's own Session do not change.
+
+Options considered:
+- A request field naming the second person. It would let a caller ask what anyone
+  can read.
+- Leaving the check to the adapter. It holds only the caller's token.
+
+Accepted trade-off: a caller who may write to a Session, and may read an item, can
+learn whether the person who opened the Session may still read it.
 
 ## Context
 

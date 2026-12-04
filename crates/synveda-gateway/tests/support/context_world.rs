@@ -87,6 +87,7 @@ pub(crate) async fn seed_identity(
     tx: &mut sqlx::PgConnection,
     tenant_id: TenantId,
     subject: &str,
+    kind: IdentityKind,
 ) -> ScopeId {
     let own = scopes::ensure_principal_scope(tx, tenant_id, subject, subject)
         .await
@@ -96,7 +97,7 @@ pub(crate) async fn seed_identity(
         IdentityId::new(),
         tenant_id,
         Some(subject),
-        IdentityKind::User,
+        kind,
         None,
         Some(subject),
         own.id,
@@ -259,9 +260,9 @@ pub(crate) async fn admitted_world() -> Option<World> {
     let root = scopes::ensure_tenant_root(&mut tx, tenant_id)
         .await
         .expect("mint tenant root");
-    let alice_scope = seed_identity(&mut tx, tenant_id, ALICE).await;
-    let bob_scope = seed_identity(&mut tx, tenant_id, BOB).await;
-    seed_identity(&mut tx, tenant_id, MALLORY).await;
+    let alice_scope = seed_identity(&mut tx, tenant_id, ALICE, IdentityKind::User).await;
+    let bob_scope = seed_identity(&mut tx, tenant_id, BOB, IdentityKind::User).await;
+    seed_identity(&mut tx, tenant_id, MALLORY, IdentityKind::User).await;
     seed_grant(&mut tx, tenant_id, root.id, ALICE, RoleKey::Administrator).await;
     configuration_support::bind_pack(&mut tx, tenant_id, root.id, synveda_policy::STANDARD).await;
     tx.commit().await.expect("commit bootstrap");
@@ -777,4 +778,39 @@ pub(crate) fn distinct_words(seed: &str) -> String {
     .map(|word| format!("{word}{seed}"))
     .collect::<Vec<_>>()
     .join(" ")
+}
+
+pub(crate) async fn expand(
+    world: &World,
+    token: &str,
+    session: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    call(
+        &world.app,
+        "POST",
+        &format!("/v1/sessions/{session}/knowledge-expand"),
+        token,
+        None,
+        Some(body),
+    )
+    .await
+}
+
+pub(crate) async fn open_session(world: &World, token: &str, key: &str) -> String {
+    let (status, opened) = call(
+        &world.app,
+        "POST",
+        "/v1/sessions",
+        token,
+        Some(key),
+        Some(json!({
+            "workspace_id": world.workspace_id,
+            "project_id": world.project_id,
+            "client_name": "claude-code",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    opened["id"].as_str().expect("session id").to_owned()
 }

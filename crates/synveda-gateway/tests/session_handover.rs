@@ -20,9 +20,7 @@ async fn append(world: &World, token: &str, id: &str, occurred_at: &str) -> (Sta
 }
 
 async fn grant(world: &World, subject: &str, role: RoleKey) {
-    let mut tx = rls::begin_tenant_tx(&world.state.pool, world.tenant_id)
-        .await
-        .expect("tenant transaction");
+    let mut tx = tenant_fixture::begin(&world.state.pool, world.tenant_id).await;
     seed_grant(&mut tx, world.tenant_id, world.project_scope, subject, role).await;
     tx.commit().await.expect("commit grant");
 }
@@ -157,19 +155,92 @@ async fn anothers_context_run_names_only_knowledge_the_reader_may_see() {
     assert_eq!(selected(&bob_detail), std::slice::from_ref(&shared));
     assert!(!bob_detail.to_string().contains("ALICEPRIVATE"));
 
-    let (status, expanded) = call(
-        &world.app,
-        "POST",
-        &format!("/v1/sessions/{session}/knowledge-expand"),
-        &world.bob_token,
-        None,
-        Some(json!({"ids": [shared, private]})),
-    )
-    .await;
+    let ids = json!({"ids": [shared, private]});
+    let (status, expanded) = expand(&world, &world.bob_token, session, ids).await;
     assert_eq!(status, StatusCode::OK, "{expanded}");
     assert_eq!(expanded["items"][0]["status"], "served");
     assert_eq!(expanded["items"][1]["status"], "not_found_at_as_of");
     assert!(!expanded.to_string().contains("ALICEPRIVATE"));
+}
+
+async fn expand_as_alice(world: &World, session: &str, item: &str) -> Value {
+    let ids = json!({"ids": [item]});
+    let (status, expanded) = expand(world, &world.alice_token, session, ids).await;
+    assert_eq!(status, StatusCode::OK, "{expanded}");
+    expanded["items"][0].clone()
+}
+
+fn refused(item: &str) -> Value {
+    json!({"id": item, "status": "not_found_at_as_of"})
+}
+
+#[tokio::test]
+async fn expanding_in_anothers_session_needs_their_current_access_too() {
+    let _guard = serial().await;
+    let Some(world) = admitted_world().await else {
+        return;
+    };
+    let (shared, private) = shared_and_private_knowledge(&world).await;
+    let session = &world.bob_session;
+    let served = expand_as_alice(&world, session, &shared).await;
+    assert_eq!(served["status"], "served");
+    let unknown = synveda_types::KnowledgeItemId::new().to_string();
+    for item in [&private, &unknown] {
+        let outcome = expand_as_alice(&world, session, item).await;
+        assert_eq!(outcome, refused(item));
+    }
+
+    let mut tx = tenant_fixture::begin(&world.state.pool, world.tenant_id).await;
+    let filter = access::GrantFilter {
+        principal_id: Some(BOB.to_owned()),
+        ..access::GrantFilter::default()
+    };
+    let held = access::list_grants(&mut *tx, world.tenant_id, &filter)
+        .await
+        .expect("Bob's grants");
+    for bobs in held {
+        access::revoke_grant(&mut tx, world.tenant_id, bobs.id)
+            .await
+            .expect("revoke grant");
+    }
+    tx.commit().await.expect("commit revocation");
+    let outcome = expand_as_alice(&world, session, &shared).await;
+    assert_eq!(outcome, refused(&shared));
+
+    grant(&world, BOB, RoleKey::Member).await;
+    let served = expand_as_alice(&world, session, &shared).await;
+    assert_eq!(served["status"], "served");
+    let mut tx = tenant_fixture::begin(&world.state.pool, world.tenant_id).await;
+    let bob = identities::by_subject(&mut *tx, world.tenant_id, BOB)
+        .await
+        .expect("read Bob")
+        .expect("Bob's identity");
+    identities::depart(&mut tx, world.tenant_id, bob.id)
+        .await
+        .expect("Bob leaves");
+    tx.commit().await.expect("commit departure");
+    let outcome = expand_as_alice(&world, session, &shared).await;
+    assert_eq!(outcome, refused(&shared));
+}
+
+#[tokio::test]
+async fn nothing_is_served_to_another_in_a_session_no_person_opened() {
+    let _guard = serial().await;
+    let Some(world) = admitted_world().await else {
+        return;
+    };
+    let (shared, _) = shared_and_private_knowledge(&world).await;
+    let mut tx = tenant_fixture::begin(&world.state.pool, world.tenant_id).await;
+    seed_identity(&mut tx, world.tenant_id, "service", IdentityKind::Service).await;
+    tx.commit().await.expect("commit identity");
+    for subject in ["no-identity", "service"] {
+        grant(&world, subject, RoleKey::Member).await;
+        let lifetime = Duration::from_secs(300);
+        let token = Hs256Verifier::new(SECRET).issue(subject, world.tenant_id, lifetime);
+        let session = open_session(&world, &token, subject).await;
+        let outcome = expand_as_alice(&world, &session, &shared).await;
+        assert_eq!(outcome, refused(&shared), "{subject}");
+    }
 }
 
 #[tokio::test]

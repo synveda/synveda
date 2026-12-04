@@ -79,7 +79,8 @@ and still choose per SDK.
      it out. A message whose question has no known
      sender is not recorded.
    - Someone who resumes another user's turn gets context only from Knowledge
-     revisions already selected for that user which they may read too. Someone else's own
+     revisions already selected for that user, and only while both may read them. The
+     gateway checks both people (ADR-0163, amendment of 2026-12-03). Someone else's own
      question in the conversation gets none. Otherwise answers drawn from one
      person's Knowledge would be saved where another can read them.
 6. **Each message is recorded once, as it appears.** Recording does not wait for
@@ -117,7 +118,7 @@ and still choose per SDK.
 ## Consequences
 
 - Positive: LlamaIndex and later frameworks follow the same identity, storage
-  and recording rules, each through its own hooks. No core crate changes.
+  and recording rules, each through its own hooks.
 - Accepted trade-off: code written against a framework's generic store does not
   become governed by swapping the store.
 - Accepted trade-off: the framework's checkpoint still holds the raw
@@ -125,9 +126,6 @@ and still choose per SDK.
   application's job.
 - Accepted trade-off: after someone else resumes a run, the model loses Knowledge
   only the original user may read.
-- Accepted trade-off: if the original user loses access to an item while a run is paused,
-  the resumed turn can still use the revision they were given. The gateway cannot check
-  one person's access with another's token.
 - Accepted trade-off (2026-12-04): after an outage, whoever resumes a turn also sends the
   original user's unsent messages, so audit names the sender and not the writer. If only
   the writer could send them, some would be recorded out of order, or never if that person
@@ -146,6 +144,6 @@ and still choose per SDK.
 
 ## Compliance notes
 
-No change to Cedar, RLS, VedaFlow or audit. Every call uses the end user's
+No change to Cedar policy, RLS, VedaFlow or audit. Every call uses the end user's
 bearer through the public API. Session audit already records the external
 session ID, so an auditor can trace a run from the framework's conversation ID.

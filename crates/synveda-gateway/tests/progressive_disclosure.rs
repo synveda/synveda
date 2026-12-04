@@ -365,18 +365,6 @@ async fn a_replayed_manifest_returns_the_same_delivery() {
     assert_eq!(second["rendered"], first["rendered"]);
 }
 
-async fn expand(world: &World, token: &str, session: &str, body: Value) -> (StatusCode, Value) {
-    call(
-        &world.app,
-        "POST",
-        &format!("/v1/sessions/{session}/knowledge-expand"),
-        token,
-        None,
-        Some(body),
-    )
-    .await
-}
-
 async fn alice_manifest(world: &World, key: &str) -> Value {
     manifest(
         world,
@@ -1074,24 +1062,6 @@ async fn a_client_cannot_forge_expansion_evidence() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 }
 
-async fn claude_session(world: &World, token: &str, key: &str) -> String {
-    let (status, opened) = call(
-        &world.app,
-        "POST",
-        "/v1/sessions",
-        token,
-        Some(key),
-        Some(json!({
-            "workspace_id": world.workspace_id,
-            "project_id": world.project_id,
-            "client_name": "claude-code",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{opened}");
-    opened["id"].as_str().expect("session id").to_owned()
-}
-
 async fn compact(world: &World, token: &str, session: &str) {
     let (status, appended) = call(
         &world.app,
@@ -1118,7 +1088,7 @@ async fn a_restart_restores_expanded_bodies_under_fresh_policy() {
     let Some(world) = admitted_world().await else {
         return;
     };
-    let session = claude_session(&world, &world.bob_token, "rehydrate-session").await;
+    let session = open_session(&world, &world.bob_token, "rehydrate-session").await;
     let (kept, _) = zephyr_note(&world, "rehydratekept", "KEPTBODY").await;
     let (retired, retired_revision) = zephyr_note(&world, "rehydrateretired", "RETIREDBODY").await;
     let (unexpanded, _) = zephyr_note(&world, "rehydrateother", "UNEXPANDEDBODY").await;
@@ -1199,7 +1169,7 @@ async fn forgotten_knowledge_reads_like_a_forged_id_and_never_returns_on_restart
     let Some(world) = admitted_world().await else {
         return;
     };
-    let session = claude_session(&world, &world.bob_token, "forget-session").await;
+    let session = open_session(&world, &world.bob_token, "forget-session").await;
     let (forgotten, forgotten_revision) = zephyr_note(&world, "forgetgone", "FORGOTTENBODY").await;
     let (kept, _) = zephyr_note(&world, "forgetkept", "KEPTBODY").await;
     let run = manifest(
@@ -1368,7 +1338,7 @@ async fn a_restart_restores_expansions_under_every_narrowed_retention_mode() {
     for mode in [TraceRetentionMode::HashesOnly, TraceRetentionMode::Disabled] {
         let tag = mode.as_str().replace('_', "");
         set_trace_mode(&world, mode).await;
-        let session = claude_session(
+        let session = open_session(
             &world,
             &world.bob_token,
             &format!("retention-session-{tag}"),
