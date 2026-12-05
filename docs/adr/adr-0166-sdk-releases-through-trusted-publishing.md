@@ -44,9 +44,10 @@ one checked OpenAPI document, so their release cannot borrow that workflow's ver
    contract. A defective version is deprecated on npm or yanked on PyPI, never replaced. A
    stable release needs a separately approved support and deprecation window.
 
-Registry setup and the people who hold it stay with the owner, outside the repository. npm adds
-a trusted publisher only to an existing package, so the `@synveda` scope owner may first
-publish a placeholder by hand. That is the one exception to publishing from the workflow. The
+Registry setup and the people who hold it stay with the owner, outside the repository. npm
+configures a trusted publisher in a package's settings. It documents no such step for a name
+that was never published, so the `@synveda` scope owner may first have to publish a
+placeholder by hand. That is the one exception to publishing from the workflow. The
 placeholder is not a release: it uses a version outside the release line, such as
 `0.0.0-bootstrap.0`, so no candidate's number is spent. It is deprecated at once, and no token
 outlives it. If npm points `latest` at it, `latest` stays there, deprecated, until the first
