@@ -156,12 +156,17 @@ The [Python SDK](ADPT-4.md) must be published before this package can be. A
 second user gets no context when trace retention is disabled, because the context run
 then lists no selections.
 
-`adapters/langgraph` implements scope 1, 2, 4, 5, 6 and 7, with a hashed dependency lock and
-a runnable example. The SDK job in CI runs its tests and, with a scripted model, the
-real-gateway tests and the example. Next:
+`adapters/langgraph` implements every scope item, with a hashed dependency lock and a
+runnable example. The registry lists it as `experimental` under the 2026-12-05 amendment to
+ADR-0098, which defers how a library is promoted until a live-model run exists. The SDK job
+in CI runs its tests, again through a hand-built `StateGraph`, and, with a scripted model,
+the real-gateway tests and the example. Next:
 
-1. Run the example with a live model. Add the functions for `StateGraph` and the registry
-   entry.
+1. Run the example with a live model. On 2026-12-05 this environment had no model credential
+   and no running gateway. The run needs a provider and key for `MODEL`, approved spend, a
+   current `synveda` CLI signed in to a gateway, and someone to accept the decision in the
+   console between the two conversations. Then decide what the run leaves as registry
+   evidence.
 2. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
 3. Bound the unsent backlog, let the application send it without another turn, and wait out
    an outage once per run instead of at each call.

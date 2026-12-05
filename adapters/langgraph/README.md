@@ -51,6 +51,38 @@ await agent.ainvoke(
 - **With `synveda mcp`**, use `--writes host` so a turn is not recorded twice, and leave
   out this adapter's `recall`. Both tools have that name.
 
+## Graphs built with `StateGraph`
+
+The middleware's steps are also functions. Use `SynvedaMessagesState`, or your own state
+derived from it, and run the graph with a `SessionBinding` and a thread ID as above.
+
+```python
+llm_with_tools = llm.bind_tools(tools)
+
+async def model(state: SynvedaMessagesState, runtime: Runtime[SessionBinding]):
+    return await ask_model(state, runtime, llm_with_tools.ainvoke)
+
+graph = StateGraph(SynvedaMessagesState, context_schema=SessionBinding)
+graph.add_node("question", record_question)          # first
+graph.add_node("model", model)
+graph.add_node("tools", ToolNode(tools, awrap_tool_call=check_tool_call))
+graph.add_node("tool_results", record_tool_results)  # after the tools, before the model
+graph.add_node("finish", finish_run)                 # last
+graph.add_edge(START, "question")
+graph.add_edge("question", "model")
+graph.add_conditional_edges("model", tools_condition, {"tools": "tools", END: "finish"})
+graph.add_edge("tools", "tool_results")
+graph.add_edge("tool_results", "model")
+graph.add_edge("finish", END)
+agent = graph.compile(checkpointer=checkpointer)
+```
+
+Without `record_question` first, nothing is recorded and the model gets no Synveda context.
+Put an approval's `interrupt()` in a node of its own between the model and the tools.
+LangGraph runs an interrupted node again from the start, so in the model node it would call
+the model twice. A node that answers a tool call itself, for example with a rejection, leads
+to `record_tool_results`. `ask_model` refuses to run while a tool result is unrecorded.
+
 ## Example
 
 `example.py` holds one conversation, then offers what was said for review. Run it from the

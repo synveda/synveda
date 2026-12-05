@@ -1,9 +1,31 @@
 # ADR-0098: Client support is generated from criterion-level evidence
 
-- **Status**: Accepted
+- **Status**: Accepted, amended 2026-12-05 by the LangGraph memory adapter
 - **Date**: 2026-08-25
-- **Feature(s)**: Second verified client
+- **Feature(s)**: Second verified client, LangGraph memory adapter
 - **Deciders**: Autonomous continuation of the context-platform programme
+
+## Amendment (2026-12-05): libraries an application imports
+
+ADR-0165 adds framework adapters, which an application imports and runs in its own
+process. The LangGraph adapter is the first. The registry's connection kinds, `plugin`
+and `mcp`, describe a client that a person runs and connects. A library is neither, and
+nobody connects it from the console or with `synveda mcp install`.
+
+1. **A third connection kind, `library`.** Its entry has no MCP configuration and no
+   onboarding, so neither the console nor the CLI offers it. Its tested versions name
+   the framework release the package pins. Its lifecycle events are the framework hooks
+   it uses.
+2. **A scripted model is not a client run.** The real framework running against a real
+   gateway with a scripted model is regression evidence. It cannot establish `verified`.
+3. **Promotion is deferred.** `verified` still requires captured fixtures, which a
+   library does not produce. What a live-model run of the shipped example must leave as
+   evidence is decided when such a run exists.
+
+Options considered:
+- Recording a library as `mcp` with no configuration. It would name a connection the
+  adapter does not use.
+- Leaving libraries out of the registry. Their support level would then live only in prose.
 
 ## Context
 

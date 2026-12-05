@@ -595,6 +595,31 @@
       "limitations": ["Documented legacy JSON config shape only; use --print for YAML-only installations. No authentic run is claimed."],
       "authentic_fixtures": [],
       "conformance": { "evidence_level": "not-run", "tested_at": null, "tested_version": null, "checks": {} }
+    },
+    {
+      "id": "langgraph",
+      "display_name": "LangGraph",
+      "support_level": "experimental",
+      "connection": "library",
+      "tested_versions": ["1.2.25"],
+      "configuration": null,
+      "lifecycle": {
+        "mechanism": "LangChain agent middleware, or the same steps as nodes of a hand-built StateGraph",
+        "contract_version": "LangGraph 1.2.25 with LangChain 1.5.2",
+        "status": "scripted-model-only",
+        "source": "adapters/langgraph/README.md",
+        "events": ["before_agent", "before_model", "wrap_model_call", "wrap_tool_call", "after_agent"]
+      },
+      "limitations": [
+        "Not yet run with a live model. CI runs the example and a two-person handover against a real gateway with a scripted model, which is regression evidence only.",
+        "Unpublished and async only. Tested with LangGraph 1.2.25 and LangChain 1.5.2; requires Python 3.11 or later.",
+        "The application supplies each end user's bearer token and decides who may resume a thread. The adapter does not exchange tokens or check who resumes.",
+        "Checkpoints hold the raw conversation, and tracing tools record the Knowledge given to the model. Protecting both is the application's job.",
+        "Checkpoint and trace scans with the SQLite and PostgreSQL checkpointers, and the added latency, are not yet measured.",
+        "Remote runs on LangGraph Platform and LangGraph.js are not supported."
+      ],
+      "authentic_fixtures": [],
+      "conformance": { "evidence_level": "not-run", "tested_at": null, "tested_version": null, "checks": {} }
     }
   ]
 }

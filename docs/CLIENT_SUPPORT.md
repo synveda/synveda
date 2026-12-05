@@ -15,6 +15,7 @@ A connection recipe is not a support claim. `captured` means authentic frames re
 | Zed | `captured` | 1.13.2 | MCP tool calls only | Authentic non-Anthropic tool frames are replayed, but no session lifecycle/capture contract is available. |
 | Windsurf | `configured` | none | MCP configuration only | Documented config shape only; no authentic exchange or lifecycle run is claimed. |
 | Continue | `configured` | none | MCP configuration only | Documented legacy JSON config shape only; use --print for YAML-only installations. No authentic run is claimed. |
+| LangGraph | `experimental` | 1.2.25 | LangChain agent middleware, or the same steps as nodes of a hand-built StateGraph | Not yet run with a live model. CI runs the example and a two-person handover against a real gateway with a scripted model, which is regression evidence only. |
 
 ## Evidence
 
@@ -293,3 +294,33 @@ Conformance:
 Known limits:
 
 - Documented legacy JSON config shape only; use --print for YAML-only installations. No authentic run is claimed.
+
+### LangGraph — `experimental`
+
+Contract: LangGraph 1.2.25 with LangChain 1.5.2. Evidence level: `not-run`.
+
+Authentic fixtures:
+
+- None. Configuration or an inspected vendor contract is not a captured client frame.
+
+Conformance:
+
+- `session_creation`: not_run
+- `event_delivery`: not_run
+- `context_request_delivery`: not_run
+- `capture`: not_run
+- `session_end`: not_run
+- `retry_idempotency`: not_run
+- `skill_advertisement_activation`: not_run
+- `tool_configuration`: not_run
+- `cross_session_knowledge_reuse`: not_run
+- `persisted_audited_outcomes`: not_run
+
+Known limits:
+
+- Not yet run with a live model. CI runs the example and a two-person handover against a real gateway with a scripted model, which is regression evidence only.
+- Unpublished and async only. Tested with LangGraph 1.2.25 and LangChain 1.5.2; requires Python 3.11 or later.
+- The application supplies each end user's bearer token and decides who may resume a thread. The adapter does not exchange tokens or check who resumes.
+- Checkpoints hold the raw conversation, and tracing tools record the Knowledge given to the model. Protecting both is the application's job.
+- Checkpoint and trace scans with the SQLite and PostgreSQL checkpointers, and the added latency, are not yet measured.
+- Remote runs on LangGraph Platform and LangGraph.js are not supported.
