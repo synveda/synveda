@@ -1,7 +1,8 @@
 import unittest
+from collections.abc import Iterator
 from typing import Any
 
-from fake_gateway import FakeGateway
+from fake_gateway import TOKEN_PREFIX, FakeGateway
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -16,6 +17,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
+from pydantic import Field
 from synveda import ApiError, TransportError
 from synveda_langgraph import (
     SessionBinding,
@@ -35,7 +37,9 @@ KNOWLEDGE = {"shared": ({"alice", "bob"}, "SHARED cut-off"), "hers": ({"alice"},
 
 
 class ScriptedModel(GenericFakeChatModel):
-    prompts: list = []
+    # Out of serialisation and repr: a tracer would use up the replies and record the prompt log.
+    messages: Iterator[AIMessage | str] = Field(exclude=True)
+    prompts: list = Field(default_factory=list, exclude=True, repr=False)
 
     def bind_tools(self, tools, **kwargs):
         return self
@@ -117,7 +121,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("SHARED" in prompt and "ALICE" in prompt for prompt in self.model.prompts))
         saved = self.saved()
         self.assertIn("pay the invoice", saved)
-        for private in ("SHARED", "ALICE", "secret-token"):
+        for private in ("SHARED", "ALICE", TOKEN_PREFIX):
             self.assertNotIn(private, saved)
         state = await agent.aget_state(THREAD)
         self.assertEqual(recorded_session_id(state.values, "alice"), "alice:thread-1")

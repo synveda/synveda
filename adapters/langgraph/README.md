@@ -23,7 +23,8 @@ await agent.ainvoke(
 
 - **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
   this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
-  so protect them. Tracing tools record model input, which includes the Knowledge.
+  so protect them. Tracing tools record model input, which includes the Knowledge. Tests with
+  the SQLite checkpointer and LangSmith's tracer find no bearer token in either.
 - **Looking things up.** Add `recall` to the agent's tools to let the model search
   Knowledge itself. It works only for the person who started the thread. The thread keeps
   the IDs of what was found, and the model sees the text of the 32 items found most

@@ -16,3 +16,7 @@ packages = ["synveda_langgraph"]
 
 [tool.uv.sources]
 synveda-sdk = { path = "../../sdks/python" }
+
+# Checkpointers the storage tests scan; applications choose their own.
+[dependency-groups]
+test = ["langgraph-checkpoint-sqlite==3.1.3"]
