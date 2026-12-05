@@ -18,14 +18,7 @@ synveda-vedaflow = { workspace = true }
 blake3 = { workspace = true }
 chrono = { workspace = true }
 metrics = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
-tokio = { workspace = true }
 tracing = { workspace = true }
 tiktoken-rs = "0.12.0"
-uuid = { workspace = true }
-
-[dev-dependencies]
-metrics-exporter-prometheus = { workspace = true }
-tokio = { workspace = true }

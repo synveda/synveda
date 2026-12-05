@@ -129,7 +129,7 @@ outside `synveda-store`; new authoritative product SQL belongs in the store.
 | Change | Commands |
 | --- | --- |
 | All changes / docs | `make check-fast` and `git diff --check` |
-| Rust crate | `cargo fmt --all --check`; `SQLX_OFFLINE=true cargo clippy -p synveda-types --all-targets -- -D warnings`; `SQLX_OFFLINE=true cargo test -p synveda-types` (replace the crate as appropriate); `make check-rustdoc` for public Rustdoc changes |
+| Rust crate | `cargo fmt --all --check`; `SQLX_OFFLINE=true cargo clippy -p synveda-types --all-targets -- -D warnings`; `SQLX_OFFLINE=true cargo test -p synveda-types` (replace the crate as appropriate); `make check-rustdoc` for public Rustdoc changes; `make check-unused-deps` after manifest changes (it skips dev- and build-dependencies) |
 | Console | `pnpm --filter @synveda/console test`; `pnpm --filter @synveda/console build` |
 | Claude hooks | `pnpm --filter @synveda/claude-code-adapter test` |
 | Codex / Copilot hooks | `pnpm --filter @synveda/claude-code-adapter build`, then `pnpm --filter @synveda/codex-adapter test` or `pnpm --filter @synveda/copilot-cli-adapter test` |
@@ -231,7 +231,7 @@ creating any object. No Synveda bootstrap or Keycloak peer runs in these
 fixtures.
 
 `SQLX_OFFLINE=true make ci` is the broad **local aggregate**, after installing
-Rust, the pnpm workspace, cargo-deny, Helm, Docker Compose and the SDK development
+Rust, the pnpm workspace, cargo-deny, cargo-machete, Helm, Docker Compose and the SDK development
 requirements. It does not reproduce all hosted CI: `.github/workflows/ci.yml`
 also runs database-backed evaluation, SDK interoperability, Claude replay,
 native client archives and exact Docker/Helm candidate qualification. The
