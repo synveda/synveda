@@ -60,9 +60,26 @@ ADPT-3, is separate.
 
 ### Release decision proposal
 
-Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e`. This is a proposal
-for the first SDK prerelease, not an accepted support policy or permission to
-publish. Local packaging and the authenticated workflow already work; reuse
+The owner accepted this proposal on 2026-12-05, and
+[ADR-0166](../adr/adr-0166-sdk-releases-through-trusted-publishing.md) records it. Batch 1 is
+done. Both manifests carry the first candidate, npm `0.1.0-rc.1` and Python `0.1.0rc1`, and
+the generator refuses versions that name different releases. Both packages have a README,
+description and repository links, which the generator requires to agree; the archive checks
+prove they survive installation. The npm manifest stays `private` until batch 2, which adds
+the release workflow and removes it before the first tag. Main's OpenAPI SHA-256
+(`3ee61fb7…`) equals the published v0.4.12 release's. Next: batch 2 and its dry run, then
+batch 3. These remain with the owner, outside the repository, before the first tag:
+
+- name the release owner, the account-recovery custodian and the `sdk-release` environment's
+  required reviewer;
+- verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
+- register `sdk-release.yml` and the `sdk-release` environment as the trusted publisher on
+  both registries (a PyPI pending publisher; the npm scope owner sets up npm's);
+- create the protected `sdk-release` environment;
+- confirm that rc.1 names the v0.4.12 server.
+
+Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e` as a proposal for
+the first SDK prerelease. Local packaging and the authenticated workflow already work; reuse
 them unchanged. No additional adapter or public API expansion is required for
 this release slice.
 
