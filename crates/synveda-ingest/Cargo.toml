@@ -12,9 +12,6 @@ synveda-audit = { workspace = true }
 synveda-policy = { workspace = true }
 synveda-store = { workspace = true }
 synveda-types = { workspace = true }
-# The derived-channel commit that lands with every extracted record
-# (ADR-0031 decision 13; ADR-0022's recorded forward obligation).
-synveda-vedaflow = { workspace = true }
 
 # The deterministic embedder's hash (ADR-0023) — the same
 # primitive the audit chain already uses.
@@ -36,6 +33,3 @@ uuid = { workspace = true }
 # the MockIdp discipline (never a network dependency in tests).
 axum = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
-# Fixed record ids in the dedup judge's tests: a verdict that names the
-# wrong neighbour must fail on the id, not on whichever uuid was minted.
-uuid = { workspace = true }
