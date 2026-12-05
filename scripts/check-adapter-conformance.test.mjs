@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import {
   readmeSupportFindings,
   readmeSupportStatement,
+  renderMatrix,
   renderTypescript,
   validateRegistry,
 } from "./check-adapter-conformance.mjs";
@@ -81,4 +82,20 @@ test("hook-installed clients stay discoverable without an MCP configuration writ
     registry.clients.find((entry) => entry.id === id).onboarding.installer = "npm";
     assert.match(validateRegistry(registry, root).join("\n"), /onboarding installer must be hooks/);
   }
+});
+
+test("a library is in the support matrix but neither the console nor the CLI offers it", () => {
+  assert.match(renderMatrix(source), /\| LangGraph \| `experimental` \|/u);
+  assert.ok(!renderTypescript(source).includes('"id": "langgraph"'));
+  const declared = (change) => {
+    const registry = copy();
+    change(registry.clients.find((entry) => entry.id === "langgraph"));
+    return validateRegistry(registry, root).join("\n");
+  };
+  const zed = source.clients.find((entry) => entry.id === "zed");
+  assert.match(declared((client) => { client.configuration = structuredClone(zed.configuration); }),
+    /has no configuration or onboarding/);
+  assert.match(declared((client) => { client.onboarding = structuredClone(zed.onboarding); }),
+    /has no configuration or onboarding/);
+  assert.match(declared((client) => { client.connection = "package"; }), /connection must be plugin, mcp or library/);
 });

@@ -1,4 +1,4 @@
-"""Agent middleware that mirrors a LangGraph conversation to a Synveda Session."""
+"""Mirrors a LangGraph conversation to a Synveda Session, as agent middleware or as graph steps."""
 from __future__ import annotations
 
 import copy
@@ -23,6 +23,7 @@ from langchain.agents.middleware.types import (
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.config import get_config
+from langgraph.graph import MessagesState
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 from synveda import ApiError, Client, TransportError
@@ -83,6 +84,12 @@ class SynvedaState(AgentState[Any]):
     synveda_conversation: Annotated[NotRequired[Conversation], PrivateStateAttr]
 
 
+class SynvedaMessagesState(MessagesState):
+    """State for a graph built with `StateGraph`, or a base for its own."""
+
+    synveda_conversation: NotRequired[Conversation]
+
+
 def recorded_session_id(state: Mapping[str, Any], user_id: str) -> str | None:
     """The Session holding this user's part of a thread, or None while any of it is unsent."""
     conversation = state.get(STATE_KEY)
@@ -96,17 +103,10 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
     state_schema = SynvedaState
 
     async def abefore_agent(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
-        binding = _binding(runtime)
-        _thread_id()
-        conversation = _with_tool_results(state)
-        message = state["messages"][-1] if state["messages"] else None
-        if isinstance(message, HumanMessage):
-            conversation = _with_question(conversation, message, binding.user_id)
-        return {STATE_KEY: conversation} if conversation else None
+        return await record_question(state, runtime)
 
     async def abefore_model(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
-        conversation = _with_tool_results(state)
-        return {STATE_KEY: conversation} if conversation != state.get(STATE_KEY) else None
+        return await record_tool_results(state)
 
     async def awrap_model_call(
         self, request: ModelRequest[SessionBinding],
@@ -115,59 +115,118 @@ class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
         conversation = copy.deepcopy(request.state.get(STATE_KEY))
         if conversation is None:
             return await handler(request)
-        binding, turn = _binding(request.runtime), conversation["turn"]
-        participant = _turn_owner(conversation)
-        messages, reachable = request.messages, False
-        with _outage_tolerated("this model call has no Synveda context"):
-            await _record_turn(binding, conversation)
-            messages = _with_knowledge(messages, await _knowledge_for(binding, conversation))
-            messages = await _with_recalled(binding, conversation, messages)
-            reachable = True
-
+        binding = _binding(request.runtime)
+        messages, reachable = await _with_context(binding, conversation, request.messages)
         response = await handler(request.override(messages=messages))
-
-        for message in response.result:
-            if isinstance(message, AIMessage):
-                message.id = message.id or str(uuid.uuid4())
-                participant["unsent"] += reply_events(message, _now())
-                turn["open_call_ids"] = [call["id"] for call in message.tool_calls]
-        if reachable:
-            with _outage_tolerated("the reply will be recorded later"):
-                await _send_events(binding.client, participant)
+        await _record_reply(binding, conversation, response.result, reachable)
         return ExtendedModelResponse(model_response=response, command=Command(update={STATE_KEY: conversation}))
 
     async def awrap_tool_call(
         self, request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        conversation = request.state.get(STATE_KEY)
-        if conversation is not None:
-            try:
-                await _require_session_write(_binding(request.runtime), conversation)
-            except Exception as refusal:
-                # Raising would leave this person's decision saved for whoever resumes next.
-                logger.warning("A tool call was not run: %s", refusal)
-                return ToolMessage("Not run: Synveda did not confirm that the person running this may do so.",
-                                   tool_call_id=request.tool_call["id"], name=request.tool_call["name"],
-                                   status="error")
-        return await handler(request)
+        return await check_tool_call(request, handler)
 
     async def aafter_agent(self, state: SynvedaState, runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
-        conversation = _with_tool_results(state)
-        if conversation is None or not _turn_owner(conversation)["unsent"]:
-            return None
-        # A run can end without another model call, which would have recorded the last tool
-        # result and failed for a person who was refused.
-        with _outage_tolerated("the rest of this turn will be recorded later"):
-            await _record_turn(_binding(runtime), conversation)
-        return {STATE_KEY: conversation}
+        return await finish_run(state, runtime)
+
+
+async def record_question(state: Mapping[str, Any], runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
+    """The graph's first node: names who asked a new question, so a later failure cannot leave it ownerless."""
+    binding = _binding(runtime)
+    _thread_id()
+    conversation = _with_tool_results(state)
+    message = state["messages"][-1] if state["messages"] else None
+    if isinstance(message, HumanMessage):
+        conversation = _with_question(conversation, message, binding.user_id)
+    return {STATE_KEY: conversation} if conversation else None
+
+
+async def record_tool_results(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The node between the tools and the next model call."""
+    # Saved before they are first sent, so a resent event is identical.
+    conversation = _with_tool_results(state)
+    return {STATE_KEY: conversation} if conversation != state.get(STATE_KEY) else None
+
+
+async def ask_model(
+    state: Mapping[str, Any], runtime: Runtime[SessionBinding],
+    model: Callable[[list[AnyMessage]], Awaitable[AIMessage]],
+) -> dict[str, Any]:
+    """Calls `model` with Synveda context and records the reply. Return the result from the model node."""
+    conversation = _with_tool_results(state)
+    if conversation is None:
+        return {"messages": [await model(list(state["messages"]))]}
+    if conversation != state[STATE_KEY]:
+        raise SessionRefusedError("Run record_tool_results after the tools and before the model node")
+    binding = _binding(runtime)
+    messages, reachable = await _with_context(binding, conversation, state["messages"])
+    reply = await model(messages)
+    await _record_reply(binding, conversation, [reply], reachable)
+    return {"messages": [reply], STATE_KEY: conversation}
+
+
+async def check_tool_call(
+    request: ToolCallRequest, execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+) -> ToolMessage | Command[Any]:
+    """Pass as `ToolNode(awrap_tool_call=...)`. A tool runs only if whoever resumes may write to the Session."""
+    conversation = request.state.get(STATE_KEY)
+    if conversation is not None:
+        try:
+            await _require_session_write(_binding(request.runtime), conversation)
+        except Exception as refusal:
+            # Raising would leave this person's decision saved for whoever resumes next.
+            logger.warning("A tool call was not run: %s", refusal)
+            return ToolMessage("Not run: Synveda did not confirm that the person running this may do so.",
+                               tool_call_id=request.tool_call["id"], name=request.tool_call["name"],
+                               status="error")
+    return await execute(request)
+
+
+async def finish_run(state: Mapping[str, Any], runtime: Runtime[SessionBinding]) -> dict[str, Any] | None:
+    """The graph's last node: records the rest of the turn."""
+    conversation = _with_tool_results(state)
+    if conversation is None or not _turn_owner(conversation)["unsent"]:
+        return None
+    # A run can end without another model call, which would have recorded the last tool
+    # result and failed for a person who was refused.
+    with _outage_tolerated("the rest of this turn will be recorded later"):
+        await _record_turn(_binding(runtime), conversation)
+    return {STATE_KEY: conversation}
+
+
+async def _with_context(
+    binding: SessionBinding, conversation: Conversation, messages: Sequence[AnyMessage],
+) -> tuple[list[AnyMessage], bool]:
+    """The messages with Synveda context, and whether the gateway answered."""
+    reachable = False
+    with _outage_tolerated("this model call has no Synveda context"):
+        await _record_turn(binding, conversation)
+        messages = _with_knowledge(messages, await _knowledge_for(binding, conversation))
+        messages = await _with_recalled(binding, conversation, messages)
+        reachable = True
+    return list(messages), reachable
+
+
+async def _record_reply(
+    binding: SessionBinding, conversation: Conversation, replies: Iterable[AnyMessage], reachable: bool,
+) -> None:
+    participant, turn = _turn_owner(conversation), conversation["turn"]
+    for message in replies:
+        if isinstance(message, AIMessage):
+            message.id = message.id or str(uuid.uuid4())
+            participant["unsent"] += reply_events(message, _now())
+            turn["open_call_ids"] = [call["id"] for call in message.tool_calls]
+    if reachable:
+        with _outage_tolerated("the reply will be recorded later"):
+            await _send_events(binding.client, participant)
 
 
 def _turn_owner(conversation: Conversation) -> Participant:
     return conversation["participants"][conversation["turn"]["owner_id"]]
 
 
-def _with_tool_results(state: SynvedaState) -> Conversation | None:
+def _with_tool_results(state: Mapping[str, Any]) -> Conversation | None:
     conversation = copy.deepcopy(state.get(STATE_KEY))
     if conversation is None:
         return None

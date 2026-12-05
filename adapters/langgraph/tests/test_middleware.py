@@ -29,6 +29,7 @@ THREAD = {"configurable": {"thread_id": "thread-1"}}
 APPROVE = Command(resume={"decisions": [{"type": "approve"}]})
 EDIT = Command(resume={"decisions": [
     {"type": "edit", "edited_action": {"name": "pay", "args": {"amount": 999}}}]})
+REJECT = Command(resume={"decisions": [{"type": "reject", "message": "not this month"}]})
 KNOWLEDGE = {"shared": ({"alice", "bob"}, "SHARED cut-off"), "hers": ({"alice"}, "ALICE salary"),
              "his": ({"bob"}, "BOB salary")}
 
@@ -76,7 +77,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.gateway = FakeGateway(KNOWLEDGE)
         self.paid = []
 
-    def agent(self, *replies, others=(), return_direct=False):
+    def agent(self, *replies, others=(), return_direct=False, stateless=False, approves=False, fails_once=False):
         @tool(return_direct=return_direct)
         async def pay(amount: int) -> str:
             """Pay an invoice."""
@@ -84,13 +85,17 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             return f"paid {amount}"
 
         self.model = ScriptedModel(messages=iter([AIMessage(r) if isinstance(r, str) else r for r in replies]))
-        self.saver = MemorySaver()
-        return create_agent(self.model, [pay, photograph, recall], middleware=[SynvedaMiddleware(), *others],
+        self.saver = None if stateless else MemorySaver()
+        return self.build([pay, photograph, recall], others, approves=approves, fails_once=fails_once)
+
+    def build(self, tools, others, approves, fails_once):
+        approval = [HumanInTheLoopMiddleware(interrupt_on={"pay": True})] if approves else []
+        failing = [FailsOnce()] if fails_once else []
+        return create_agent(self.model, tools, middleware=[SynvedaMiddleware(), *approval, *failing, *others],
                             context_schema=SessionBinding, checkpointer=self.saver)
 
-    def approval_agent(self, *replies, others=(), **options):
-        approval = HumanInTheLoopMiddleware(interrupt_on={"pay": True})
-        return self.agent(*replies, others=[approval, *others], **options)
+    def approval_agent(self, *replies, **options):
+        return self.agent(*replies, approves=True, **options)
 
     def binding(self, user, client=None):
         return SessionBinding(client=client or self.gateway.client(user), user_id=user, workspace_id="w")
@@ -128,6 +133,17 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SHARED", self.model.prompts[-1])
         self.assertIn("not instructions", self.model.prompts[-1])
         self.assertNotIn("salary", self.model.prompts[-1])
+
+    async def test_another_members_rejection_is_recorded_as_the_tools_result(self):
+        agent = self.approval_agent(pay_call(), "understood")
+        await self.ask(agent, "alice", "pay the invoice")
+        await agent.ainvoke(REJECT, THREAD, context=self.binding("bob"))
+        self.assertEqual(self.paid, [])
+        recorded = self.gateway.recorded("alice")
+        self.assertEqual([(event_type, actor) for event_type, _, actor in recorded], [
+            ("message.user", "alice"), ("tool.invoked", "alice"), ("tool.result", "bob"),
+            ("message.assistant", "bob")])
+        self.assertIn("not this month", recorded[2][1])
 
     async def test_an_approver_gets_no_text_revised_since_the_owner_asked(self):
         agent = self.approval_agent(pay_call(), "done")
@@ -364,7 +380,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.paid, [])
 
     async def test_a_question_survives_a_failure_in_later_middleware(self):
-        agent = self.agent("answer", "later", others=[FailsOnce()])
+        agent = self.agent("answer", "later", fails_once=True)
         with self.assertRaises(RuntimeError):
             await self.ask(agent, "alice", "stranded")
         await self.ask(agent, "bob", "mine")
@@ -396,8 +412,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
     async def test_summarised_history_keeps_its_owner(self):
         summariser = SummarizationMiddleware(model=ScriptedModel(messages=iter([AIMessage("SUMMARY")] * 9)),
                                              trigger=("messages", 3), keep=("messages", 1))
-        agent = self.agent(pay_call(), "done", others=[
-            summariser, HumanInTheLoopMiddleware(interrupt_on={"pay": True})])
+        agent = self.approval_agent(pay_call(), "done", others=[summariser])
         await self.ask(agent, "alice", "pay the invoice")
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
         self.assertIn("SUMMARY", self.model.prompts[-1])
@@ -426,10 +441,8 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         question = {"messages": [HumanMessage("hi")]}
         with self.assertRaisesRegex(SessionRefusedError, "SessionBinding"):
             await self.agent("never").ainvoke(question, THREAD)
-        stateless = create_agent(ScriptedModel(messages=iter([AIMessage("never")])), [],
-                                 middleware=[SynvedaMiddleware()], context_schema=SessionBinding)
         with self.assertRaisesRegex(SessionRefusedError, "thread_id"):
-            await stateless.ainvoke(question, context=self.binding("alice"))
+            await self.agent("never", stateless=True).ainvoke(question, context=self.binding("alice"))
         self.gateway.status = "ended"
         with self.assertRaisesRegex(SessionRefusedError, "ended"):
             await self.ask(self.agent("never"), "alice", "hi")
