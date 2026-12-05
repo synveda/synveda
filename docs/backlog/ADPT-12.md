@@ -160,14 +160,21 @@ then lists no selections.
 runnable example. The registry lists it as `experimental` under the 2026-12-05 amendment to
 ADR-0098, which defers how a library is promoted until a live-model run exists. The SDK job
 in CI runs its tests, again through a hand-built `StateGraph`, and, with a scripted model,
-the real-gateway tests and the example. Next:
+the real-gateway tests and the example. With the fake gateway, a SQLite checkpointer and a
+LangSmith tracer that records uploads without sending them, the tests scan what each keeps
+from a turn with context, a lookup, a second person's approval and an outage, and from runs
+that fail on a refused or expired credential. No bearer token appears in either. Checkpoints
+keep no supplied Knowledge; traces keep it, as the README warns. Both scans find a token
+placed in the conversation, and the checkpoint scan also finds Knowledge placed there. The fake
+gateway's token comes from a callback, so item 2 repeats the scans with a real credential. Next:
 
 1. Run the example with a live model. On 2026-12-05 this environment had no model credential
    and no running gateway. The run needs a provider and key for `MODEL`, approved spend, a
    current `synveda` CLI signed in to a gateway, and someone to accept the decision in the
    console between the two conversations. Then decide what the run leaves as registry
    evidence.
-2. Scan SQLite and PostgreSQL checkpoints and traces, and measure added latency.
+2. Scan PostgreSQL checkpoints, repeat the scans against the real gateway with a real
+   credential, and measure added latency.
 3. Bound the unsent backlog, let the application send it without another turn, and wait out
    an outage once per run instead of at each call.
 4. Limit the total text that several lookups can add while one question is answered, and

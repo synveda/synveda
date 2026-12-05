@@ -615,7 +615,7 @@
         "Unpublished and async only. Tested with LangGraph 1.2.25 and LangChain 1.5.2; requires Python 3.11 or later.",
         "The application supplies each end user's bearer token and decides who may resume a thread. The adapter does not exchange tokens or check who resumes.",
         "Checkpoints hold the raw conversation, and tracing tools record the Knowledge given to the model. Protecting both is the application's job.",
-        "Checkpoint and trace scans with the SQLite and PostgreSQL checkpointers, and the added latency, are not yet measured.",
+        "The PostgreSQL checkpointer has not been scanned, and the added latency is not yet measured.",
         "Remote runs on LangGraph Platform and LangGraph.js are not supported."
       ],
       "authentic_fixtures": [],

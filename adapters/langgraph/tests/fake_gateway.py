@@ -4,6 +4,8 @@ import json
 import httpx
 from synveda import Client
 
+TOKEN_PREFIX = "secret-token-"
+
 
 class FakeGateway:
     def __init__(self, knowledge):
@@ -19,7 +21,7 @@ class FakeGateway:
 
     def client(self, principal):
         async def bearer(_refresh):
-            return f"secret-token-{principal}"
+            return f"{TOKEN_PREFIX}{principal}"
         return self.client_with(bearer)
 
     def client_with(self, token_provider):
@@ -36,7 +38,7 @@ class FakeGateway:
     def _respond(self, request):
         if not self.reachable or (request.url.path.endswith("knowledge-expand") and not self.expansion_reachable):
             raise httpx.ConnectError("down")
-        principal = request.headers["authorization"].removeprefix("Bearer secret-token-")
+        principal = request.headers["authorization"].removeprefix(f"Bearer {TOKEN_PREFIX}")
         body = json.loads(request.content) if request.content else {}
         parts = request.url.path.strip("/").split("/")[1:]
         if principal not in self.writers:
