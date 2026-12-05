@@ -139,7 +139,7 @@ another server.
 | --- | --- |
 | First-party licence | Apache-2.0, matching the repository. Root `LICENSE` and `NOTICE` are canonical; the existing generator copies them into both packages. Archive checks verify installed licence metadata and byte-identical text. Third-party terms and the dependency allowlist remain unchanged. |
 | Package namespaces | Accepted: `@synveda/sdk` on npm and `synveda-sdk` on PyPI, Synveda-managed. Registry control is separate from GitHub ownership and is not yet verified. |
-| Publisher and provenance | Accepted: one SDK-only workflow, `sdk-release.yml`, on `sdk-v*` tags, publishing the tested archives through registry trusted publishing from the `sdk-release` environment. |
+| Publisher and provenance | `sdk-release.yml`; see [Release a candidate](#release-a-candidate). Registry setup is not done yet. |
 | Support policy | Accepted: Linux amd64 with Node 22/Python 3.11 and Node 24/Python 3.14; claims only for tested SDK/server pairs. Before 1.0, a breaking change needs a new minor version; a defective version is deprecated or yanked, never replaced. |
 
 The owner accepted the [release decision proposal](../docs/backlog/ADPT-4.md#release-decision-proposal)
@@ -209,8 +209,32 @@ The scripts print archive SHA-256 values and runtime versions. Python builds
 use a fixed `SOURCE_DATE_EPOCH`; matching clean builds are reproducibility
 evidence for those inputs, not signatures or a release support commitment.
 The results also identify the SDK/API versions and source OpenAPI digest.
-Public namespace control and signing/provenance ownership remain open in
-[SDK backlog entry](../docs/backlog/ADPT-4.md).
+With `SYNVEDA_SDK_ARCHIVE_DIR` set, each check also copies the archives it tested there
+and appends their digests to `SHA256SUMS`.
+
+## Release a candidate
+
+`.github/workflows/sdk-release.yml` publishes both packages as
+[ADR-0166](../docs/adr/adr-0166-sdk-releases-through-trusted-publishing.md) decides. Its build
+job runs `make sdk-check sdk-package-check` on Node 22 and Python 3.11 and keeps the archives
+those checks tested, and a second job checks that the archives a publish job downloads are the
+tested ones. Run by hand, from the Actions tab or with
+`gh workflow run sdk-release.yml --ref <branch>`, it stops there and publishes nothing.
+
+To release:
+
+1. Set the release in `sdks/typescript/package.json` (`0.1.0-rc.1`), `sdks/python/pyproject.toml`
+   (`0.1.0rc1`) and the LangGraph adapter's `synveda-sdk` pin, run
+   `node scripts/generate-sdk-contract.mjs`, and merge.
+2. Wait for full CI on that commit of `main` to pass.
+3. Tag it: `git tag sdk-v0.1.0-rc.1 <commit> && git push origin sdk-v0.1.0-rc.1`.
+
+The build job refuses a tag that does not name the npm version, a commit without passing full
+CI, and a `private` npm manifest. After approval in the `sdk-release` environment, npm and then
+PyPI receive the kept archives; `scripts/verify-sdk-archives.mjs` first refuses any archive
+whose digest the build job did not report. Install a candidate with
+`npm install @synveda/sdk@next` or `pip install --pre synveda-sdk`. The owner's registry and
+environment setup is in the [CI guide](../docs/CI.md#manual-owner-settings).
 
 ## Application boundary
 

@@ -1,0 +1,174 @@
+name: SDK release
+
+on:
+  push:
+    tags: ["sdk-v*"]
+  # A manual run builds and tests the archives and publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Build and test the SDK archives
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      archives: ${{ steps.keep.outputs.archives }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Refuse a tag that does not name a publishable SDK version
+        if: github.event_name == 'push'
+        env:
+          TRIGGER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TRIGGER_SHA" || {
+            echo "checkout does not match the workflow trigger SHA" >&2
+            exit 1
+          }
+          version=$(node -p 'const m = require("./sdks/typescript/package.json"); if (m.private) throw new Error("the npm manifest is private"); m.version')
+          if [ "$GITHUB_REF_NAME" != "sdk-v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not name SDK version $version" >&2
+            exit 1
+          fi
+      - name: Require full CI for the exact tagged commit
+        if: github.event_name == 'push'
+        run: node scripts/require-release-ci.mjs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: pnpm install --frozen-lockfile --filter @synveda/sdk
+      - run: |
+          python -m pip download --require-hashes --only-binary=:all: \
+            -r sdks/python/requirements-dev.lock --dest "$RUNNER_TEMP/sdk-wheelhouse"
+          python -m pip install --no-index --find-links "$RUNNER_TEMP/sdk-wheelhouse" \
+            --require-hashes -r sdks/python/requirements-dev.lock
+      # The package checks write SHA256SUMS from the archives they tested. The publish
+      # jobs check against this job's output, not a file inside the artifact.
+      - name: Build, install and test the archives, keeping the tested bytes
+        id: keep
+        run: |
+          set -euo pipefail
+          mkdir "$SYNVEDA_SDK_ARCHIVE_DIR"
+          make sdk-check sdk-package-check
+          cd "$SYNVEDA_SDK_ARCHIVE_DIR"
+          sha256sum --check --strict SHA256SUMS
+          { echo "archives<<SUMS"; cat SHA256SUMS; echo SUMS; } >> "$GITHUB_OUTPUT"
+        env:
+          SYNVEDA_SDK_WHEELHOUSE: ${{ runner.temp }}/sdk-wheelhouse
+          SYNVEDA_SDK_ARCHIVE_DIR: ${{ runner.temp }}/sdk-archives
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-archives
+          path: ${{ runner.temp }}/sdk-archives
+          retention-days: 30
+          if-no-files-found: error
+
+  # A manual run proves the handoff too: the publish jobs receive the same artifact and digests.
+  handoff:
+    name: Verify the archives a publish job receives
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-archives
+          path: ${{ runner.temp }}/sdk-archives
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Verify the downloaded archives against the build job's digests
+        env:
+          ARCHIVES: ${{ needs.candidate.outputs.archives }}
+        run: node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/sdk-archives" "$RUNNER_TEMP/verified" .tgz .tar.gz .whl
+
+  # npm goes first: if it refuses, nothing has been published under the version yet.
+  npm:
+    name: Publish to npm
+    needs: [candidate, handoff]
+    if: github.event_name == 'push'
+    environment: sdk-release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-archives
+          path: ${{ runner.temp }}/sdk-archives
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish the tested archive
+        env:
+          ARCHIVES: ${{ needs.candidate.outputs.archives }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/sdk-archives" "$RUNNER_TEMP/npm" .tgz
+          # Trusted publishing needs npm 11.5.1 or later.
+          printf '11.5.1\n%s\n' "$(npm --version)" | sort --version-sort --check=quiet
+          cd "$RUNNER_TEMP/npm"
+          set -- *.tgz
+          test "$#" -eq 1
+          case "$GITHUB_REF_NAME" in
+            sdk-v*-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish "./$1" --access public --tag "$dist_tag"
+
+  pypi:
+    name: Publish to PyPI
+    needs: [candidate, npm]
+    if: github.event_name == 'push'
+    environment: sdk-release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-archives
+          path: ${{ runner.temp }}/sdk-archives
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Select the tested archives
+        env:
+          ARCHIVES: ${{ needs.candidate.outputs.archives }}
+        run: node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/sdk-archives" dist .tar.gz .whl
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/

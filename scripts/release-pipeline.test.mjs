@@ -1,5 +1,6 @@
 import { requiredRustPackages } from "./rust-sbom.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
@@ -18,8 +19,10 @@ import {
   workflowSources,
   releaseWorkflowFindings,
   ciWorkflowFindings,
+  sdkReleaseWorkflowFindings,
 } from "./check-workflows.mjs";
 import { validatedRun, requireResult } from "./require-release-ci.mjs";
+import { verifiedArchives } from "./verify-sdk-archives.mjs";
 import { candidateIdentity, fileHash } from "./docker-candidate.mjs";
 import { copyPlan } from "./publish-images.mjs";
 import { releaseImages } from "./release-registries.mjs";
@@ -220,6 +223,73 @@ test("workflow refactor retains release, native platform and security boundaries
     ["          cargo install cargo-machete", "          # cargo install cargo-machete"],
   ])
     assert.ok(ciWorkflowFindings(current.ci.replace(from, to)).length);
+});
+
+test("SDK release publishes only the tested archives, from tagged jobs", () => {
+  const source = workflowSources()["sdk-release"];
+  assert.deepEqual(sdkReleaseWorkflowFindings(source), []);
+  const download = "          name: sdk-archives\n          path: ${{ runner.temp }}/sdk-archives\n";
+  for (const [from, to] of [
+    ['tags: ["sdk-v*"]', 'tags: ["v*"]'],
+    ["  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"],
+    ["  contents: read\n\nconcurrency", "  contents: write\n\nconcurrency"],
+    ["      actions: read\n", "      actions: read\n      id-token: write\n"],
+    ["    permissions:\n      contents: read\n      actions: read\n", "    permissions: write-all\n"],
+    ["      - run: pnpm install --frozen-lockfile --filter @synveda/sdk\n",
+      "      - run: pnpm install --frozen-lockfile --filter @synveda/sdk\n        continue-on-error: true\n"],
+    ["      - run: pnpm install", "      - env:\n          TOKEN: ${{ secrets['NPM_TOKEN'] }}\n        run: pnpm install"],
+    ["archives: ${{ steps.keep.outputs.archives }}", "archives: ${{ steps.pick.outputs.archives }}"],
+    ['if [ "$GITHUB_REF_NAME" != "sdk-v$version" ]; then', "if false; then"],
+    ["        run: node scripts/require-release-ci.mjs\n", "        run: node scripts/require-release-ci.mjs || true\n"],
+    ["          sha256sum --check --strict SHA256SUMS\n", "          sha256sum -- * > SHA256SUMS\n"],
+    ['npm publish "./$1" --access public --tag "$dist_tag"', 'npm publish "./$1" --access public --tag "$dist_tag" || true'],
+    ["          set -- *.tgz\n", "          sed -i s/x/y/ package.json\n          set -- *.tgz\n"],
+    ["sdk-v*-*) dist_tag=next ;;", "sdk-v*-*) dist_tag=latest ;;"],
+    ['dist .tar.gz .whl', 'dist .tar.gz .whl && cp /tmp/other.whl dist/'],
+    ["    needs: [candidate, npm]\n", "    needs: candidate\n"],
+    ["    needs: [candidate, handoff]\n", "    needs: candidate\n"],
+    ["    environment: sdk-release\n", ""],
+    [download, `${download}          run-id: \${{ github.run_id }}\n`],
+    ["          packages-dir: dist/\n", "          packages-dir: dist/\n          attestations: false\n"],
+  ]) {
+    const mutated = source.replace(from, to);
+    assert.notEqual(mutated, source, `mutation did not apply: ${from}`);
+    assert.ok(sdkReleaseWorkflowFindings(mutated).length, `not caught: ${from}`);
+  }
+  for (const [from, to] of [
+    ["  workflow_dispatch:\n\npermissions", "  workflow_dispatch:\npermissions"],
+    ["          node-version: 22\n      - name: Verify the downloaded archives", "          node-version: 24\n      - name: Verify the downloaded archives"],
+    ["    name: Build and test the SDK archives\n", "    name: Build and test both SDK archives\n"],
+    ["      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4\n      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5\n        with:\n          python-version: '3.11'\n",
+      "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5\n        with:\n          python-version: '3.11'\n      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4\n"],
+  ]) {
+    const edited = source.replace(from, to);
+    assert.notEqual(edited, source, `edit did not apply: ${from}`);
+    assert.deepEqual(sdkReleaseWorkflowFindings(edited), [], `harmless edit refused: ${from}`);
+  }
+});
+
+test("a publish job accepts exactly the archives the build job tested", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "synveda-sdk-archives-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "downloaded");
+  mkdirSync(directory);
+  const files = { "sdk-1.tgz": "npm bytes", "sdk-1.tar.gz": "sdist bytes", "sdk-1-py3-none-any.whl": "wheel bytes" };
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text);
+  const listing = Object.entries(files).map(([name, text]) => `${digest(text)}  ${name}`).join("\n");
+  writeFileSync(join(directory, "SHA256SUMS"), "the build job's copy is not trusted\n");
+  assert.deepEqual(verifiedArchives(directory, listing, [".tgz"]), ["sdk-1.tgz"]);
+  assert.deepEqual(verifiedArchives(directory, listing, [".tar.gz", ".whl"]), ["sdk-1.tar.gz", "sdk-1-py3-none-any.whl"]);
+  assert.throws(() => verifiedArchives(directory, "", [".tgz"]), /not a digest line/);
+  assert.throws(() => verifiedArchives(directory, listing.replace("  ", " "), [".tgz"]), /not a digest line/);
+  assert.throws(() => verifiedArchives(directory, listing.split("\n").slice(1).join("\n"), [".tar.gz"]), /differ/);
+  assert.throws(() => verifiedArchives(directory, listing, [".zip"]), /no tested archive/);
+  writeFileSync(join(directory, "extra.whl"), "untested");
+  assert.throws(() => verifiedArchives(directory, listing, [".whl"]), /differ/);
+  rmSync(join(directory, "extra.whl"));
+  writeFileSync(join(directory, "sdk-1.tgz"), "rebuilt bytes");
+  assert.throws(() => verifiedArchives(directory, listing, [".tgz"]), /not the archive the build job tested/);
 });
 
 test("release requires the latest exact-source successful full main CI and its gate", () => {

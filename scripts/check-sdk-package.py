@@ -229,6 +229,12 @@ assert callable(operations.open_session) and models.OpenSessionBody
             ],
             scratch,
         )
+        # A release publishes exactly the archives tested here, checked against these digests.
+        if kept := os.environ.get("SYNVEDA_SDK_ARCHIVE_DIR"):
+            with open(Path(kept) / "SHA256SUMS", "a") as sums:
+                for archive in first:
+                    shutil.copy2(archive, kept)
+                    sums.write(f"{digest(archive)}  {archive.name}\n")
         print(
             json.dumps(
                 {
