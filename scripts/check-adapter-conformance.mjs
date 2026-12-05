@@ -16,6 +16,7 @@ const DEFAULT_MATRIX = resolve(ROOT, "docs/CLIENT_SUPPORT.md");
 const DEFAULT_TYPESCRIPT = resolve(ROOT, "console/src/generated/adapter-clients.ts");
 const LEVELS = new Set(["configured", "captured", "verified", "experimental", "unsupported"]);
 const STATUSES = new Set(["passed", "failed", "not_run", "not_applicable"]);
+const CONNECTIONS = new Set(["plugin", "mcp", "library"]);
 
 function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -41,7 +42,10 @@ export function validateRegistry(registry, root = ROOT) {
     ids.add(client.id);
     if (!client.display_name) fail(`${at}: display_name is missing`);
     if (!LEVELS.has(client.support_level)) fail(`${at}: invalid support_level ${client.support_level}`);
-    if (!(["plugin", "mcp"].includes(client.connection))) fail(`${at}: connection must be plugin or mcp`);
+    if (!CONNECTIONS.has(client.connection)) fail(`${at}: connection must be plugin, mcp or library`);
+    if (client.connection === "library" && (client.configuration !== null || client.onboarding)) {
+      fail(`${at}: an application imports a library, so it has no configuration or onboarding`);
+    }
     if (!Array.isArray(client.tested_versions)) fail(`${at}: tested_versions must be an array`);
     if (!Array.isArray(client.limitations) || client.limitations.length === 0) fail(`${at}: limitations must be explicit`);
     if (!Array.isArray(client.authentic_fixtures)) fail(`${at}: authentic_fixtures must be an array`);
