@@ -82,10 +82,10 @@ class SynvedaState(AgentState[Any]):
 
 
 def recorded_session_id(state: Mapping[str, Any], user_id: str) -> str | None:
-    """The Session holding this user's part of a thread, from the thread's state values."""
+    """The Session holding this user's part of a thread, or None while any of it is unsent."""
     conversation = state.get(STATE_KEY)
     participant = conversation["participants"].get(user_id) if conversation else None
-    return participant["session_id"] if participant else None
+    return participant["session_id"] if participant and not participant["unsent"] else None
 
 
 class SynvedaMiddleware(AgentMiddleware[SynvedaState, SessionBinding, Any]):
