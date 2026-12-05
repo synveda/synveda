@@ -7,3 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 synveda-gateway = { path = "..", features = ["test-support"] }
+
+# The dependency exists only to switch on the gateway's test-support feature.
+[package.metadata.cargo-machete]
+ignored = ["synveda-gateway"]
