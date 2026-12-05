@@ -132,8 +132,15 @@ test("workflow refactor retains release, native platform and security boundaries
     ["cli", "cargo auditable build --release --locked", "cargo build --release --locked"],
     ["cli", "cargo-auditable --version 0.7.6", "cargo-auditable --version 0.7.5"],
     ["cli", '--root "$RUNNER_TEMP/synveda-auditable"', '--root "$HOME"'],
+    ["cli", 'node scripts/download-syft.mjs "$CLIENT_TARGET"', '# node scripts/download-syft.mjs "$CLIENT_TARGET"'],
+    [
+      "cli",
+      'cargo-auditable --version 0.7.6 --locked --root "$RUNNER_TEMP/synveda-auditable"',
+      'cargo-auditable --version 0.7.5 --locked --root "$RUNNER_TEMP/synveda-auditable" # cargo install cargo-auditable --version 0.7.6 --locked --root ',
+    ],
     ["cli", 'strip "$stage/synveda" "$stage/synveda-gateway" "$stage/synveda-worker"', 'strip "$stage/synveda" "$stage/synveda-gateway" "$stage/synveda-worker" || true'],
     ["release", "assets/synveda-*.spdx.json", "assets/unrelated-*.spdx.json"],
+    ["release", "        run: |\n          set -euo pipefail\n", "        run: |\n          # echo ${{ inputs.version }}\n          set -euo pipefail\n"],
     ["release", "assets/synveda-*.rust-sbom.json", "assets/unrelated-*.rust-sbom.json"],
     ["cli", "runner: windows-11-arm", "runner: windows-2025"],
     ["cli", "target: linux-arm64", "target: linux-unsupported"],
@@ -198,6 +205,9 @@ test("workflow refactor retains release, native platform and security boundaries
   }
   for (const [from, to] of [
     ["name: CI Result\n    if: always()", "name: CI Result\n    if: success()"],
+    ["name: CI Result\n    if: always()", "name: CI Result\n    # if: always()"],
+    ["name: CI Result\n    if: always()", "name: CI Result # if: always()"],
+    ["CI_NEEDS: ${{ toJSON(needs) }}", "CI_NEEDS: '{}' # CI_NEEDS: ${{ toJSON(needs) }}"],
     ["helm-operations, cli]", "helm-operations]"],
     ["CI_NEEDS: ${{ toJSON(needs) }}", "CI_NEEDS: '{}'"],
     ["if: needs.changes.outputs.cli == 'true'", "if: false"],
