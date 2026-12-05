@@ -417,9 +417,10 @@ export function ciWorkflowFindings(source) {
   if (!jobBlock(source, "docker").includes("full_compose: false"))
     errors.push("main CI must reserve full Compose lifecycle for Release drills");
   const rust = jobBlock(source, "build-test");
+  const install = stepBlock(rust, "Install pinned unused-dependency checker");
   const unused = stepBlock(rust, "Check unused dependencies");
   if (
-    !rust.includes("cargo install cargo-machete --version 0.9.2 --locked") ||
+    !/^ +cargo install cargo-machete --version 0\.9\.2 --locked /m.test(install) ||
     !/^        run: make check-unused-deps$/m.test(unused) ||
     /^        if:|continue-on-error|\|\|\s*true/m.test(unused)
   )

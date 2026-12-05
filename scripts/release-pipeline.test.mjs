@@ -207,6 +207,7 @@ test("workflow refactor retains release, native platform and security boundaries
     ["run: make check-unused-deps\n", "run: make check-unused-deps || true\n"],
     ["run: make check-unused-deps\n", "run: make check-unused-deps\n        continue-on-error: true\n"],
     ["cargo-machete --version 0.9.2", "cargo-machete --version 0.9.1"],
+    ["          cargo install cargo-machete", "          # cargo install cargo-machete"],
   ])
     assert.ok(ciWorkflowFindings(current.ci.replace(from, to)).length);
 });
