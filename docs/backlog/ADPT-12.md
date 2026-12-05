@@ -162,8 +162,8 @@ ADR-0098, which defers how a library is promoted until a live-model run exists. 
 in CI runs its tests, again through a hand-built `StateGraph`, and, with a scripted model,
 the real-gateway tests and the example. With the fake gateway, a SQLite checkpointer and a
 LangSmith tracer that records uploads without sending them, the tests scan what each keeps
-from a turn with context, a lookup, a second person's approval and an outage. No bearer token
-appears in either. Checkpoints keep no supplied Knowledge; traces keep it, as the README warns.
+from a turn with context, a lookup, a second person's approval and an outage, and from runs
+that fail on a refused or expired credential. No bearer token appears in either. Checkpoints keep no supplied Knowledge; traces keep it, as the README warns.
 Each scan finds a token and Knowledge placed in the conversation. The fake gateway's token
 comes from a callback, so the PostgreSQL scan should repeat this with a real credential. Next:
 

@@ -12,8 +12,9 @@ from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langsmith import Client as LangSmithClient
 from langsmith._internal._serde import dumps_json  # what LangSmith's client uploads runs with
+from synveda import ApiError, TransportError
 from synveda_langgraph import SessionBinding, SynvedaMiddleware, recall, recorded_session_id
-from test_middleware import APPROVE, KNOWLEDGE, THREAD, ScriptedModel, pay_call, recall_call
+from test_middleware import APPROVE, EDIT, KNOWLEDGE, THREAD, ScriptedModel, pay_call, recall_call
 
 SUPPLIED = ("SHARED cut-off", "ALICE salary", "RECALLED rule")
 
@@ -96,6 +97,22 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         asked = ["pay the invoice", "are you there?"]
         self.assertEqual(found_in(checkpoints, *asked), asked)
         self.assertEqual(found_in(traces, *SUPPLIED, TOKEN_PREFIX), list(SUPPLIED))
+
+    async def test_a_refused_or_expired_credential_leaves_no_token_behind(self):
+        agent = self.agent(pay_call(), "never")
+        await self.ask(agent, "alice", "pay the invoice")
+        with self.assertRaises(ApiError), self.assertLogs("synveda_langgraph", "WARNING"):
+            await agent.ainvoke(EDIT, self.config, context=self.binding("mallory"))
+
+        async def expired(_refresh):
+            raise RuntimeError("login expired")
+        bob = SessionBinding(client=self.gateway.client_with(expired), user_id="bob", workspace_id="w")
+        with self.assertRaises(TransportError):
+            await agent.ainvoke(APPROVE, self.config, context=bob)
+
+        failures = ["policy_denied", "failed (credential)"]
+        self.assertEqual(found_in(await stored(self.saver), TOKEN_PREFIX), [])
+        self.assertEqual(found_in(self.langsmith.uploaded(), TOKEN_PREFIX, *failures), failures)
 
     async def test_the_scans_find_a_token_or_knowledge_put_in_the_conversation(self):
         agent = self.agent(AIMessage("", tool_calls=[{"name": "look_up", "args": {}, "id": "look-0"}]), "noted")
