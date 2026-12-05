@@ -174,7 +174,9 @@ the real-gateway tests and the example. Next:
    leave out what the context run already supplied.
 
 Two gateway changes would remove workarounds in the adapter: an outcome per event for
-erased content, and a rendered, budgeted block from Knowledge expansion.
+erased content, and a rendered, budgeted block from Knowledge expansion. In the adapter,
+timing a tool result when the tool returns, not when it is collected, would let a
+hand-built graph drop the `record_tool_results` node.
 
 The owner decided on 2026-12-03 that another person can resume a paused run, that
 their part may use Knowledge both people may read, and that they must be able to write
