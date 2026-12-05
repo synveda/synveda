@@ -35,8 +35,8 @@ one checked OpenAPI document, so their release cannot borrow that workflow's ver
    stops being `private` in source before the first tag. Only they get `id-token: write`,
    and only they use the `sdk-release` environment. They use registry trusted publishing:
    PyPA's publishing action with its attestations, and the npm CLI's trusted publishing,
-   which records provenance. An npm prerelease goes to the `next` dist-tag, so `latest` names
-   only final releases. No long-lived registry token is stored.
+   which records provenance. An npm prerelease goes to the `next` dist-tag, so no candidate
+   becomes `latest`. No long-lived registry token is stored.
 4. **Support.** A release is qualified on Linux amd64 with Node 22/Python 3.11 and Node
    24/Python 3.14, the pairs CI runs. Other measured platforms remain supplemental evidence.
    Compatibility is claimed only for the SDK and server pairs that were tested. Before 1.0, a
@@ -44,9 +44,14 @@ one checked OpenAPI document, so their release cannot borrow that workflow's ver
    contract. A defective version is deprecated on npm or yanked on PyPI, never replaced. A
    stable release needs a separately approved support and deprecation window.
 
-Registry setup and the people who hold it stay with the owner, outside the repository. The
-protected `sdk-release` environment must exist before the first tag, because GitHub creates a
-referenced environment without protection on first use.
+Registry setup and the people who hold it stay with the owner, outside the repository. npm adds
+a trusted publisher only to an existing package, so the `@synveda` scope owner may first
+publish a placeholder by hand. That is the one exception to publishing from the workflow. The
+placeholder is not a release: it uses a version outside the release line, such as
+`0.0.0-bootstrap.0`, so no candidate's number is spent. It is deprecated at once, and no token
+outlives it. If npm points `latest` at it, `latest` stays there, deprecated, until the first
+final release. The protected `sdk-release` environment must exist before the first tag,
+because GitHub creates a referenced environment without protection on first use.
 
 ## Options considered
 

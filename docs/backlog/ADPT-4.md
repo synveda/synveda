@@ -73,6 +73,9 @@ batch 3. These remain with the owner, outside the repository, before the first t
 - name the release owner, the account-recovery custodian and the `sdk-release` environment's
   required reviewer;
 - verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
+- decide with the `@synveda` scope owner how npm's first version is published, since npm adds
+  a trusted publisher only to an existing package. Under ADR-0166 it is a deprecated
+  placeholder outside the release line, such as `0.0.0-bootstrap.0`; record its version here;
 - register `sdk-release.yml` and the `sdk-release` environment as the trusted publisher on
   both registries (a PyPI pending publisher; the npm scope owner sets up npm's);
 - create the protected `sdk-release` environment;
