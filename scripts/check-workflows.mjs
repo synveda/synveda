@@ -31,6 +31,11 @@ function stepBlock(source, name) {
   const next = source.indexOf("\n      - ", start + marker.length);
   return source.slice(start, next < 0 ? source.length : next);
 }
+// A commented-out line cannot satisfy a rule. One holding an expression stays,
+// because Actions substitutes `${{ }}` even inside a shell comment. The workflows
+// checked here use `#` only for YAML and shell comments.
+const withoutInertComments = (source) =>
+  source.replace(/^[ \t]*#(?!.*\$\{\{).*(?:\r?\n|$)/gm, "");
 export function actionFindings(source) {
   const pins = new Set(
     Object.entries(JSON.parse(read(".github/action-pins.json"))).map(
@@ -47,6 +52,8 @@ export function actionFindings(source) {
   );
 }
 export function releaseWorkflowFindings(source, shared = workflowSources()) {
+  source = withoutInertComments(source);
+  shared = { cli: withoutInertComments(shared.cli), docker: withoutInertComments(shared.docker) };
   const findings = [];
   const require = (ok, message) => {
     if (!ok) findings.push(message);
@@ -267,7 +274,7 @@ export function releaseWorkflowFindings(source, shared = workflowSources()) {
     require(shared.cli.includes(
       marker,
     ), `native client coverage missing: ${marker}`);
-  require((shared.cli.match(/cargo install cargo-auditable --version 0\.7\.6 --locked --root/g) ?? []).length === 2,
+  require((shared.cli.match(/^ +cargo install cargo-auditable --version 0\.7\.6 --locked --root /gm) ?? []).length === 2,
     "native builds require the pinned private Cargo inventory tool on both OS families");
   for (const marker of ['--root "$RUNNER_TEMP/synveda-auditable"', '--root "$env:RUNNER_TEMP/synveda-auditable"'])
     require(shared.cli.includes(marker), "native build tooling must use private runner storage");
@@ -384,6 +391,7 @@ export function releaseWorkflowFindings(source, shared = workflowSources()) {
   return findings;
 }
 export function ciWorkflowFindings(source) {
+  source = withoutInertComments(source);
   const errors = actionFindings(source);
   const result = jobBlock(source, "result");
   const expected = [
@@ -400,9 +408,9 @@ export function ciWorkflowFindings(source) {
     errors.push("CI Result must depend on every required job");
   if (
     !result.includes("name: CI Result") ||
-    !result.includes("if: always()") ||
+    !/^    if: always\(\)$/m.test(result) ||
     !result.includes("run: node scripts/ci-result.mjs") ||
-    !result.includes("CI_NEEDS: ${{ toJSON(needs) }}")
+    !/^ +CI_NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m.test(result)
   )
     errors.push(
       "CI Result must run even after failure and inspect actual results",
