@@ -95,7 +95,7 @@ class FakeGateway:
         readers, body = self.knowledge[item]
         if not people <= set(readers):
             return {"id": item, "status": "not_found_at_as_of"}
-        return {"id": item, "status": "served", "tokens": 10,
+        return {"id": item, "status": "served", "tokens": len(body),
                 "knowledge": {"current_revision": {"id": self.revisions[item], "title": item, "body_markdown": body}}}
 
 

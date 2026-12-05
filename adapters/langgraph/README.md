@@ -26,7 +26,8 @@ await agent.ainvoke(
   so protect them. Tracing tools record model input, which includes the Knowledge.
 - **Looking things up.** Add `recall` to the agent's tools to let the model search
   Knowledge itself. It works only for the person who started the thread. The thread keeps
-  the IDs of what was found, and the model sees the text until the question is answered.
+  the IDs of what was found, and the model sees the text of the 32 items found most
+  recently until the question is answered.
 - **Retries.** Use a checkpointer, and resume a failed run with `None` as its input. If
   you send the question again instead, give it the same message ID. Otherwise it is
   recorded as a new question.

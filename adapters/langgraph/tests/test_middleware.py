@@ -138,7 +138,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_approver_gets_no_more_than_the_owners_context_budget(self):
         self.gateway = FakeGateway({**KNOWLEDGE, "also": ({"alice", "bob"}, "ALSO shared")})
-        self.gateway.context_budget_tokens = 10
+        self.gateway.context_budget_tokens = 20
         agent = self.approval_agent(pay_call(), "done")
         await self.ask(agent, "alice", "pay the invoice")
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
@@ -215,6 +215,15 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.gateway.revisions["fee"] = "revision-2"
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
         self.assertIn("LATE fee", self.model.prompts[-1])
+
+    async def test_a_recalled_item_revised_past_the_lookup_budget_is_left_out(self):
+        self.recallable(fee=({"alice"}, "LATE fee"))
+        agent = self.approval_agent(recall_call("LATE"), pay_call(), "done")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.knowledge["fee"] = ({"alice"}, "LATE " + "x" * 5000)
+        self.gateway.revisions["fee"] = "revision-2"
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
+        self.assertNotIn("LATE x", self.model.prompts[-1])
 
     async def test_a_resent_question_does_not_pass_on_what_was_recalled_for_someone_else(self):
         self.recallable(fee=({"alice", "bob"}, "LATE fee"))
