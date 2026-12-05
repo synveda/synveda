@@ -1,4 +1,5 @@
 import unittest
+from typing import Any
 
 from fake_gateway import FakeGateway
 from langchain.agents import create_agent
@@ -8,10 +9,11 @@ from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
     SummarizationMiddleware,
     ToolCallLimitMiddleware,
+    after_model,
 )
-from langchain.tools import tool
+from langchain.tools import ToolRuntime, tool
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from synveda import ApiError, TransportError
@@ -19,6 +21,7 @@ from synveda_langgraph import (
     SessionBinding,
     SessionRefusedError,
     SynvedaMiddleware,
+    recall,
     recorded_session_id,
 )
 
@@ -48,6 +51,17 @@ def pay_call():
     return AIMessage("", tool_calls=[{"name": "pay", "args": {"amount": 500}, "id": "call-0"}])
 
 
+def recall_call(query):
+    return AIMessage("", tool_calls=[{"name": "recall", "args": {"query": query}, "id": "recall-0"}])
+
+
+@tool
+def photograph(runtime: ToolRuntime[Any, Any]) -> Command:
+    """Photograph the invoice."""
+    return Command(update={"messages": [ToolMessage("taken", tool_call_id=runtime.tool_call_id),
+                                        HumanMessage("the photograph")]})
+
+
 class FailsOnce(AgentMiddleware):
     failed = False
 
@@ -71,7 +85,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
 
         self.model = ScriptedModel(messages=iter([AIMessage(r) if isinstance(r, str) else r for r in replies]))
         self.saver = MemorySaver()
-        return create_agent(self.model, [pay], middleware=[SynvedaMiddleware(), *others],
+        return create_agent(self.model, [pay, photograph, recall], middleware=[SynvedaMiddleware(), *others],
                             context_schema=SessionBinding, checkpointer=self.saver)
 
     def approval_agent(self, *replies, others=(), **options):
@@ -84,6 +98,9 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
     async def ask(self, agent, user, text):
         return await agent.ainvoke({"messages": [("user", text)]}, THREAD, context=self.binding(user))
 
+    def saved(self):
+        return repr([*self.saver.storage.items(), *self.saver.blobs.items(), *self.saver.writes.items()])
+
     async def test_a_turn_is_recorded_once_and_knowledge_reaches_only_the_model(self):
         agent = self.agent(pay_call(), "done", "again")
         await self.ask(agent, "alice", "pay the invoice")
@@ -93,7 +110,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             ("tool.result", "paid 500", "alice"), ("message.assistant", "done", "alice"),
             ("message.user", "and again", "alice"), ("message.assistant", "again", "alice")])
         self.assertTrue(all("SHARED" in prompt and "ALICE" in prompt for prompt in self.model.prompts))
-        saved = repr([*self.saver.storage.items(), *self.saver.blobs.items(), *self.saver.writes.items()])
+        saved = self.saved()
         self.assertIn("pay the invoice", saved)
         for private in ("SHARED", "ALICE", "secret-token"):
             self.assertNotIn(private, saved)
@@ -119,6 +136,15 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
         self.assertNotIn("SHARED", self.model.prompts[-1])
 
+    async def test_an_approver_gets_no_more_than_the_owners_context_budget(self):
+        self.gateway = FakeGateway({**KNOWLEDGE, "also": ({"alice", "bob"}, "ALSO shared")})
+        self.gateway.context_budget_tokens = 20
+        agent = self.approval_agent(pay_call(), "done")
+        await self.ask(agent, "alice", "pay the invoice")
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+        self.assertIn("SHARED", self.model.prompts[-1])
+        self.assertNotIn("ALSO", self.model.prompts[-1])
+
     async def test_a_refused_approvers_edit_is_never_used_by_the_next_approver(self):
         async def expired(_refresh):
             return "not a header value\n"
@@ -136,6 +162,111 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.paid, [])
                 await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
                 self.assertEqual(self.paid, [500])
+
+    def recallable(self, **items):
+        self.gateway = FakeGateway({**KNOWLEDGE, **items})
+        self.gateway.found_only_by_recall = set(items)
+
+    async def test_recalled_text_reaches_only_the_model_while_the_question_is_answered(self):
+        self.recallable(fee=({"alice"}, "LATE fee is 5%"), long=({"alice"}, "LATE " + "x" * 5000))
+        agent = self.agent(recall_call("LATE"), "5%", "you are welcome")
+        await self.ask(agent, "alice", "what do we charge?")
+        await self.ask(agent, "alice", "thanks")
+        self.assertEqual(["fee is 5%" in prompt for prompt in self.model.prompts], [False, True, False])
+        self.assertIn("Found 2 Knowledge items, 1 too long", self.model.prompts[1])
+        saved = self.saved()
+        self.assertIn("Found 2 Knowledge items", saved)
+        self.assertNotIn("fee is 5%", saved + repr(self.gateway.recorded("alice")))
+
+    async def test_a_second_person_is_given_only_recalled_items_both_may_read_and_recalls_nothing(self):
+        self.recallable(both=({"alice", "bob"}, "LATE fee"), hers=({"alice"}, "LATE salary"),
+                        revised=({"alice", "bob"}, "LATE revision"), his=({"bob"}, "LATE bonus"))
+        agent = self.approval_agent(recall_call("LATE"), pay_call(), recall_call("LATE"), "done",
+                                    recall_call("LATE"), "none")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.revisions["revised"] = "revision-2"
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("bob"))
+        self.assertIn("LATE fee", self.model.prompts[-1])
+        self.assertIn("Only the person who started", self.model.prompts[-1])
+        for withheld in ("LATE salary", "LATE revision", "LATE bonus"):
+            self.assertNotIn(withheld, self.model.prompts[-1])
+        await self.ask(agent, "bob", "what is my bonus?")
+        self.assertNotIn("LATE", self.model.prompts[-1])
+
+    async def test_an_item_found_again_is_shown_once_however_many_were_found_since(self):
+        self.recallable(**{f"{group}{n}": ({"alice"}, f"LATE-{group} {n}.") for group in "abcde" for n in range(8)})
+        agent = self.agent(*[recall_call(f"LATE-{group}") for group in "abcdeaa"], "done")
+        await self.ask(agent, "alice", "what do we charge?")
+        for prompt, latest in ((self.model.prompts[5], "e"), (self.model.prompts[-1], "a")):
+            self.assertEqual([prompt.count(f"LATE-{latest} {n}.") for n in range(8)], [1] * 8)
+
+    async def test_recalled_text_outlasts_a_message_added_by_a_tool(self):
+        self.recallable(fee=({"alice"}, "LATE fee"))
+        photograph_call = AIMessage("", tool_calls=[{"name": "photograph", "args": {}, "id": "photograph-0"}])
+        agent = self.agent(recall_call("LATE"), photograph_call, "done")
+        await self.ask(agent, "alice", "what do we charge?")
+        self.assertIn("the photograph", self.model.prompts[-1])
+        self.assertIn("LATE fee", self.model.prompts[-1])
+
+    async def test_the_person_who_asked_gets_the_current_revision_of_a_recalled_item(self):
+        self.recallable(fee=({"alice"}, "LATE fee"))
+        agent = self.approval_agent(recall_call("LATE"), pay_call(), "done")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.revisions["fee"] = "revision-2"
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
+        self.assertIn("LATE fee", self.model.prompts[-1])
+
+    async def test_a_recalled_item_revised_past_the_lookup_budget_is_left_out(self):
+        self.recallable(fee=({"alice"}, "LATE fee"))
+        agent = self.approval_agent(recall_call("LATE"), pay_call(), "done")
+        await self.ask(agent, "alice", "pay the invoice")
+        self.gateway.knowledge["fee"] = ({"alice"}, "LATE " + "x" * 5000)
+        self.gateway.revisions["fee"] = "revision-2"
+        await agent.ainvoke(APPROVE, THREAD, context=self.binding("alice"))
+        self.assertNotIn("LATE x", self.model.prompts[-1])
+
+    async def test_a_resent_question_does_not_pass_on_what_was_recalled_for_someone_else(self):
+        self.recallable(fee=({"alice", "bob"}, "LATE fee"))
+        agent = self.agent(recall_call("LATE"), "5%", "hello", "again")
+        question = {"messages": [HumanMessage("what do we charge?", id="question-1")]}
+        await agent.ainvoke(question, THREAD, context=self.binding("alice"))
+        await self.ask(agent, "bob", "hello")
+        await agent.aupdate_state(THREAD, {"messages": [RemoveMessage(id="question-1")]})
+        await agent.ainvoke(question, THREAD, context=self.binding("bob"))
+        self.assertIn("what do we charge?", self.model.prompts[-1])
+        self.assertNotIn("LATE fee", self.model.prompts[-1])
+
+    async def test_a_refused_lookup_lets_other_tools_finish_before_the_run_fails(self):
+        @after_model
+        async def lose_access(state, runtime):
+            self.gateway.writers.clear()
+
+        agent = self.agent(recall_call("LATE"), "never", others=[lose_access])
+        with self.assertRaises(ApiError):
+            await self.ask(agent, "alice", "what do we charge?")
+        result = (await agent.aget_state(THREAD)).values["messages"][-1]
+        self.assertEqual((result.name, result.text), ("recall", "Synveda could not look this up."))
+
+    async def test_a_lookup_that_finds_nothing_says_so(self):
+        agent = self.agent(recall_call("LATE"), "done")
+        await self.ask(agent, "alice", "what do we charge?")
+        self.assertIn("No Knowledge was found", self.model.prompts[-1])
+
+    async def test_a_lookup_that_cannot_be_made_does_not_fail_the_run(self):
+        self.gateway.reachable = False
+        agent = self.agent(recall_call("LATE"), recall_call(" "), "done")
+        await self.ask(agent, "alice", "what do we charge?")
+        self.assertIn("could not look this up", self.model.prompts[1])
+        self.assertIn("Ask a question", self.model.prompts[2])
+
+    async def test_context_survives_when_recalled_items_cannot_be_fetched(self):
+        self.recallable(fee=({"alice"}, "LATE fee"))
+        self.gateway.expansion_reachable = False
+        agent = self.agent(recall_call("LATE \ud83d"), recall_call("LATE"), "done")
+        await self.ask(agent, "alice", "what do we charge?")
+        self.assertIn("Found 1 Knowledge items", self.model.prompts[-1])
+        self.assertIn("SHARED", self.model.prompts[-1])
+        self.assertNotIn("LATE fee", self.model.prompts[-1])
 
     async def test_a_tool_result_is_recorded_when_no_model_call_follows(self):
         endings = {"returns directly": {"return_direct": True},

@@ -21,6 +21,11 @@ def binding(name):
                           workspace_id=os.environ["WORKSPACE"], project_id=os.environ["PROJECT"])
 
 
+def approval_agent(model, *tools):
+    return create_agent(model, tools, context_schema=SessionBinding, checkpointer=MemorySaver(),
+                        middleware=[SynvedaMiddleware(), HumanInTheLoopMiddleware(interrupt_on={"pay": True})])
+
+
 async def main():
     paid = []
 
@@ -31,8 +36,7 @@ async def main():
 
     model = ScriptedModel(messages=iter([
         pay_call(), pay_call(), AIMessage("The invoice is paid."), AIMessage("Hello Alice."), AIMessage("Hello Bob.")]))
-    agent = create_agent(model, [pay], context_schema=SessionBinding, checkpointer=MemorySaver(),
-                         middleware=[SynvedaMiddleware(), HumanInTheLoopMiddleware(interrupt_on={"pay": True})])
+    agent = approval_agent(model, pay)
     await agent.ainvoke({"messages": [("user", "zephyr")]}, THREAD, context=binding("ALICE"))
     refused = None
     try:
@@ -51,4 +55,5 @@ async def main():
                       "second_question_prompt": model.prompts[-1]}))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
