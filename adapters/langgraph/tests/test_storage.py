@@ -98,7 +98,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(found_in(checkpoints, *asked), asked)
         self.assertEqual(found_in(traces, *SUPPLIED, TOKEN_PREFIX), list(SUPPLIED))
 
-    async def test_a_refused_or_expired_credential_leaves_no_token_behind(self):
+    async def test_a_refused_or_expired_credential_leaves_no_token_and_no_checkpointed_knowledge(self):
         agent = self.agent(pay_call(), "never")
         await self.ask(agent, "alice", "pay the invoice")
         with self.assertRaises(ApiError), self.assertLogs("synveda_langgraph", "WARNING"):
@@ -110,9 +110,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TransportError):
             await agent.ainvoke(APPROVE, self.config, context=bob)
 
+        given = ["SHARED cut-off", "ALICE salary"]  # what alice's turn supplied; nothing was looked up
         failures = ["policy_denied", "failed (credential)"]
-        self.assertEqual(found_in(await stored(self.saver), TOKEN_PREFIX), [])
-        self.assertEqual(found_in(self.langsmith.uploaded(), TOKEN_PREFIX, *failures), failures)
+        self.assertEqual(found_in(await stored(self.saver), *given, TOKEN_PREFIX), [])
+        self.assertEqual(found_in(self.langsmith.uploaded(), TOKEN_PREFIX, *given, *failures), given + failures)
 
     async def test_the_scans_find_a_token_or_knowledge_put_in_the_conversation(self):
         agent = self.agent(AIMessage("", tool_calls=[{"name": "look_up", "args": {}, "id": "look-0"}]), "noted")
