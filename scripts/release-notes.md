@@ -1,9 +1,9 @@
-This is a **controlled evaluation release**. Its read-only migration check
-refuses every open transition, and `upgrade` runs that check after a failure
-in its `migrating` phase. Both close gaps that the published v0.4.10 →
-v0.4.11 upgrade drill found.
+This is a **controlled evaluation release**. `upgrade` messages state only the
+recovery direction. Knowledge expansion in another person's Session serves only
+items that Session's opener may still read. The JWT and signing libraries are
+upgraded.
 
-**Upgrading from v0.4.11 is a planned maintenance interruption.** The gateway,
+**Upgrading from v0.4.12 is a planned maintenance interruption.** The gateway,
 worker and bundled Keycloak stay stopped from writer stop until the new
 release is ready. There is no zero-downtime, mixed-version or down-migration
 path. The [upgrade guide](https://github.com/{{repository}}/blob/{{source}}/docs/UPGRADING.md)
@@ -11,36 +11,48 @@ proposes a 15-minute window for the bundled single-host route; no maximum has
 been set, and larger databases are not measured.
 - Schema epoch 3 and the required head `0021` are unchanged. This upgrade runs
   no migration.
-- From the extracted v0.4.12 bundle, `./synveda-compose upgrade before-0-4-12`,
-  with `SYNVEDA_UPGRADE_FROM` naming the installed v0.4.11 bundle and
-  `SYNVEDA_CONFIRM_UPGRADE=upgrade:synveda-evaluation:before-0-4-12`, backs up
+- From the extracted v0.4.13 bundle, `./synveda-compose upgrade before-0-4-13`,
+  with `SYNVEDA_UPGRADE_FROM` naming the installed v0.4.12 bundle and
+  `SYNVEDA_CONFIRM_UPGRADE=upgrade:synveda-evaluation:before-0-4-13`, backs up
   and restarts the loopback evaluation on the new release. A rerun resumes from
-  the last completed phase. A failure after `migrating` still says the schema
-  change began, although this upgrade runs no migration; rerun to resume.
-- Rollback means restoring the pre-upgrade set with the v0.4.11 bundle.
-- v0.4.12 supports an upgrade from v0.4.11 only. From v0.4.10, upgrade to
-  v0.4.11 first. Finish an interrupted v0.4.10 → v0.4.11 upgrade with v0.4.11,
-  even though v0.4.12's check names its own migrate.
+  the last completed phase.
+- Rollback means restoring the pre-upgrade set with the v0.4.12 bundle.
+- v0.4.13 supports an upgrade from v0.4.12 only. From v0.4.11, upgrade to
+  v0.4.12 first.
 
-**The v0.4.11 → v0.4.12 pair has not been drilled from published bundles, and
+**The v0.4.12 → v0.4.13 pair has not been drilled from published bundles, and
 Kubernetes upgrades are not yet qualified.**
 
 **Behaviour changes.**
-- `synveda db migrate --check`, the bundle's `migration-check`, exits 1 for
-  every open transition, such as `0019..0021`, and names the interrupted
-  migration to finish. v0.4.11 exited 0 when none of the transition's
-  migrations had committed. A pass now means a completely stamped head. The
-  reference runtime's image switch and PITR restore verification run the
-  check, so they stop at an open transition before starting services. A script
-  that runs the check before a planned upgrade sees the same refusal.
-- When `upgrade` fails in its `migrating` phase, it runs the new release's
-  read-only check. If the check passes, no migration is open, and the message
-  directs a rerun without saying the schema change began. If it fails, or
-  PostgreSQL does not start, the message says a migration may be open and
-  keeps the restore alternative.
+- `upgrade` gives one direction from its `migrating` phase on: rerun the
+  command, or restore the backup into an empty installation.
+  - A failure in `migrated` says migrate completed before this release was
+    ready.
+  - A preparation failure when `upgrade` resumes in `migrating` or `migrated`
+    gives that direction. It used to say to restart the installed release.
+  - The completion message says to keep the installed bundle and the backup
+    until this release is accepted.
+  - No message says that a migration ran, or that the installed release cannot
+    serve the database.
+- Expanding Knowledge in another person's Session serves an item only if that
+  Session's opener may still read it; otherwise the item looks unknown.
+  Nothing is served if the opener has left, has no identity or is a service.
+  Your own Sessions and the API are unchanged.
+- The time in Knowledge context and manifest headers always has six decimal
+  places, so a header's token count no longer varies.
+- `jsonwebtoken` 10 → 12, `ed25519-dalek` 2 → 3 and `rsa` 0.9 → 0.10. Login is
+  unchanged, and VedaFlow commit signatures made by earlier releases still
+  verify.
+- The bundled PostgreSQL image installs the same pinned packages through one
+  script that also reads PostgreSQL's apt archive, so it still builds once
+  PostgreSQL's main apt repository drops a pinned build. No package version
+  changes.
+
+The Python and TypeScript SDKs are published separately, as candidates on npm
+and PyPI. The LangGraph adapter in this source is not published.
 
 PostgreSQL 14–18, pgvector 0.8.7 and the dated legacy pgvector profiles are
-admitted as in v0.4.11. For a retained database still on an earlier pgvector,
+admitted as in v0.4.12. For a retained database still on an earlier pgvector,
 follow the
 [retained pgvector transition](https://github.com/{{repository}}/blob/{{source}}/docs/DEPLOYMENT_CONTRACT.md#retained-pgvector-transition).
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "synveda-sdk"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Typed client for the Synveda public API"
 readme = "README.md"
 license = "Apache-2.0"

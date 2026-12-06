@@ -3607,3 +3607,50 @@ Next steps:
    install on v0.4.12, and the three unfamiliar engineers' guide-only trials.
 3. The remaining
    [OPS-6 gates](OPS-6.md#the-launcher-states-only-the-direction-2026-11-27).
+
+### v0.4.13 release preparation (2026-12-06)
+
+At the owner's request on 2026-12-06, this preparation carries everything
+merged after v0.4.12 (`9223f597`) through PR #199 (`0d206a45`):
+- the launcher's upgrade messages state only the recovery direction
+  ([OPS-6 checkpoint](OPS-6.md#the-launcher-states-only-the-direction-2026-11-27),
+  ADR-0156 amendment 3);
+- Knowledge expansion in another person's Session serves an item only while
+  that Session's opener may read it
+  ([ADR-0163 amendment](../adr/adr-0163-progressive-context-disclosure.md#amendment-2026-12-03-expansion-in-another-persons-session-needs-both-peoples-access));
+- `jsonwebtoken` 12, `ed25519-dalek` 3 and `rsa` 0.10 (AUTH-1, FLOW-1);
+- context headers that write the time at a fixed width (CTX-9);
+- pinned PostgreSQL packages installed through one script that also reads
+  PostgreSQL's apt archive (OPS-5, OPS-11), with no version change;
+- the LangGraph adapter's first slice (ADPT-12), which stays unpublished;
+- the SDK release workflow and the first published SDK candidate (ADPT-4);
+- the unused-dependency check (CPR-43);
+- the v0.4.12 publication and drill records.
+
+The coordinated version moves to 0.4.13 across the workspace crates, the
+adapters and console packages, the client version, the Helm chart and image
+tag, the installation markers (now unreleased) and the consumer bundle text.
+OpenAPI, the console client and both SDK contracts carry the new version and
+OpenAPI SHA-256,
+`f9b7dec0c3f5e90ab4bc0f8a9372fba17f762714e0909596a11b944eacd48e5e`. The SDK
+selects 17 operations and 81 schemas. Both SDK packages and the LangGraph
+adapter's pin move to `0.1.0-rc.2` (Python `0.1.0rc2`). Schema epoch
+3 and the required head `0021` are unchanged, so v0.4.12 → v0.4.13 runs no
+migration. Keycloak stays 26.7.2, and its image inputs are unchanged from
+v0.4.10. The bundled PostgreSQL image is rebuilt from the same package
+versions.
+
+The release notes state the upgrade as a planned maintenance interruption
+from v0.4.12 only, and list the behaviour changes. The upgrade guide's table
+adds v0.4.12 → v0.4.13 with no drill.
+
+Next steps:
+1. Exact-source main-push CI.
+2. The nonpublishing `workflow_dispatch` release drill.
+3. Tag `v0.4.13` once both pass. The owner gave that go-ahead on 2026-12-06,
+   and then approves the protected `release` environment.
+4. Once v0.4.13 is public, tag `sdk-v0.1.0-rc.2` on the `v0.4.13` commit;
+   the owner approves npm and then PyPI.
+5. After publication: flip the installation markers, name v0.4.13 in the
+   guides, list rc.2 in the SDK guide and write the retained evidence record.
+6. Drill v0.4.12 → v0.4.13 with the published launchers.

@@ -68,7 +68,7 @@ description and repository links, which the generator requires to agree; the arc
 prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml` and makes the
 npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
 ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
-archive the build job did not test. Main's OpenAPI SHA-256 (`3ee61fb7…`) equals the published
+archive the build job did not test. rc.1's OpenAPI SHA-256 (`3ee61fb7…`) equals the published
 v0.4.12 release's.
 
 The `@synveda` scope owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the
@@ -81,9 +81,12 @@ v0.4.12 API.
 
 On 2026-12-06 tag `sdk-v0.1.0-rc.1` on `54613939` published the first candidate to npm and
 PyPI; the [SDK guide](../../sdks/README.md#published-candidates) lists its versions, run and
-archive digests. The first npm attempt failed with `E404` and published nothing: the npm
-publisher's settings did not match the run. After the owner corrected them, rerunning the failed
-jobs published the archives the build job had tested, whose digests equal the dry run's.
+archive digests. The first npm attempt failed with `E404` and published nothing. After the
+owner corrected the npm publisher's settings, rerunning the failed jobs published the archives
+the build job had tested, whose digests equal the dry run's.
+
+The [v0.4.13 preparation](OPS-12.md#v0413-release-preparation-2026-12-06) moves both packages to
+`0.1.0-rc.2` (Python `0.1.0rc2`), targeting API 0.4.13.
 
 Batch 3 is next. Outside the repository, the owner still needs to:
 

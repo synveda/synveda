@@ -77,10 +77,9 @@ generated types, operation bindings, contract metadata and `py.typed`.
 
 ## Compatibility and release boundary
 
-SDK version **0.1.0-rc.1** on npm, spelled **0.1.0rc1** for Python, targets API version
-**0.4.12** and checked OpenAPI SHA-256
-`3ee61fb7006b8d2f7dea3111320e5090a230e0f0d31ab2b19b8e6d7f631bae1d`, the same document as
-the published v0.4.12 release.
+SDK version **0.1.0-rc.2** on npm, spelled **0.1.0rc2** for Python, targets API version
+**0.4.13** and checked OpenAPI SHA-256
+`f9b7dec0c3f5e90ab4bc0f8a9372fba17f762714e0909596a11b944eacd48e5e`, v0.4.13's OpenAPI document.
 That digest covers the whole API document; the SDK exposes only the 17 selected
 operations and 81 reachable schemas. Another server version or contract has no
 compatibility claim from these checks. Regenerate after reviewed contract or
@@ -225,11 +224,11 @@ tested ones. Run by hand, from the Actions tab or with
 
 To release:
 
-1. Set the release in `sdks/typescript/package.json` (`0.1.0-rc.1`), `sdks/python/pyproject.toml`
-   (`0.1.0rc1`) and the LangGraph adapter's `synveda-sdk` pin, run
+1. Set the release in `sdks/typescript/package.json` (for example `0.1.0-rc.2`),
+   `sdks/python/pyproject.toml` (`0.1.0rc2`) and the LangGraph adapter's `synveda-sdk` pin, run
    `node scripts/generate-sdk-contract.mjs`, and merge.
 2. Wait for full CI on that commit of `main` to pass.
-3. Tag it with the npm version, for example `sdk-v0.1.0-rc.1`:
+3. Tag it with the npm version, for example `sdk-v0.1.0-rc.2`:
    `git tag sdk-v<npm version> <commit> && git push origin sdk-v<npm version>`.
 
 The build job refuses a tag that does not name the npm version, a commit without passing full
@@ -265,7 +264,7 @@ attestation for each file.
 Install a candidate by its exact version, such as `npm install @synveda/sdk@0.1.0-rc.1` or
 `pip install synveda-sdk==0.1.0rc1`. npm's `next` dist-tag names the newest candidate; `latest`
 stays on the deprecated placeholder `0.0.0-bootstrap.0` until the first final release. pip
-installs a prerelease only by exact version or with `--pre`.
+skips prereleases unless a requirement names one, such as `==0.1.0rc1`, or `--pre` is given.
 
 ## Application boundary
 

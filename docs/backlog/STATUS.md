@@ -14,6 +14,12 @@ tracks deployment and recovery gaps; the generated [client support matrix](../CL
 tracks tested agent versions. The release history and implementation diaries
 remain in Git and the linked release evidence.
 
+The [OPS-12 v0.4.13 checkpoint](OPS-12.md#v0413-release-preparation-2026-12-06)
+prepares a release. Its `upgrade` messages state only the recovery direction
+(OPS-6), and Knowledge expansion in another person's Session serves only items
+that Session's opener may still read. Its upgrade from v0.4.12 runs no
+migration. Publication awaits exact-source main CI, the nonpublishing drill and
+the owner's approval of the release environment.
 v0.4.12 was published on 2026-11-26 with a read-only migration check that
 refuses every open transition and an `upgrade` that runs it after a failure in
 `migrating` (OPS-6); the

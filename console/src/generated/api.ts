@@ -9,7 +9,7 @@
 //
 // `make check-api-types` fails when this file and the document disagree.
 //
-// Source document: Synveda 0.4.12
+// Source document: Synveda 0.4.13
 
 /**
  * Batch accept currently applies every pending candidate at its proposed

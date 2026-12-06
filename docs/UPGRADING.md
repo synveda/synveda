@@ -23,6 +23,7 @@ after a schema change means restoring the recovery set made before it.
 | v0.4.9 (`4f692bda`), upgraded from v0.4.8 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0019`, or portable `0011`–`0019` | v0.4.10 (`1887deb6`) | `0019`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.9, or resume. After it: roll forward with v0.4.10, or restore the pre-upgrade set with the v0.4.9 bundle into an empty installation. | The open transition is not exercised. Published bundles, images and launchers upgraded a fresh v0.4.9 installation (portable) on one Linux arm64 Docker engine, with injected realm convergence failures. A v0.4.9 upgraded from v0.4.8 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
 | v0.4.10 (`1887deb6`), upgraded from v0.4.9 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0019`, or portable `0011`–`0019` | v0.4.11 (`90e89eb6`) | `0020`–`0021` on the same lineage, stamp `0021` | Same | Before the `migrating` phase: restart v0.4.10, or resume. After it: roll forward with v0.4.11, or restore the pre-upgrade set with the v0.4.10 bundle into an empty installation. | Source tests advance both lineages from `0019` to `0021`. This is the first pair whose migrator opens a transition, `0019..0021`. Published bundles, images and launchers upgraded a fresh v0.4.10 installation (portable) on one Linux arm64 Docker engine, with the writer drain and lock bounds refusing before and inside the transition. A v0.4.10 upgraded from v0.4.9 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
 | v0.4.11 (`90e89eb6`), upgraded from v0.4.10 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.12 (`9223f597`) | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.11, or resume. After it: roll forward with v0.4.12, or restore the pre-upgrade set with the v0.4.11 bundle into an empty installation. | No migration runs, so no transition opens. Published bundles, images and launchers upgraded a fresh v0.4.11 installation (portable) on one Linux arm64 Docker engine, with boundary-lock refusals, one of them over a transition set by hand. A v0.4.11 upgraded from v0.4.10 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
+| v0.4.12 (`9223f597`), upgraded from v0.4.11 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.13 | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.12, or resume. After it: roll forward with v0.4.13, or restore the pre-upgrade set with the v0.4.12 bundle into an empty installation. | No migration runs, so no transition opens. The published pair has not been drilled. Kubernetes is not yet qualified. |
 | v0.4.3 to v0.4.5 (`0001`–`0009` heads) | PostgreSQL 17 | Published prefixes | v0.4.7 | `0012` | Same | Same | None qualified. The v0.4.7 migrator advances each exact prefix in source tests, but no published pair from these releases has been drilled, including through v0.4.6. |
 | v0.4.0 | PostgreSQL 17 | Different `0001` checksum | None | — | — | Refused before any write. Keep the installation. | Source tests |
 | Before schema epoch 3 (v0.2.0 and earlier) | — | No marker | None | — | — | Refused with reset guidance only. There is no data migrator. | Source tests |
@@ -41,11 +42,11 @@ Rules that hold for every row:
   and both releases admit it. The DBA's `ALTER EXTENSION vector UPDATE TO
   '0.8.7'` waits until the target release is accepted. After that update,
   rollback means a restore only.
-- **The Keycloak version stays the same.** v0.4.6 to v0.4.12 all ship
+- **The Keycloak version stays the same.** v0.4.6 to v0.4.13 all ship
   Keycloak 26.7.2. The v0.4.7 image was rebuilt with inputs that differ only by
   a comment in a copied build helper; the v0.4.8 and v0.4.9 inputs are
   unchanged from v0.4.7. v0.4.10 changes only Synveda's realm convergence
-  scripts in the image, and the v0.4.11 and v0.4.12 inputs are unchanged from
+  scripts in the image, and the v0.4.11 to v0.4.13 inputs are unchanged from
   v0.4.10.
 - **Lineages never mix.** A published ledger stays on the published lineage
   and a portable one on the portable lineage. A marker that names a head
@@ -119,18 +120,18 @@ the pre-upgrade set.
 From the **target** bundle:
 
 ```sh
-SYNVEDA_UPGRADE_FROM=/path/to/synveda-reference-0.4.11 \
-SYNVEDA_CONFIRM_UPGRADE=upgrade:synveda-evaluation:before-0-4-12 \
-  ./synveda-compose upgrade before-0-4-12
+SYNVEDA_UPGRADE_FROM=/path/to/synveda-reference-0.4.12 \
+SYNVEDA_CONFIRM_UPGRADE=upgrade:synveda-evaluation:before-0-4-13 \
+  ./synveda-compose upgrade before-0-4-13
 ```
 
 v0.4.8 is the first release that ships the command, so v0.4.7 → v0.4.8 is
 the first pair that can use it. The published pair was drilled on both
 lineages: from a fresh v0.4.7 installation (portable), and from a v0.4.7 that
-was itself upgraded from v0.4.6 (published). v0.4.8 → v0.4.9, v0.4.9 →
-v0.4.10, v0.4.10 → v0.4.11 and v0.4.11 → v0.4.12 use the same command. Each
+was itself upgraded from v0.4.6 (published). Every later pair through
+v0.4.12 → v0.4.13 uses the same command. Each pair through v0.4.11 → v0.4.12
 was drilled from a fresh installation of its earlier release (portable) with
-the published bundles. The command runs
+the published bundles; v0.4.12 → v0.4.13 has not been. The command runs
 these phases, each recorded with a timestamp in `state/upgrades/<backup-id>`:
 
 1. `started`: checks that the installation runs the release in
@@ -198,14 +199,14 @@ Never run the v0.4.7 `up` while the v0.4.6 gateway or worker is running. That
 A restore uses the installed bundle and needs an absent database volume:
 
 ```sh
-./synveda-compose backup after-0-4-12           # from the target bundle, optional
+./synveda-compose backup after-0-4-13           # from the target bundle, optional
 SYNVEDA_CONFIRM_RESET=delete:synveda-evaluation:postgres-data \
   ./synveda-compose reset                       # from the target bundle
-SYNVEDA_CONFIRM_RESTORE=restore:synveda-evaluation:before-0-4-12 \
-  ./synveda-compose restore before-0-4-12       # from the installed bundle
+SYNVEDA_CONFIRM_RESTORE=restore:synveda-evaluation:before-0-4-13 \
+  ./synveda-compose restore before-0-4-13       # from the installed bundle
 ```
 
-Keep the installed bundle, its images and the `before-0-4-12` set until the
+Keep the installed bundle, its images and the `before-0-4-13` set until the
 target release is accepted and a new recovery set of the upgraded installation
 passes its own verification.
 
@@ -267,13 +268,13 @@ passes its own verification.
   overstate.** They say the installed release cannot serve, or refuses, the
   upgraded database; after the v0.4.11 → v0.4.12 upgrade, v0.4.11 accepted it
   (see [evidence](#evidence)). That is no route back: after `migrating`,
-  restore. From the release after v0.4.12, neither message makes that claim
+  restore. From v0.4.13, neither message makes that claim
   ([ADR-0156 amendment 3](adr/adr-0156-quiesced-release-upgrade-and-restore-rollback.md#amendment-3-2026-11-27-the-launcher-states-only-the-direction)).
 - **Through v0.4.12, a preparation failure when `upgrade` resumes in
   `migrating` or `migrated` gives the wrong direction.** It says the upgrade
   stopped before any schema change and to restart the installed release.
-  Rerun the command, or restore the pre-upgrade set, instead. From the
-  release after v0.4.12, it gives that direction.
+  Rerun the command, or restore the pre-upgrade set, instead. From v0.4.13,
+  it gives that direction.
 - **In v0.4.11, the read-only check's exit status differs between open
   transitions.** `synveda db migrate --check`, the bundle's `migration-check`,
   exits 0 for an open transition over the old ledger, and 1 once a migration
