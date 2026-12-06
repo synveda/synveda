@@ -1,5 +1,11 @@
 # Authenticated public API clients
 
+To use a published SDK, start with the [README's SDK section](../README.md#build-with-the-sdks):
+it installs a candidate and runs a first example. Then see
+[Published candidates](#published-candidates) for the version that matches your server, and the
+[application boundary](#application-boundary) for sign-in, timeouts, retries and pagination. The
+rest of this guide is for building, checking and releasing the SDKs.
+
 This initial slice covers 17 operations from Synveda's checked
 OpenAPI: Sessions, observations, Context, approved immutable Skills, Knowledge
 proposals and expansion, and audit pages. The generated contracts include the
