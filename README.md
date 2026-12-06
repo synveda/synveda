@@ -245,7 +245,7 @@ Hooks record a repository's sessions only after `--observation on`; context
 works either way. Other MCP clients, such as Cursor or VS Code, can use
 `recall` through `synveda adapter install --client NAME`. On native Windows the
 client connects to a server running elsewhere. Python and TypeScript SDKs cover
-an initial, unpublished part of the API; see the [SDK guide](sdks/README.md) and
+an initial part of the API, published as release candidates; see the [SDK guide](sdks/README.md) and
 the [OpenAPI contract](docs/api/openapi.json).
 
 ## Client support

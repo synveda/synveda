@@ -1,10 +1,12 @@
 # Authenticated public API clients
 
-This initial, unpublished slice covers 17 operations from Synveda's checked
+This initial slice covers 17 operations from Synveda's checked
 OpenAPI: Sessions, observations, Context, approved immutable Skills, Knowledge
 proposals and expansion, and audit pages. The generated contracts include the
 source SHA-256 of the API version named [below](#compatibility-and-release-boundary).
-Broader API coverage and published packages remain in `docs/backlog/ADPT-4.md`.
+Candidates are published to npm as `@synveda/sdk` and to PyPI as `synveda-sdk`; see
+[Published candidates](#published-candidates). Broader API coverage and a final release remain
+in `docs/backlog/ADPT-4.md`.
 
 TypeScript uses Node's maintained Fetch implementation; Python uses HTTPX.
 Neither client implements retrieval, policy, OAuth, orchestration or automatic
@@ -21,7 +23,6 @@ CI declares Node 22/Python 3.11 and Node 24/Python 3.14 on Linux amd64; those
 remote matrix jobs were not executed locally. The full local CI and fresh
 database suite passed at `8f40237`; neither was rerun for the compatibility
 change. These package checks do not qualify live OIDC.
-No public npm/PyPI package is published by this work.
 
 The later live Keycloak run passed both examples through the canonical Docker
 public proxy on a native Codex-created Session. It covered allowed context,
@@ -35,7 +36,7 @@ automatic compaction and outage/recovery, followed by both existing examples
 on the same task. An unchanged Python client/bearer observed live grant,
 revocation and re-authorisation through the public API. Temporary grants were
 removed and audit correlation passed. The content-free result is
-`adapters/codex/fixtures/live-qualification.json`; package release remains open.
+`adapters/codex/fixtures/live-qualification.json`; a final release remains open.
 
 
 ```sh
@@ -127,19 +128,20 @@ earlier emulated amd64 result remains tied to its original commit.
 | Pinned offline Docker, Linux arm64 | 22.23.2 / 3.11.16 | Nine tests per installed SDK pass; metadata, exports/types/resources and two identical clean builds pass; zero skips. |
 | Local macOS arm64 | 24.18.0 / 3.14.6 | The same package checks pass; all archive hashes equal the Docker builds; zero skips. |
 | Pinned offline Docker, emulated Linux amd64, at `09ff50a` | 22.23.2 / 3.11.16 | Nine tests per installed SDK pass with zero skips and matching archive hashes; emulation on the arm64 Docker host is not native CI evidence. |
-| Declared CI, Linux amd64 | 22 / 3.11 and 24 / 3.14 | Both rows run SDK drift and archive checks; only the minimum pair runs gateway acceptance. Remote execution remains unverified. |
+| Declared CI, Linux amd64 | 22 / 3.11 and 24 / 3.14 | Both rows run SDK drift and archive checks; only the minimum pair runs gateway acceptance. Both passed in [CI run 47648744876](https://github.com/synveda/synveda/actions/runs/47648744876) at `54613939`. |
 
 The package manifests' Node 22+/Python 3.11+ requirements are minimums, not
-proof for every higher runtime or platform. No published release has a
-compatibility claim yet. The existing authenticated workflow evidence below
+proof for every higher runtime or platform. A published candidate claims compatibility only
+with the server its release CI tested; [Published candidates](#published-candidates) names it.
+The existing authenticated workflow evidence below
 belongs to its named source/deployment; archive replay does not extend it to
 another server.
 
 | Publishing prerequisite | Current state / required decision |
 | --- | --- |
 | First-party licence | Apache-2.0, matching the repository. Root `LICENSE` and `NOTICE` are canonical; the existing generator copies them into both packages. Archive checks verify installed licence metadata and byte-identical text. Third-party terms and the dependency allowlist remain unchanged. |
-| Package namespaces | Accepted: `@synveda/sdk` on npm and `synveda-sdk` on PyPI, Synveda-managed. Registry control is separate from GitHub ownership and is not yet verified. |
-| Publisher and provenance | `sdk-release.yml`; see [Release a candidate](#release-a-candidate). Registry setup is not done yet. |
+| Package namespaces | Accepted: `@synveda/sdk` on npm and `synveda-sdk` on PyPI, Synveda-managed. The owner controls both registries, separately from GitHub ownership; setup is in the [CI guide](../docs/CI.md#manual-owner-settings). |
+| Publisher and provenance | `sdk-release.yml` through trusted publishers on both registries; see [Release a candidate](#release-a-candidate). Published candidates carry npm provenance and PyPI attestations. |
 | Support policy | Accepted: Linux amd64 with Node 22/Python 3.11 and Node 24/Python 3.14; claims only for tested SDK/server pairs. Before 1.0, a breaking change needs a new minor version; a defective version is deprecated or yanked, never replaced. |
 
 The owner accepted the [release decision proposal](../docs/backlog/ADPT-4.md#release-decision-proposal)
@@ -233,15 +235,37 @@ To release:
 The build job refuses a tag that does not name the npm version, a commit without passing full
 CI, and a `private` npm manifest. After approval in the `sdk-release` environment, npm and then
 PyPI receive the kept archives; `scripts/verify-sdk-archives.mjs` first refuses any archive
-whose digest the build job did not report. Install a candidate by its exact version, such as
-`npm install @synveda/sdk@0.1.0-rc.1` or `pip install synveda-sdk==0.1.0rc1`. The owner's
-registry and environment setup is in the [CI guide](../docs/CI.md#manual-owner-settings).
+whose digest the build job did not report. [Published candidates](#published-candidates) says
+how to install one. The owner's registry and environment setup is in the
+[CI guide](../docs/CI.md#manual-owner-settings).
 
 If the PyPI job fails before uploading anything, rerun that failed job: it publishes the same
 kept archives. If PyPI accepted only one of the two archives, the version cannot be completed,
 because PyPI refuses a file it already has and the workflow does not skip existing files. Treat
 it as a defective version under ADR-0166: yank it on PyPI, deprecate it on npm, and release the
-next version.
+next version. A mismatched npm trusted publisher makes `npm publish` fail with `E404` and
+publish nothing: correct its settings, then rerun the failed jobs, which reuse the kept archives.
+
+### Published candidates
+
+**`sdk-v0.1.0-rc.1`**, published on 2026-12-06 by [run 47673046487](https://github.com/synveda/synveda/actions/runs/47673046487) from
+`54613939`. That commit's full CI passed the SDK gateway acceptance on Node 22/Python 3.11, and
+its API document equals v0.4.12's.
+
+| Archive | Version | SHA-256 |
+| --- | --- | --- |
+| npm tarball | `0.1.0-rc.1` | `751e3373330aec1e292cea8400bb88035e396c1be5ae0b08b0b98859c5b93fcb` |
+| Python sdist | `0.1.0rc1` | `872547790e2263689942a68afe0eb8241da8cebe0ecfe68f35acd7aabd51d186` |
+| Python wheel | `0.1.0rc1` | `3a48ab9ec629c2d50088bfe6757f1abf02366730f8f8293ca7363855924f510a` |
+
+The npm package's provenance is in the
+[Sigstore transparency log](https://search.sigstore.dev/?logIndex=4282376830); PyPI shows an
+attestation for each file.
+
+Install a candidate by its exact version, such as `npm install @synveda/sdk@0.1.0-rc.1` or
+`pip install synveda-sdk==0.1.0rc1`. npm's `next` dist-tag names the newest candidate; `latest`
+stays on the deprecated placeholder `0.0.0-bootstrap.0` until the first final release. pip
+installs a prerelease only by exact version or with `--pre`.
 
 ## Application boundary
 
@@ -252,7 +276,7 @@ requests Capture and ends the Session when appropriate.
 
 Python imports `Client`, `ApiError` and `TransportError` from `synveda`, with
 typed operations in `synveda.operations`. TypeScript imports them from the
-local `@synveda/sdk` workspace package and calls `client.request(operationId,
+`@synveda/sdk` package and calls `client.request(operationId,
 options)`. Request/response types and operation paths are generated, while
 path and query argument names are checked against generated metadata at runtime.
 Only the allowlisted contract slice can be called.
