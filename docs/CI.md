@@ -520,17 +520,17 @@ not establish clean hosted qualification or broader non-Rust coverage.
    source-matching notice hashes. OS signing, notarization, complete third-party
    notice/SBOM review and real client issuer/harness gaps remain open consumer installation work.
 
-6. **SDK publication** is not set up. Before the first `sdk-v*` tag:
-   - Create environment **sdk-release** with a required reviewer, an `sdk-v*` deployment tag
-     rule and no secrets. Add `sdk-v*` tag rulesets like those for `v*`.
-   - Register the trusted publisher on both registries: repository `synveda/synveda`, workflow
-     `sdk-release.yml`, environment `sdk-release`.
-   - On PyPI, that is a pending publisher, which creates the project on first upload.
-   - On npm, the `@synveda` scope owner adds it in the package's settings and ticks
-     `npm publish` under **Allowed actions**: the workflow publishes directly, and publishers
-     created after 3 September 2026 otherwise allow only `npm stage publish`.
-     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) covers a package that
-     does not exist yet. npm expects the first publish within two days.
+6. **SDK publication** is set up. Environment **sdk-release** has an owner reviewer, an
+   `sdk-v*` deployment tag rule and no secrets. Two `sdk-v*` tag rulesets mirror item 3's `v*`
+   pair. Both registries trust repository `synveda/synveda`, workflow `sdk-release.yml` and
+   environment `sdk-release`. All were configured on 2026-12-06, and `sdk-v0.1.0-rc.1` published
+   through them that day.
+   - npm keeps the trusted publisher in package settings, so the `@synveda` scope owner first
+     published a placeholder by hand, as
+     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) allows. The owner
+     ticked `npm publish` under **Allowed actions**: the workflow publishes directly, and
+     publishers created after 3 September 2026 otherwise allow only `npm stage publish`.
+   - PyPI's publisher began as a pending publisher, which created the project on first upload.
 
    The people and decisions this needs are listed in the
    [SDK backlog entry](backlog/ADPT-4.md#release-decision-proposal).

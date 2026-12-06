@@ -203,9 +203,9 @@ Deploy: canonical Compose or Helm, one gateway/core worker; optional Apalis cana
 separate request and worker binaries, on-prem friendly, latency-critical read
 path). Claude Code adapter in **TypeScript** (hooks ecosystem).
 The admin console is React and uses the generated OpenAPI client. TypeScript
-and Python SDKs implement a local 17-operation slice. ADR-0166 sets their release
-and support policy; publication remains open under the
-[SDK backlog item](backlog/ADPT-4.md). See the
+and Python SDKs implement a 17-operation slice. ADR-0166 sets their release
+and support policy; their first candidate, 0.1.0-rc.1, is published, and the rest of the
+release remains open under the [SDK backlog item](backlog/ADPT-4.md). See the
 [SDK contract](../sdks/README.md) for its tested limits. No public Rust SDK ships.
 
 > **Footnote, added by ADR-0057 (amended 2026-08-05).** The *generic MCP
