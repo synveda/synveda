@@ -9,7 +9,7 @@ description = "Governed Synveda context and Session recording for LangGraph agen
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
-dependencies = ["langchain==1.5.2", "langgraph==1.2.25", "synveda-sdk==0.1.0rc1"]
+dependencies = ["langchain==1.5.2", "langgraph==1.2.25", "synveda-sdk==0.1.0rc2"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["synveda_langgraph"]

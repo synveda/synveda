@@ -53,7 +53,7 @@ debug-assertions = true
 [profile.ingest-load.build-override]
 strip = "none"
 [workspace.package]
-version = "0.4.12"
+version = "0.4.13"
 edition = "2024"
 rust-version = "1.96"
 publish = false
