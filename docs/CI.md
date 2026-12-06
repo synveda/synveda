@@ -526,9 +526,11 @@ not establish clean hosted qualification or broader non-Rust coverage.
    - Register the trusted publisher on both registries: repository `synveda/synveda`, workflow
      `sdk-release.yml`, environment `sdk-release`.
    - On PyPI, that is a pending publisher, which creates the project on first upload.
-   - On npm, the `@synveda` scope owner adds it in the package's settings;
-     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) covers a package
-     that does not exist yet. npm expects the first publish within two days.
+   - On npm, the `@synveda` scope owner adds it in the package's settings and ticks
+     `npm publish` under **Allowed actions**: the workflow publishes directly, and publishers
+     created after 3 September 2026 otherwise allow only `npm stage publish`.
+     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) covers a package that
+     does not exist yet. npm expects the first publish within two days.
 
    The people and decisions this needs are listed in the
    [SDK backlog entry](backlog/ADPT-4.md#release-decision-proposal).

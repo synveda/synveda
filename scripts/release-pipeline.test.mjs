@@ -19,6 +19,7 @@ import {
   workflowSources,
   releaseWorkflowFindings,
   ciWorkflowFindings,
+  sdkReleaseDigest,
   sdkReleaseWorkflowFindings,
 } from "./check-workflows.mjs";
 import { validatedRun, requireResult } from "./require-release-ci.mjs";
@@ -228,13 +229,29 @@ test("workflow refactor retains release, native platform and security boundaries
 test("SDK release publishes only the tested archives, from tagged jobs", () => {
   const source = workflowSources()["sdk-release"];
   assert.deepEqual(sdkReleaseWorkflowFindings(source), []);
+  // Comments and blank lines are not reviewed text; any other edit needs a new digest.
+  const reworded = source.replace("  workflow_dispatch:\n\npermissions", "  workflow_dispatch:\n  # Dry run.\npermissions");
+  assert.notEqual(reworded, source);
+  assert.deepEqual(sdkReleaseWorkflowFindings(reworded), []);
+  const retimed = source.replace("timeout-minutes: 30", "timeout-minutes: 40");
+  assert.match(sdkReleaseWorkflowFindings(retimed).join("\n"), /differs from its reviewed text/);
+  assert.deepEqual(sdkReleaseWorkflowFindings(retimed, sdkReleaseDigest(retimed)), []);
+  // Each weakening is refused even after it is reviewed and its digest pinned.
   const download = "          name: sdk-archives\n          path: ${{ runner.temp }}/sdk-archives\n";
   for (const [from, to] of [
     ['tags: ["sdk-v*"]', 'tags: ["v*"]'],
     ["  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"],
     ["  contents: read\n\nconcurrency", "  contents: write\n\nconcurrency"],
+    ["concurrency:\n", "env:\n  BASE: x\n\nconcurrency:\n"],
+    ["    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: actions/download-artifact",
+      "    timeout-minutes: 10\n    defaults:\n      run:\n        shell: \"true {0}\"\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: actions/download-artifact"],
     ["      actions: read\n", "      actions: read\n      id-token: write\n"],
     ["    permissions:\n      contents: read\n      actions: read\n", "    permissions: write-all\n"],
+    ["    name: Build and test the SDK archives\n", "    name: Build and test the SDK archives\n    needs: gate\n"],
+    ["  handoff:\n", "  gate:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  handoff:\n"],
+    ["    name: Verify the archives a publish job receives\n", "    name: Verify the archives a publish job receives\n    \"if\": false\n"],
+    ["      - name: Verify the downloaded archives against the build job's digests\n",
+      "      - name: Verify the downloaded archives against the build job's digests\n        if: false\n"],
     ["      - run: pnpm install --frozen-lockfile --filter @synveda/sdk\n",
       "      - run: pnpm install --frozen-lockfile --filter @synveda/sdk\n        continue-on-error: true\n"],
     ["      - run: pnpm install", "      - env:\n          TOKEN: ${{ secrets['NPM_TOKEN'] }}\n        run: pnpm install"],
@@ -242,30 +259,20 @@ test("SDK release publishes only the tested archives, from tagged jobs", () => {
     ['if [ "$GITHUB_REF_NAME" != "sdk-v$version" ]; then', "if false; then"],
     ["        run: node scripts/require-release-ci.mjs\n", "        run: node scripts/require-release-ci.mjs || true\n"],
     ["          sha256sum --check --strict SHA256SUMS\n", "          sha256sum -- * > SHA256SUMS\n"],
-    ['npm publish "./$1" --access public --tag "$dist_tag"', 'npm publish "./$1" --access public --tag "$dist_tag" || true'],
-    ["          set -- *.tgz\n", "          sed -i s/x/y/ package.json\n          set -- *.tgz\n"],
+    ['npm publish "./$1" --access public --tag "$dist_tag"', 'npm publish "./$1" --access public --tag "$dist_tag" || :'],
     ["sdk-v*-*) dist_tag=next ;;", "sdk-v*-*) dist_tag=latest ;;"],
-    ['dist .tar.gz .whl', 'dist .tar.gz .whl && cp /tmp/other.whl dist/'],
     ["    needs: [candidate, npm]\n", "    needs: candidate\n"],
     ["    needs: [candidate, handoff]\n", "    needs: candidate\n"],
+    ["    needs: [candidate, npm]\n    if: github.event_name == 'push'\n", "    needs: [candidate, npm]\n    if: github.event_name == 'push'\n    'if': always()\n"],
     ["    environment: sdk-release\n", ""],
     [download, `${download}          run-id: \${{ github.run_id }}\n`],
+    ["          persist-credentials: false\n      - uses: actions/download-artifact", "          persist-credentials: false\n          ref: main\n      - uses: actions/download-artifact"],
     ["          packages-dir: dist/\n", "          packages-dir: dist/\n          attestations: false\n"],
+    ['dist .tar.gz .whl', '"$RUNNER_TEMP/elsewhere" .tar.gz .whl'],
   ]) {
     const mutated = source.replace(from, to);
     assert.notEqual(mutated, source, `mutation did not apply: ${from}`);
-    assert.ok(sdkReleaseWorkflowFindings(mutated).length, `not caught: ${from}`);
-  }
-  for (const [from, to] of [
-    ["  workflow_dispatch:\n\npermissions", "  workflow_dispatch:\npermissions"],
-    ["          node-version: 22\n      - name: Verify the downloaded archives", "          node-version: 24\n      - name: Verify the downloaded archives"],
-    ["    name: Build and test the SDK archives\n", "    name: Build and test both SDK archives\n"],
-    ["      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4\n      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5\n        with:\n          python-version: '3.11'\n",
-      "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5\n        with:\n          python-version: '3.11'\n      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4\n"],
-  ]) {
-    const edited = source.replace(from, to);
-    assert.notEqual(edited, source, `edit did not apply: ${from}`);
-    assert.deepEqual(sdkReleaseWorkflowFindings(edited), [], `harmless edit refused: ${from}`);
+    assert.ok(sdkReleaseWorkflowFindings(mutated, sdkReleaseDigest(mutated)).length, `not caught once pinned: ${from}`);
   }
 });
 

@@ -66,11 +66,12 @@ done. Both manifests carry the first candidate, npm `0.1.0-rc.1` and Python `0.1
 the generator refuses versions that name different releases. Both packages have a README,
 description and repository links, which the generator requires to agree; the archive checks
 prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml` and makes the
-npm manifest publishable. `scripts/check-workflows.mjs` pins the steps that decide what is
-published, and `scripts/verify-sdk-archives.mjs` refuses any archive the build job did not
-test. A manual dry run needs the workflow on `main`. Main's OpenAPI SHA-256 (`3ee61fb7…`) equals the
-published v0.4.12 release's. Next: the dry run, then batch 3 after the first tag. These remain
-with the owner, outside the repository, before the first tag:
+npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
+ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
+archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
+OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. Next: the dry run, then
+batch 3 after the first tag. These remain with the owner, outside the repository, before the
+first tag:
 
 - name the release owner, the account-recovery custodian and the `sdk-release` environment's
   required reviewer;

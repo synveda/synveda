@@ -227,14 +227,21 @@ To release:
    (`0.1.0rc1`) and the LangGraph adapter's `synveda-sdk` pin, run
    `node scripts/generate-sdk-contract.mjs`, and merge.
 2. Wait for full CI on that commit of `main` to pass.
-3. Tag it: `git tag sdk-v0.1.0-rc.1 <commit> && git push origin sdk-v0.1.0-rc.1`.
+3. Tag it with the npm version, for example `sdk-v0.1.0-rc.1`:
+   `git tag sdk-v<npm version> <commit> && git push origin sdk-v<npm version>`.
 
 The build job refuses a tag that does not name the npm version, a commit without passing full
 CI, and a `private` npm manifest. After approval in the `sdk-release` environment, npm and then
 PyPI receive the kept archives; `scripts/verify-sdk-archives.mjs` first refuses any archive
-whose digest the build job did not report. Install a candidate with
-`npm install @synveda/sdk@next` or `pip install --pre synveda-sdk`. The owner's registry and
-environment setup is in the [CI guide](../docs/CI.md#manual-owner-settings).
+whose digest the build job did not report. Install a candidate by its exact version, such as
+`npm install @synveda/sdk@0.1.0-rc.1` or `pip install synveda-sdk==0.1.0rc1`. The owner's
+registry and environment setup is in the [CI guide](../docs/CI.md#manual-owner-settings).
+
+If the PyPI job fails before uploading anything, rerun that failed job: it publishes the same
+kept archives. If PyPI accepted only one of the two archives, the version cannot be completed,
+because PyPI refuses a file it already has and the workflow does not skip existing files. Treat
+it as a defective version under ADR-0166: yank it on PyPI, deprecate it on npm, and release the
+next version.
 
 ## Application boundary
 
