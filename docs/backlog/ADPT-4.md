@@ -2,7 +2,7 @@
 
 ## Problem and evidence
 
-The initial slice in `sdks/` now generates 15 operations and 52 schemas from the checked OpenAPI, with bounded HTTPX/Fetch clients, nine tests per language and a shared real-gateway acceptance workflow. Claude hook replay and both SDKs share authenticated Session identity, approved Skill bytes, pending proposals, workspace denial and correlated content-free audit. Installed packages expose verified build metadata, with two measured runtime pairs. Public publication, wider operation coverage and the public runtime/server support policy remain open. The shared Keycloak workflow passes. Framework-specific shims are not a substitute for supported base clients.
+The initial slice in `sdks/` now generates 15 operations and 52 schemas from the checked OpenAPI, with bounded HTTPX/Fetch clients, nine tests per language and a shared real-gateway acceptance workflow. Claude hook replay and both SDKs share authenticated Session identity, approved Skill bytes, pending proposals, workspace denial and correlated content-free audit. Installed packages expose verified build metadata, with two measured runtime pairs. The first candidate, 0.1.0-rc.1, is published to npm and PyPI under ADR-0166's support policy. Distribution checks of the published packages, a final release and wider operation coverage remain open. The shared Keycloak workflow passes. Framework-specific shims are not a substitute for supported base clients.
 
 ## Scope
 
@@ -68,22 +68,27 @@ description and repository links, which the generator requires to agree; the arc
 prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml` and makes the
 npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
 ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
-archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
-OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. Next: the dry run, then
-batch 3 after the first tag. These remain with the owner, outside the repository, before the
-first tag:
+archive the build job did not test. Main's OpenAPI SHA-256 (`3ee61fb7…`) equals the published
+v0.4.12 release's.
 
-- name the release owner, the account-recovery custodian and the `sdk-release` environment's
-  required reviewer;
-- verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
-- decide with the `@synveda` scope owner whether npm's first version must be published by hand,
-  and name who publishes it. npm configures a trusted publisher in a package's settings and
-  documents no step for a new name. Under ADR-0166 a hand publish is a deprecated placeholder
-  outside the release line, such as `0.0.0-bootstrap.0`; record its version and publisher here;
-- apply the repository and registry settings in the
-  [CI guide](../CI.md#manual-owner-settings): the protected `sdk-release` environment and
-  the trusted publishers;
-- confirm that rc.1 names the v0.4.12 server.
+The `@synveda` scope owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the
+account `sujitnair` on 2026-12-06, as ADR-0166 allows. They then deprecated it and logged out,
+so no token outlives it. The same day, the `sdk-release` environment and `sdk-v*` tag rulesets
+were configured. A manual [dry run](https://github.com/synveda/synveda/actions/runs/47672239399)
+on `main` at `54613939` built, tested and handed over both packages' archives without
+publishing. The owner then registered the trusted publishers and confirmed that rc.1 targets the
+v0.4.12 API.
+
+On 2026-12-06 tag `sdk-v0.1.0-rc.1` on `54613939` published the first candidate to npm and
+PyPI; the [SDK guide](../../sdks/README.md#published-candidates) lists its versions, run and
+archive digests. The first npm attempt failed with `E404` and published nothing: the npm
+publisher's settings did not match the run. After the owner corrected them, rerunning the failed
+jobs published the archives the build job had tested, whose digests equal the dry run's.
+
+Batch 3 is next. Outside the repository, the owner still needs to:
+
+- name the release owner and the account-recovery custodian;
+- add the custodian as a second owner of the `synveda` npm organisation and the PyPI project.
 
 Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e` as a proposal for
 the first SDK prerelease. Local packaging and the authenticated workflow already work; reuse
@@ -113,10 +118,10 @@ do not infer registry access from the GitHub organization.
 | Decision | Proposed smallest choice | Evidence / remaining owner input | Acceptance before public distribution |
 | --- | --- | --- | --- |
 | First-party terms | Apache-2.0 for the repository and both SDKs, with Synveda contributor attribution. | Root `LICENSE`/`NOTICE`, inherited Cargo metadata, npm/Python manifests and generated OpenAPI agree. SDK copies come from the existing generator; third-party terms are unchanged. | Existing archive checks verify the licence metadata and exact root text in the installed npm package and Python sdist/wheel; the generator rejects drift. No public-release qualification follows. |
-| Names and ownership | Confirmed direction: Synveda manages both packages. Retain `@synveda/sdk` on npm and `synveda-sdk` on PyPI, subject to verified registry control. | GitHub confirms the `synveda` organization owns the repository. Both anonymous package metadata requests returned HTTP 404 on 2026-09-19; that establishes neither name availability nor registry ownership. | Verify Synveda's npm scope administrator, PyPI project owner and release maintainer access and first-publication setup through the registries without recording credentials. |
+| Names and ownership | Confirmed direction: Synveda manages both packages. Retain `@synveda/sdk` on npm and `synveda-sdk` on PyPI, subject to verified registry control. | GitHub confirms the `synveda` organization owns the repository. Both anonymous package metadata requests returned HTTP 404 on 2026-09-19; that establishes neither name availability nor registry ownership. On 2026-12-06 the owner configured trusted publishers in both registries and rc.1 published through them. | Verify Synveda's npm scope administrator, PyPI project owner and release maintainer access and first-publication setup through the registries without recording credentials. |
 | First candidate and server boundary | Use npm `0.1.0-rc.1` and Python `0.1.0rc1` as the same candidate, tied to one exact server source/image and checked OpenAPI digest. SDK versions remain independent of the product version. | Existing SDK version is `0.1.0`; generated API version is `0.3.0`. Current digest and tested environments are in the [SDK guide](../../sdks/README.md#compatibility-and-release-boundary). The 0.3.0 product source is prepared; a qualified server release has not been published. | Version/digest drift checks, installed-package tests and the shared authenticated workflow pass against the named candidate. Do not advertise compatibility with the old `v0.2.0` release from its version label. |
-| Publisher identity | One SDK-only GitHub Actions workflow in this repository, named `sdk-release.yml`, with an `sdk-release` environment and registry OIDC trusted publishers. Keep its candidate tags outside the product workflow's `v*` trigger, for example `sdk-v0.1.0-rc.1`. | Existing `release.yml` publishes product artifacts and checks their version against Cargo; it has no SDK publisher. Owner must name the registry/account recovery custodian and environment reviewer. These proposed workflow/environment names are not configured. | A credential-free dry run produces the same tested archives. Only the publish jobs receive OIDC permission. Registry attestations identify the expected repository, workflow, commit and archive digest; a fresh consumer verifies and installs the downloaded bytes. |
-| Runtime and change policy | Initially qualify the existing Node 22/Python 3.11 and Node 24/Python 3.14 CI pairs on native Linux amd64; keep the measured macOS/Linux arm64 results labelled as supplemental evidence. Claim only exact candidate/server combinations until more are tested. | CI declares both pairs; their remote runs remain unverified. Package minimum versions do not prove every newer runtime. Owner may adopt this deliberately small evaluation window. | Both native CI rows pass without skipped SDK checks; one ordinary Keycloak workflow passes per server candidate. Before 1.0, document breaking changes in a new minor candidate, keep patch releases compatible with the advertised contract, and deprecate/yank defective versions rather than silently replacing bytes. A stable release needs a separately approved support/deprecation window. |
+| Publisher identity | One SDK-only GitHub Actions workflow in this repository, named `sdk-release.yml`, with an `sdk-release` environment and registry OIDC trusted publishers. Keep its candidate tags outside the product workflow's `v*` trigger, for example `sdk-v0.1.0-rc.1`. | Existing `release.yml` publishes product artifacts and checks their version against Cargo; it has no SDK publisher. The workflow, the `sdk-release` environment and both trusted publishers exist, and rc.1 published through them (see above). Owner must name the registry/account recovery custodian. | A credential-free dry run produces the same tested archives. Only the publish jobs receive OIDC permission. Registry attestations identify the expected repository, workflow, commit and archive digest; a fresh consumer verifies and installs the downloaded bytes. |
+| Runtime and change policy | Initially qualify the existing Node 22/Python 3.11 and Node 24/Python 3.14 CI pairs on native Linux amd64; keep the measured macOS/Linux arm64 results labelled as supplemental evidence. Claim only exact candidate/server combinations until more are tested. | Both pairs passed in CI run 47648744876 at `54613939`. Package minimum versions do not prove every newer runtime. Owner may adopt this deliberately small evaluation window. | Both native CI rows pass without skipped SDK checks; one ordinary Keycloak workflow passes per server candidate. Before 1.0, document breaking changes in a new minor candidate, keep patch releases compatible with the advertised contract, and deprecate/yank defective versions rather than silently replacing bytes. A stable release needs a separately approved support/deprecation window. |
 
 Use maintained registry tooling. npm trusted publishing requires a supported
 GitHub-hosted runner, npm CLI at least 11.5.1 and Node at least 22.14.0; these
@@ -133,8 +138,8 @@ signing. See [PyPI publishing](https://docs.pypi.org/trusted-publishers/using-a-
 and [attestation production](https://docs.pypi.org/attestations/producing-attestations/).
 A PyPI pending publisher can create the first project but does not reserve its
 name. See [PyPI first publication](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
-The npm first-publication bootstrap must be confirmed with the scope owner;
-do not assume it has PyPI's pending-publisher mechanism. No registry account,
+npm documents no equivalent of PyPI's pending publisher, so its first
+publication is the hand-published placeholder recorded above. No registry account,
 publisher or environment was changed during this inspection.
 
 After those decisions, use at most three implementation batches:
@@ -280,5 +285,5 @@ blocker is verified registry access and the owner support-policy decisions above
 the next action remains the selected candidate release path after those inputs.
 
 Next: see the acceptance note under the release decision proposal above, with the owner's
-prerequisites. No public package has been published. ADPT-4 stays open until the first release
+prerequisites. The first candidate is published; ADPT-4 stays open for batch 3, a final release
 and the rest of its scope.
