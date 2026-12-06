@@ -35,6 +35,7 @@ independent. Only CLI and Docker share reusable jobs between CI and Release.
 | Release `publish` | Attest and announce | Publish verified release | Exact-source attestation and checksum inventory; draft stays unpublished until all 55 assets upload successfully |
 | Eval `eval`, `retrieval`, `security` | Scheduled deeper evaluation | Extended Tests (same `eval.yml`) | Same nightly deterministic, real TEI retrieval and 10,000-variant security gates |
 | Pages `build` ×2, `deploy` | Website | Pages unchanged | Native amd64/arm64 site/brand/docs checks; main-only deployment |
+| — | SDK publication | SDK release (`sdk-release.yml`) | Builds and tests the archives once and keeps the tested bytes; an `sdk-v*` tag publishes them to npm, then PyPI. See [Release a candidate](../sdks/README.md#release-a-candidate) |
 
 **Verified duplication removed:** chart lint/render ran in `layering` and both
 operations jobs; it now runs once in deployment Check. CI and Release now share
@@ -121,6 +122,8 @@ explicit in the [consumer installation record](backlog/OPS-12.md).
 Upload failure leaves a draft. `verified-release-assets` retains the signed set
 for 30 days; candidate OCI files retain seven days and diagnostic reports 14.
 Follow [RELEASING](RELEASING.md) for reviewed recovery and immutable-tag rules.
+An `sdk-v*` tag releases the SDKs instead; see
+[Release a candidate](../sdks/README.md#release-a-candidate).
 
 ## Controlled evaluation v0.4.12
 
@@ -516,6 +519,21 @@ not establish clean hosted qualification or broader non-Rust coverage.
    reports require licence/notice carriage, and native image reports require
    source-matching notice hashes. OS signing, notarization, complete third-party
    notice/SBOM review and real client issuer/harness gaps remain open consumer installation work.
+
+6. **SDK publication** is not set up. Before the first `sdk-v*` tag:
+   - Create environment **sdk-release** with a required reviewer, an `sdk-v*` deployment tag
+     rule and no secrets. Add `sdk-v*` tag rulesets like those for `v*`.
+   - Register the trusted publisher on both registries: repository `synveda/synveda`, workflow
+     `sdk-release.yml`, environment `sdk-release`.
+   - On PyPI, that is a pending publisher, which creates the project on first upload.
+   - On npm, the `@synveda` scope owner adds it in the package's settings and ticks
+     `npm publish` under **Allowed actions**: the workflow publishes directly, and publishers
+     created after 3 September 2026 otherwise allow only `npm stage publish`.
+     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) covers a package that
+     does not exist yet. npm expects the first publish within two days.
+
+   The people and decisions this needs are listed in the
+   [SDK backlog entry](backlog/ADPT-4.md#release-decision-proposal).
 
 The [native CLI asset table](RELEASING.md#native-cli-release-artifacts) names
 every required public package. The v0.4.3 release includes all six client-only

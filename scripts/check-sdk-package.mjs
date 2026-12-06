@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -87,8 +87,15 @@ void buildIdentity; void body; void read;
   cpSync(join(root, "sdks/fixtures/wire.json"), join(scratch, "fixtures/wire.json"));
   cpSync(join(builds[0].stage, "dist/client.test.mjs"), join(consumer, "dist/client.test.mjs"));
   process.stdout.write(run(process.execPath, ["--test", "--test-timeout=30000", "dist/client.test.mjs"], consumer));
+  // A release publishes exactly the archive tested here, checked against this digest.
+  const tested = { name: basename(builds[0].archive), sha256: sha256(builds[0].archive) };
+  const kept = process.env.SYNVEDA_SDK_ARCHIVE_DIR;
+  if (kept) {
+    cpSync(builds[0].archive, join(kept, tested.name));
+    appendFileSync(join(kept, "SHA256SUMS"), `${tested.sha256}  ${tested.name}\n`);
+  }
   console.log(JSON.stringify({ package: metadata.name, ...info, node: process.version,
-    platform: process.platform, architecture: process.arch, archive_sha256: sha256(builds[0].archive),
+    platform: process.platform, architecture: process.arch, archive_sha256: tested.sha256,
     files: builds[0].fileCount, clean_builds_identical: true, installed_exports_and_types: true,
     license: installedMetadata.license, installed_license_and_notice: true }));
 } finally {

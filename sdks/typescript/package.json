@@ -1,7 +1,6 @@
 {
   "name": "@synveda/sdk",
   "version": "0.1.0-rc.1",
-  "private": true,
   "description": "Typed client for the Synveda public API",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/synveda/synveda.git", "directory": "sdks/typescript" },

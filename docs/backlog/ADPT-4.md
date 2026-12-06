@@ -65,10 +65,13 @@ The owner accepted this proposal on 2026-12-05, and
 done. Both manifests carry the first candidate, npm `0.1.0-rc.1` and Python `0.1.0rc1`, and
 the generator refuses versions that name different releases. Both packages have a README,
 description and repository links, which the generator requires to agree; the archive checks
-prove they survive installation. The npm manifest stays `private` until batch 2, which adds
-the release workflow and removes it before the first tag. Main's OpenAPI SHA-256
-(`3ee61fb7…`) equals the published v0.4.12 release's. Next: batch 2 and its dry run, then
-batch 3. These remain with the owner, outside the repository, before the first tag:
+prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml` and makes the
+npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
+ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
+archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
+OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. Next: the dry run, then
+batch 3 after the first tag. These remain with the owner, outside the repository, before the
+first tag:
 
 - name the release owner, the account-recovery custodian and the `sdk-release` environment's
   required reviewer;
@@ -77,9 +80,9 @@ batch 3. These remain with the owner, outside the repository, before the first t
   and name who publishes it. npm configures a trusted publisher in a package's settings and
   documents no step for a new name. Under ADR-0166 a hand publish is a deprecated placeholder
   outside the release line, such as `0.0.0-bootstrap.0`; record its version and publisher here;
-- register `sdk-release.yml` and the `sdk-release` environment as the trusted publisher on
-  both registries (a PyPI pending publisher; the npm scope owner sets up npm's);
-- create the protected `sdk-release` environment;
+- apply the repository and registry settings in the
+  [CI guide](../CI.md#manual-owner-settings): the protected `sdk-release` environment and
+  the trusted publishers;
 - confirm that rc.1 names the v0.4.12 server.
 
 Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e` as a proposal for
