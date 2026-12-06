@@ -71,14 +71,13 @@ ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mj
 archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
 OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. The `@synveda` scope
 owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the account `sujitnair` on
-2026-12-06, as ADR-0166 allows. Next: the dry run, then batch 3 after the first tag. These
-remain with the owner, outside the repository, before the first tag:
+2026-12-06, as ADR-0166 allows. They then deprecated it and logged out, so no token outlives
+it. Next: the dry run, then batch 3 after the first tag. These remain with the owner, outside
+the repository, before the first tag:
 
 - name the release owner, the account-recovery custodian and the `sdk-release` environment's
   required reviewer;
 - verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
-- confirm that the placeholder is deprecated and that no token from its publish remains, as
-  ADR-0166 requires;
 - apply the repository and registry settings in the
   [CI guide](../CI.md#manual-owner-settings): the protected `sdk-release` environment and
   the trusted publishers;
@@ -279,5 +278,5 @@ blocker is verified registry access and the owner support-policy decisions above
 the next action remains the selected candidate release path after those inputs.
 
 Next: see the acceptance note under the release decision proposal above, with the owner's
-prerequisites. No public package has been published. ADPT-4 stays open until the first release
-and the rest of its scope.
+prerequisites. No SDK release has been published; npm holds only the deprecated placeholder.
+ADPT-4 stays open until the first release and the rest of its scope.
