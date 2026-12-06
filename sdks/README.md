@@ -307,7 +307,9 @@ does not log requests, credentials or returned content and refuses redirects.
 After a 401, only GET or an operation with a required public idempotency key
 may refresh and retry once, using changed credentials and identical request
 bytes/key/trace. Rate limits, transient failures and ambiguous writes return
-to the application. Event append uses stable `client_event_id` values and is
+to the application. A replayed context request is refused with 409 when its saved result
+no longer applies, for example after the effective configuration changed; compose current
+context with a new key. Event append uses stable `client_event_id` values and is
 never automatically replayed. Pagination is explicit: supply the returned
 `after`/cursor value to the next bounded request.
 

@@ -276,27 +276,35 @@ the exact version listed under
 [Published candidates](sdks/README.md#published-candidates).
 
 This example opens a session, asks for context and ends the session, using
-your `synveda login` sign-in. Replace `WORKSPACE_ID` and `PROJECT_ID` with
-your own; `get_me` lists them.
+your `synveda login` sign-in. The client sends your token only to the gateway
+you signed in to. Replace `WORKSPACE_ID` and `PROJECT_ID` with your own;
+`get_me` lists them.
 
 ```typescript
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { Client } from "@synveda/sdk";
 
-const run = promisify(execFile);
-const signIn = async () => JSON.parse((await run("synveda", ["auth", "token", "--json"])).stdout);
-const synveda = new Client((await signIn()).gateway_url, async () => (await signIn()).access_token);
+const execFileAsync = promisify(execFile);
+const cliCredentials = async () => JSON.parse((await execFileAsync("synveda", ["auth", "token", "--json"])).stdout);
+const gatewayUrl = (await cliCredentials()).gateway_url;
+const synveda = new Client(gatewayUrl, async () => {
+  const current = await cliCredentials();
+  if (current.gateway_url !== gatewayUrl) throw new Error("signed in to a different gateway");
+  return current.access_token;
+});
 
+const runId = randomUUID();
 const session = await synveda.request("open_session", {
   body: { workspace_id: WORKSPACE_ID, project_id: PROJECT_ID, client_name: "release-bot" },
-  idempotencyKey: "release-bot-run-42",
+  idempotencyKey: `${runId}-session`,
 });
 const path = { session_id: session.data.id };
 const context = await synveda.request("create_context_run", {
   path,
   body: { query: "How should ingestion retries behave?" },
-  idempotencyKey: "release-bot-run-42-context",
+  idempotencyKey: `${runId}-context`,
 });
 console.log(context.data.rendered);
 await synveda.request("end_session", { path, body: { status: "ended" } });
@@ -306,29 +314,35 @@ await synveda.request("end_session", { path, body: { status: "ended" } });
 <summary>The same in Python</summary>
 
 ```python
-import asyncio, json, subprocess
+import asyncio, json, subprocess, uuid
 from synveda import Client, operations
 
-def sign_in() -> dict:
+def cli_credentials() -> dict:
     result = subprocess.run(["synveda", "auth", "token", "--json"], capture_output=True, text=True, check=True)
     return json.loads(result.stdout)
 
-async def token(_refresh: bool) -> str:
-    return (await asyncio.to_thread(sign_in))["access_token"]
-
 async def main() -> None:
-    async with Client(sign_in()["gateway_url"], token) as synveda:
+    gateway_url = (await asyncio.to_thread(cli_credentials))["gateway_url"]
+
+    async def token(_refresh: bool) -> str:
+        current = await asyncio.to_thread(cli_credentials)
+        if current["gateway_url"] != gateway_url:
+            raise RuntimeError("signed in to a different gateway")
+        return current["access_token"]
+
+    run_id = uuid.uuid4()
+    async with Client(gateway_url, token) as synveda:
         session = await operations.open_session(
             synveda,
             {"workspace_id": WORKSPACE_ID, "project_id": PROJECT_ID, "client_name": "release-bot"},
-            idempotency_key="release-bot-run-42",
+            idempotency_key=f"{run_id}-session",
         )
         path = {"session_id": session.data["id"]}
         context = await operations.create_context_run(
             synveda,
             {"query": "How should ingestion retries behave?"},
             path=path,
-            idempotency_key="release-bot-run-42-context",
+            idempotency_key=f"{run_id}-context",
         )
         print(context.data["rendered"])
         await operations.end_session(synveda, {"status": "ended"}, path=path)
@@ -339,11 +353,12 @@ asyncio.run(main())
 </details>
 
 Some calls, such as opening a session or getting context, require an
-idempotency key: a retry with the same key returns the first result instead of
-doing the work twice. A refused call raises
-`ApiError`; a timeout or network failure raises `TransportError`. The
-[SDK guide](sdks/README.md) covers sign-in, timeouts, retries and pagination,
-and the [OpenAPI contract](docs/api/openapi.json) describes the full API.
+idempotency key. Use a new key for each piece of work and reuse it only to
+retry: the retry returns the first result, or is refused if that result no
+longer applies. A refused call raises `ApiError`; a timeout or network failure
+raises `TransportError`. The [SDK guide](sdks/README.md) covers sign-in,
+timeouts, retries and pagination, and the
+[OpenAPI contract](docs/api/openapi.json) describes the full API.
 
 ## Client support
 
