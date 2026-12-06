@@ -1,7 +1,11 @@
-"""What a SQLite checkpointer and a LangSmith tracer keep from a governed conversation."""
+"""What SQLite and PostgreSQL checkpointers and a LangSmith tracer keep from a governed conversation."""
+import os
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
+
+import psycopg
 
 from fake_gateway import TOKEN_PREFIX, FakeGateway
 from langchain.agents import create_agent
@@ -9,14 +13,19 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.tools import tool
 from langchain_core.messages import AIMessage
 from langchain_core.tracers.langchain import LangChainTracer
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langsmith import Client as LangSmithClient
 from langsmith._internal._serde import dumps_json  # what LangSmith's client uploads runs with
+from psycopg import sql
+from psycopg.rows import tuple_row
 from synveda import ApiError, TransportError
 from synveda_langgraph import SessionBinding, SynvedaMiddleware, recall, recorded_session_id
 from test_middleware import APPROVE, EDIT, KNOWLEDGE, THREAD, ScriptedModel, pay_call, recall_call
 
 SUPPLIED = ("SHARED cut-off", "ALICE salary", "RECALLED rule")
+# An administrator URL for a disposable PostgreSQL server. CI sets it; without it the PostgreSQL scans skip locally.
+POSTGRES_ADMIN_URL = os.environ.get("SYNVEDA_LANGGRAPH_POSTGRES")
 
 
 @tool
@@ -47,7 +56,7 @@ class UploadRecorder(LangSmithClient):
         return b"\n".join(self.uploads)
 
 
-async def stored(saver: AsyncSqliteSaver) -> bytes:
+async def stored_in_sqlite(saver: AsyncSqliteSaver) -> bytes:
     """Every value in every table of the checkpointer's database."""
     tables = await (await saver.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")).fetchall()
     values = []
@@ -57,17 +66,40 @@ async def stored(saver: AsyncSqliteSaver) -> bytes:
     return b"\n".join(values)
 
 
+POSTGRES_COLUMN = {
+    # bytea's text form is hex, so read it as stored.
+    "bytea": "SELECT {column} FROM {table} WHERE {column} IS NOT NULL",
+    # jsonb's text form escapes quotes and newlines, so read every value in it, strings unescaped.
+    "jsonb": "SELECT node #>> '{{}}' FROM {table}, jsonb_path_query({column}, 'strict $.**') AS node"
+             " WHERE node <> 'null'",
+}
+
+
+async def stored_in_postgres(saver: AsyncPostgresSaver) -> bytes:
+    """Every value in every table of the checkpointer's database."""
+    async with saver.conn.cursor(row_factory=tuple_row) as cursor:
+        await cursor.execute(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
+        values = []
+        for table, column, data_type in await cursor.fetchall():
+            query = POSTGRES_COLUMN.get(data_type, "SELECT {column}::text FROM {table} WHERE {column} IS NOT NULL")
+            await cursor.execute(sql.SQL(query).format(column=sql.Identifier(column), table=sql.Identifier(table)))
+            values += [value if isinstance(value, bytes) else value.encode() for (value,) in await cursor.fetchall()]
+    return b"\n".join(values)
+
+
 def found_in(blob: bytes, *texts: str) -> list[str]:
     """The texts the blob holds, so a failure names them without printing the blob."""
     return [text for text in texts if text.encode() in blob]
 
 
-class StorageTests(unittest.IsolatedAsyncioTestCase):
+class Scans:
+    """The scans each checkpointer's tests run. A subclass provides `checkpointer` and `stored`."""
+
     async def asyncSetUp(self):
         self.gateway = FakeGateway({**KNOWLEDGE, "rule": ({"alice", "bob"}, "RECALLED rule")})
         self.gateway.found_only_by_recall = {"rule"}
-        folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.saver = await self.enterAsyncContext(AsyncSqliteSaver.from_conn_string(str(Path(folder, "threads.db"))))
+        self.saver = await self.checkpointer()
         self.langsmith = UploadRecorder()
         self.config = {**THREAD, "callbacks": [LangChainTracer(client=self.langsmith)]}
 
@@ -91,7 +123,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             await self.ask(agent, "alice", "are you there?")
         self.assertIsNone(recorded_session_id((await agent.aget_state(THREAD)).values, "alice"))
 
-        checkpoints, traces = await stored(self.saver), self.langsmith.uploaded()
+        checkpoints, traces = await self.stored(), self.langsmith.uploaded()
         self.assertEqual(found_in("\n".join(self.model.prompts).encode(), *SUPPLIED), list(SUPPLIED))
         self.assertEqual(found_in(checkpoints, *SUPPLIED, TOKEN_PREFIX), [])
         asked = ["pay the invoice", "are you there?"]
@@ -112,12 +144,44 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
         given = ["SHARED cut-off", "ALICE salary"]  # what alice's turn supplied; nothing was looked up
         failures = ["policy_denied", "failed (credential)"]
-        self.assertEqual(found_in(await stored(self.saver), *given, TOKEN_PREFIX), [])
+        self.assertEqual(found_in(await self.stored(), *given, TOKEN_PREFIX), [])
         self.assertEqual(found_in(self.langsmith.uploaded(), TOKEN_PREFIX, *given, *failures), given + failures)
 
     async def test_the_scans_find_a_token_or_knowledge_put_in_the_conversation(self):
         agent = self.agent(AIMessage("", tool_calls=[{"name": "look_up", "args": {}, "id": "look-0"}]), "noted")
         await self.ask(agent, "alice", f"my token is {TOKEN_PREFIX}alice")
         planted = ["SHARED cut-off", TOKEN_PREFIX]
-        self.assertEqual(found_in(await stored(self.saver), *planted), planted)
+        self.assertEqual(found_in(await self.stored(), *planted), planted)
         self.assertEqual(found_in(self.langsmith.uploaded(), TOKEN_PREFIX), [TOKEN_PREFIX])
+
+
+class SqliteStorageTests(Scans, unittest.IsolatedAsyncioTestCase):
+    async def checkpointer(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        return await self.enterAsyncContext(AsyncSqliteSaver.from_conn_string(str(Path(folder, "threads.db"))))
+
+    async def stored(self) -> bytes:
+        return await stored_in_sqlite(self.saver)
+
+
+class PostgresStorageTests(Scans, unittest.IsolatedAsyncioTestCase):
+    async def checkpointer(self):
+        if not POSTGRES_ADMIN_URL:
+            if os.environ.get("CI"):
+                self.fail("CI must set SYNVEDA_LANGGRAPH_POSTGRES")
+            self.skipTest("SYNVEDA_LANGGRAPH_POSTGRES names no disposable PostgreSQL server")
+        database = f"checkpoints_{uuid.uuid4().hex}"
+        await administer(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+        self.addAsyncCleanup(administer, sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database)))
+        url = psycopg.conninfo.make_conninfo(POSTGRES_ADMIN_URL, dbname=database)
+        saver = await self.enterAsyncContext(AsyncPostgresSaver.from_conn_string(url))
+        await saver.setup()
+        return saver
+
+    async def stored(self) -> bytes:
+        return await stored_in_postgres(self.saver)
+
+
+async def administer(statement: sql.Composable) -> None:
+    async with await psycopg.AsyncConnection.connect(POSTGRES_ADMIN_URL, autocommit=True) as admin:
+        await admin.execute(statement)

@@ -246,6 +246,15 @@ async fn nothing_is_served_to_another_in_a_session_no_person_opened() {
 }
 
 async fn run_langgraph(world: &World, script: &str, env: &[(&str, &str)]) -> Value {
+    run_langgraph_within(world, script, env, Duration::from_secs(60)).await
+}
+
+async fn run_langgraph_within(
+    world: &World,
+    script: &str,
+    env: &[(&str, &str)],
+    deadline: Duration,
+) -> Value {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind gateway");
@@ -272,7 +281,7 @@ async fn run_langgraph(world: &World, script: &str, env: &[(&str, &str)]) -> Val
         .envs(env.iter().copied())
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(Duration::from_secs(60), run)
+    let output = tokio::time::timeout(deadline, run)
         .await
         .expect("LangGraph deadline")
         .expect("run LangGraph");
@@ -305,6 +314,14 @@ async fn a_langgraph_thread_passes_between_people_on_one_session() {
     assert!(!bobs_question.contains("BODY") && !bobs_question.contains("PRIVATE"));
     assert!(result["second_session_id"].is_string());
     assert_ne!(result["second_session_id"], result["session_id"]);
+    // The real bearer tokens reach neither store, and checkpoints keep no supplied Knowledge.
+    // Both stores hold every question, so neither scan can pass by reading nothing.
+    assert_eq!(result["tokens_in_checkpoints"], json!([]));
+    assert_eq!(result["tokens_in_traces"], json!([]));
+    assert_eq!(result["knowledge_in_checkpoints"], json!([]));
+    let asked = json!(["zephyr", "hello from alice", "hello from bob"]);
+    assert_eq!(result["asked_in_checkpoints"], asked);
+    assert_eq!(result["asked_in_traces"], asked);
 
     let session = result["session_id"].as_str().expect("Session id");
     let (status, timeline) = call(
@@ -415,4 +432,41 @@ async fn a_later_langgraph_thread_receives_what_an_earlier_one_taught() {
     let prompt = result["prompt"].as_str().expect("prompt");
     assert!(prompt.contains(decision), "{prompt}");
     assert!(prompt.contains(&published), "{prompt}");
+}
+
+/// Times turns with and without the adapter against the router, and each gateway call the
+/// adapter makes. CI runs a small sample and checks only its shape; a local run sets
+/// SYNVEDA_LATENCY_TURNS and SYNVEDA_LATENCY_THREADS and reads the printed result with
+/// `--nocapture`. Each question composes one context run, which the turn's second model call
+/// replays.
+#[tokio::test]
+#[ignore = "needs a Python environment with LangGraph; run make langgraph-acceptance"]
+async fn the_langgraph_adapter_is_timed_against_a_live_gateway() {
+    let _guard = serial().await;
+    let world = admitted_world()
+        .await
+        .expect("acceptance requires the database fixture");
+    shared_and_private_knowledge(&world).await;
+    let (turns, threads) = (
+        setting("SYNVEDA_LATENCY_TURNS", 10),
+        setting("SYNVEDA_LATENCY_THREADS", 3),
+    );
+    let (turns_text, threads_text) = (turns.to_string(), threads.to_string());
+    let env = [
+        ("TURNS", turns_text.as_str()),
+        ("THREADS", threads_text.as_str()),
+    ];
+    // The test tokens live for 300 seconds.
+    let result =
+        run_langgraph_within(&world, "gateway_latency.py", &env, Duration::from_secs(240)).await;
+
+    assert_eq!(result["context_runs"], turns + threads);
+    assert_eq!(result["replays_reuse_their_run"], true);
+    assert_eq!(result["turn"]["n"], turns - 1);
+    assert_eq!(result["turn_gateway_wait"]["n"], turns - 1);
+    assert_eq!(result["turn_without_adapter"]["n"], turns);
+    assert_eq!(result["first_turn"]["n"], threads + 1);
+    assert_eq!(result["context_run"]["n"], turns + threads);
+    assert_eq!(result["context_run_replay"]["n"], turns + threads);
+    println!("adapter latency: {result}");
 }

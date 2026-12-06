@@ -29,13 +29,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use synveda_gateway::app::behavior_test_router_with_limits;
 use synveda_gateway::limits::{Limiter, Limits, Mode};
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
 fn measured_limiter() -> Limiter {
     let mut limits = Limits::default();
     if std::env::var("SYNVEDA_ADMISSION_LOAD_MODE").as_deref() == Ok("observe") {

@@ -78,13 +78,6 @@ const ARMS: [Arm; 8] = [
     EXACT,
 ];
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
 fn corpus_sizes() -> Vec<usize> {
     std::env::var("SYNVEDA_DENSE_PLAN_ITEMS")
         .unwrap_or_else(|_| "10000,50000".to_owned())
