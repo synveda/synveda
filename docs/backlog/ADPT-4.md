@@ -68,19 +68,20 @@ description and repository links, which the generator requires to agree; the arc
 prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml` and makes the
 npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
 ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
-archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
-OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. The `@synveda` scope
-owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the account `sujitnair` on
-2026-12-06, as ADR-0166 allows. They then deprecated it and logged out, so no token outlives
-it. Next: the dry run, then batch 3 after the first tag. These remain with the owner, outside
-the repository, before the first tag:
+archive the build job did not test. Main's OpenAPI SHA-256 (`3ee61fb7…`) equals the published
+v0.4.12 release's.
 
-- name the release owner, the account-recovery custodian and the `sdk-release` environment's
-  required reviewer;
+The `@synveda` scope owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the
+account `sujitnair` on 2026-12-06, as ADR-0166 allows. They then deprecated it and logged out,
+so no token outlives it. The same day, the `sdk-release` environment and `sdk-v*` tag rulesets
+were configured. A manual [dry run](https://github.com/synveda/synveda/actions/runs/47672239399)
+on `main` at `54613939` built, tested and handed over both packages' archives without
+publishing. Batch 3 follows the first tag. Before it, these remain with the owner, outside the
+repository:
+
+- name the release owner and the account-recovery custodian;
 - verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
-- apply the repository and registry settings in the
-  [CI guide](../CI.md#manual-owner-settings): the protected `sdk-release` environment and
-  the trusted publishers;
+- register the trusted publishers in the [CI guide](../CI.md#manual-owner-settings);
 - confirm that rc.1 names the v0.4.12 server.
 
 Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e` as a proposal for
@@ -113,7 +114,7 @@ do not infer registry access from the GitHub organization.
 | First-party terms | Apache-2.0 for the repository and both SDKs, with Synveda contributor attribution. | Root `LICENSE`/`NOTICE`, inherited Cargo metadata, npm/Python manifests and generated OpenAPI agree. SDK copies come from the existing generator; third-party terms are unchanged. | Existing archive checks verify the licence metadata and exact root text in the installed npm package and Python sdist/wheel; the generator rejects drift. No public-release qualification follows. |
 | Names and ownership | Confirmed direction: Synveda manages both packages. Retain `@synveda/sdk` on npm and `synveda-sdk` on PyPI, subject to verified registry control. | GitHub confirms the `synveda` organization owns the repository. Both anonymous package metadata requests returned HTTP 404 on 2026-09-19; that establishes neither name availability nor registry ownership. | Verify Synveda's npm scope administrator, PyPI project owner and release maintainer access and first-publication setup through the registries without recording credentials. |
 | First candidate and server boundary | Use npm `0.1.0-rc.1` and Python `0.1.0rc1` as the same candidate, tied to one exact server source/image and checked OpenAPI digest. SDK versions remain independent of the product version. | Existing SDK version is `0.1.0`; generated API version is `0.3.0`. Current digest and tested environments are in the [SDK guide](../../sdks/README.md#compatibility-and-release-boundary). The 0.3.0 product source is prepared; a qualified server release has not been published. | Version/digest drift checks, installed-package tests and the shared authenticated workflow pass against the named candidate. Do not advertise compatibility with the old `v0.2.0` release from its version label. |
-| Publisher identity | One SDK-only GitHub Actions workflow in this repository, named `sdk-release.yml`, with an `sdk-release` environment and registry OIDC trusted publishers. Keep its candidate tags outside the product workflow's `v*` trigger, for example `sdk-v0.1.0-rc.1`. | Existing `release.yml` publishes product artifacts and checks their version against Cargo; it has no SDK publisher. Owner must name the registry/account recovery custodian and environment reviewer. These proposed workflow/environment names are not configured. | A credential-free dry run produces the same tested archives. Only the publish jobs receive OIDC permission. Registry attestations identify the expected repository, workflow, commit and archive digest; a fresh consumer verifies and installs the downloaded bytes. |
+| Publisher identity | One SDK-only GitHub Actions workflow in this repository, named `sdk-release.yml`, with an `sdk-release` environment and registry OIDC trusted publishers. Keep its candidate tags outside the product workflow's `v*` trigger, for example `sdk-v0.1.0-rc.1`. | Existing `release.yml` publishes product artifacts and checks their version against Cargo; it has no SDK publisher. The workflow and the `sdk-release` environment exist, and the no-publish dry run passed (see above). Owner must name the registry/account recovery custodian. | A credential-free dry run produces the same tested archives. Only the publish jobs receive OIDC permission. Registry attestations identify the expected repository, workflow, commit and archive digest; a fresh consumer verifies and installs the downloaded bytes. |
 | Runtime and change policy | Initially qualify the existing Node 22/Python 3.11 and Node 24/Python 3.14 CI pairs on native Linux amd64; keep the measured macOS/Linux arm64 results labelled as supplemental evidence. Claim only exact candidate/server combinations until more are tested. | CI declares both pairs; their remote runs remain unverified. Package minimum versions do not prove every newer runtime. Owner may adopt this deliberately small evaluation window. | Both native CI rows pass without skipped SDK checks; one ordinary Keycloak workflow passes per server candidate. Before 1.0, document breaking changes in a new minor candidate, keep patch releases compatible with the advertised contract, and deprecate/yank defective versions rather than silently replacing bytes. A stable release needs a separately approved support/deprecation window. |
 
 Use maintained registry tooling. npm trusted publishing requires a supported

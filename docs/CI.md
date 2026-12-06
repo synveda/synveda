@@ -520,9 +520,9 @@ not establish clean hosted qualification or broader non-Rust coverage.
    source-matching notice hashes. OS signing, notarization, complete third-party
    notice/SBOM review and real client issuer/harness gaps remain open consumer installation work.
 
-6. **SDK publication** is not set up. Before the first `sdk-v*` tag:
-   - Create environment **sdk-release** with a required reviewer, an `sdk-v*` deployment tag
-     rule and no secrets. Add `sdk-v*` tag rulesets like those for `v*`.
+6. **SDK publication** is partly set up. Environment **sdk-release** has an owner reviewer, an
+   `sdk-v*` deployment tag rule and no secrets. Two `sdk-v*` tag rulesets mirror item 3's `v*`
+   pair. All were configured on 2026-12-06. Before the first `sdk-v*` tag:
    - Register the trusted publisher on both registries: repository `synveda/synveda`, workflow
      `sdk-release.yml`, environment `sdk-release`.
    - On PyPI, that is a pending publisher, which creates the project on first upload.
