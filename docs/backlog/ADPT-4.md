@@ -69,17 +69,16 @@ prove they survive installation. Batch 2 adds `.github/workflows/sdk-release.yml
 npm manifest publishable. `scripts/check-workflows.mjs` pins the reviewed workflow and holds
 ADR-0166's boundaries through any reviewed edit; `scripts/verify-sdk-archives.mjs` refuses any
 archive the build job did not test. A manual dry run needs the workflow on `main`. Main's
-OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. Next: the dry run, then
-batch 3 after the first tag. These remain with the owner, outside the repository, before the
-first tag:
+OpenAPI SHA-256 (`3ee61fb7…`) equals the published v0.4.12 release's. The `@synveda` scope
+owner published npm's placeholder `0.0.0-bootstrap.0` by hand from the account `sujitnair` on
+2026-12-06, as ADR-0166 allows. Next: the dry run, then batch 3 after the first tag. These
+remain with the owner, outside the repository, before the first tag:
 
 - name the release owner, the account-recovery custodian and the `sdk-release` environment's
   required reviewer;
 - verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
-- decide with the `@synveda` scope owner whether npm's first version must be published by hand,
-  and name who publishes it. npm configures a trusted publisher in a package's settings and
-  documents no step for a new name. Under ADR-0166 a hand publish is a deprecated placeholder
-  outside the release line, such as `0.0.0-bootstrap.0`; record its version and publisher here;
+- confirm that the placeholder is deprecated and that no token from its publish remains, as
+  ADR-0166 requires;
 - apply the repository and registry settings in the
   [CI guide](../CI.md#manual-owner-settings): the protected `sdk-release` environment and
   the trusted publishers;
@@ -133,8 +132,8 @@ signing. See [PyPI publishing](https://docs.pypi.org/trusted-publishers/using-a-
 and [attestation production](https://docs.pypi.org/attestations/producing-attestations/).
 A PyPI pending publisher can create the first project but does not reserve its
 name. See [PyPI first publication](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
-The npm first-publication bootstrap must be confirmed with the scope owner;
-do not assume it has PyPI's pending-publisher mechanism. No registry account,
+npm documents no equivalent of PyPI's pending publisher, so its first
+publication is the hand-published placeholder recorded above. No registry account,
 publisher or environment was changed during this inspection.
 
 After those decisions, use at most three implementation batches:

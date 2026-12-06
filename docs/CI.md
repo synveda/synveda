@@ -529,8 +529,9 @@ not establish clean hosted qualification or broader non-Rust coverage.
    - On npm, the `@synveda` scope owner adds it in the package's settings and ticks
      `npm publish` under **Allowed actions**: the workflow publishes directly, and publishers
      created after 3 September 2026 otherwise allow only `npm stage publish`.
-     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) covers a package that
-     does not exist yet. npm expects the first publish within two days.
+     The package exists: its owner published a placeholder by hand, as
+     [ADR-0166](adr/adr-0166-sdk-releases-through-trusted-publishing.md) allows. npm expects the
+     first publish within two days of adding the publisher.
 
    The people and decisions this needs are listed in the
    [SDK backlog entry](backlog/ADPT-4.md#release-decision-proposal).
