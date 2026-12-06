@@ -5,6 +5,7 @@ model calls and one tool call. Turns are timed with and without SynvedaMiddlewar
 times each gateway call the adapter makes.
 """
 import asyncio
+import itertools
 import json
 import math
 import os
@@ -26,6 +27,7 @@ class GatewayCall:
     operation: str
     seconds: float
     context_run_id: str | None
+    failed: bool = False
 
 
 @dataclass
@@ -38,7 +40,7 @@ class TimedThread:
 
 
 class GatewayRecorder(Client):
-    """Times each gateway call, and notes the context run each create_context_run returns."""
+    """Times each gateway call, failed ones too, and notes the context run each create_context_run returns."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,7 +48,11 @@ class GatewayRecorder(Client):
 
     async def request(self, operation, **kwargs):
         started = perf_counter()
-        response = await super().request(operation, **kwargs)
+        try:
+            response = await super().request(operation, **kwargs)
+        except BaseException:
+            self.calls.append(GatewayCall(operation, perf_counter() - started, None, failed=True))
+            raise
         context_run_id = response.data["id"] if operation == "create_context_run" else None
         self.calls.append(GatewayCall(operation, perf_counter() - started, context_run_id))
         return response
@@ -88,8 +94,8 @@ def summary(laps: list[float]) -> dict[str, float | int]:
 
 
 def p50_by_quarter(laps: list[float]) -> list[float]:
-    quarter = max(len(laps) // 4, 1)
-    return [summary(laps[i:i + quarter])["p50"] for i in range(0, len(laps), quarter)][:4]
+    bounds = [len(laps) * quarter // 4 for quarter in range(5)]
+    return [summary(laps[start:end])["p50"] for start, end in itertools.pairwise(bounds) if end > start]
 
 
 async def main():
@@ -103,13 +109,14 @@ async def main():
         calls += new.calls
     without_adapter = (await timed_thread("bare", turns, with_adapter=False)).turns
     later, later_gateway_waits = warm.turns[1:], warm.gateway_waits[1:]
-    context_runs = [call for call in calls if call.operation == "create_context_run"]
+    context_runs = [call for call in calls if call.operation == "create_context_run" and not call.failed]
     seen, composed, replayed = set(), [], []
     for call in context_runs:
         (replayed if call.context_run_id in seen else composed).append(call.seconds)
         seen.add(call.context_run_id)
     run_ids = [call.context_run_id for call in context_runs]
     print(json.dumps({
+        "failed_gateway_calls": sum(call.failed for call in calls),
         "context_runs": len(seen),
         "replays_reuse_their_run": all(run_ids[i] == run_ids[i + 1] for i in range(0, len(run_ids), 2)),
         "turn": summary(later), "turn_gateway_wait": summary(later_gateway_waits),

@@ -118,7 +118,9 @@ administrator URL, and each test creates and drops its own database. Without it 
 skipped, except in CI, where they fail.
 
 ```sh
-docker run -d --rm -e POSTGRES_PASSWORD=checkpoints -p 127.0.0.1:55432:5432 postgres:17.11-bookworm
+docker run -d --rm --name langgraph-checkpoints -e POSTGRES_PASSWORD=checkpoints \
+  -p 127.0.0.1:55432:5432 postgres:17.11-bookworm
+docker exec langgraph-checkpoints timeout 60 sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done'
 SYNVEDA_LANGGRAPH_POSTGRES=postgresql://postgres:checkpoints@127.0.0.1:55432/postgres \
   make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
 ```

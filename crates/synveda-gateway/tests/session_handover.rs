@@ -451,6 +451,7 @@ async fn the_langgraph_adapter_is_timed_against_a_live_gateway() {
         setting("SYNVEDA_LATENCY_TURNS", 10),
         setting("SYNVEDA_LATENCY_THREADS", 3),
     );
+    assert!(turns >= 2, "SYNVEDA_LATENCY_TURNS must be at least 2");
     let (turns_text, threads_text) = (turns.to_string(), threads.to_string());
     let env = [
         ("TURNS", turns_text.as_str()),
@@ -460,6 +461,7 @@ async fn the_langgraph_adapter_is_timed_against_a_live_gateway() {
     let result =
         run_langgraph_within(&world, "gateway_latency.py", &env, Duration::from_secs(240)).await;
 
+    assert_eq!(result["failed_gateway_calls"], 0);
     assert_eq!(result["context_runs"], turns + threads);
     assert_eq!(result["replays_reuse_their_run"], true);
     assert_eq!(result["turn"]["n"], turns - 1);

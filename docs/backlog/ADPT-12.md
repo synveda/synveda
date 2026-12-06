@@ -174,8 +174,7 @@ hold none of the Knowledge supplied, and both hold every question asked.
 The adapter was timed on 2026-12-06 with turns that each ask one question: the model looks
 something up and then answers, so a turn makes two model calls and one tool call. Conditions:
 the gateway router in-process over loopback, built with the optimised `ingest-load` profile
-(with symbol stripping off, because the stripped build of a macro library failed to load on
-this host); PostgreSQL 17.11 with pgvector 0.8.7 in the database fixture's container; the
+and symbols not stripped; PostgreSQL 17.11 with pgvector 0.8.7 in the database fixture's container; the
 deterministic embedder; two Knowledge items; one client asking in sequence from Python 3.11
 with LangGraph 1.2.25 and LangChain 1.5.2; an Apple M5 Max (18 cores, 36 GB) on AC power,
 with OrbStack at 18 vCPU and 16 GiB. Nearest-rank percentiles in milliseconds, with a p99
@@ -183,21 +182,22 @@ only from 100 samples or more:
 
 | Timed | n | p50 | p95 | p99 | max |
 | --- | --- | --- | --- | --- | --- |
-| A later turn in one thread, with the adapter | 299 | 85.1 | 119.0 | 141.4 | 151.9 |
-| Of that turn, waiting on the gateway | 299 | 72.7 | 102.2 | 111.0 | 129.2 |
-| A turn without the adapter | 300 | 7.7 | 13.3 | 41.4 | 44.0 |
-| The first turn in a new thread, on a new client | 31 | 86.6 | 125.9 | — | 138.3 |
-| A context-run call that composes the run | 330 | 28.5 | 39.3 | 47.0 | 52.0 |
-| A context-run call that replays it | 330 | 18.2 | 27.6 | 37.4 | 46.0 |
+| A later turn in one thread, with the adapter | 299 | 78.3 | 103.6 | 111.3 | 113.4 |
+| Of that turn, waiting on the gateway | 299 | 67.2 | 82.3 | 95.7 | 100.0 |
+| A turn without the adapter | 300 | 7.6 | 12.6 | 36.9 | 42.3 |
+| The first turn in a new thread, on a new client | 31 | 77.3 | 96.9 | — | 138.2 |
+| A context-run call that composes the run | 330 | 26.0 | 32.6 | 38.5 | 52.2 |
+| A context-run call that replays it | 330 | 16.4 | 20.4 | 25.0 | 31.8 |
 
-The adapter adds about 77 ms to a turn at p50. Nearly all of it is waiting on about six
+The adapter adds about 71 ms to a turn at p50. Nearly all of it is waiting on about six
 gateway calls, made one after another; the rest is a few milliseconds of work in the process.
-An earlier run of the same size had a turn p99 of 177 ms and a maximum of 325 ms, so the tail
-is not stable at this size. Over 300 turns on one thread the median turn rose from 76 to 92 ms.
-About half of that is LangGraph's own: without the adapter its turn rose from 3 to 12 ms as the
-checkpointer saved the longer conversation. The gateway wait rose from 70 to 75 ms, and the
-adapter scans every message for looked-up items at each model call. All 330 questions
-composed distinct context runs, and each turn's second call replayed its own.
+No gateway call failed. Two earlier runs of the same size had turn p99s of 141 and 177 ms, so
+the tail is not stable at this size. Over 300 turns on one thread the median turn rose from 73
+to 83 ms. Most of that is LangGraph's own: without the adapter its turn rose from 3 to 11 ms
+as the checkpointer saved the longer conversation. The gateway wait stayed near 67 ms. The rest
+is work in the process, part of it the adapter scanning every message for looked-up items at
+each model call. All 330 questions composed distinct context runs, and each turn's second call
+replayed its own.
 
 The context-run calls stayed within the ContextRun budget (p99 below 150 ms), but with one
 client, no other load and two Knowledge items. Under the 1x load in

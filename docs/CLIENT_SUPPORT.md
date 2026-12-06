@@ -322,5 +322,5 @@ Known limits:
 - Unpublished and async only. Tested with LangGraph 1.2.25 and LangChain 1.5.2; requires Python 3.11 or later.
 - The application supplies each end user's bearer token and decides who may resume a thread. The adapter does not exchange tokens or check who resumes.
 - Checkpoints hold the raw conversation, and tracing tools record the Knowledge given to the model. Protecting both is the application's job.
-- Latency is measured only on one local host, with one client and two Knowledge items: the adapter added about 77 ms at p50 to a turn of two model calls and one tool call, nearly all of it waiting on about six gateway calls. Context runs slow as the Knowledge a Session can read grows.
+- Latency is measured only on one local host, with one client and two Knowledge items: the adapter added about 71 ms at p50 to a turn of two model calls and one tool call, nearly all of it waiting on about six gateway calls. Context runs slow as the Knowledge a Session can read grows.
 - Remote runs on LangGraph Platform and LangGraph.js are not supported.
