@@ -123,6 +123,7 @@ docker run -d --rm --name langgraph-checkpoints -e POSTGRES_PASSWORD=checkpoints
 docker exec langgraph-checkpoints timeout 60 sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done'
 SYNVEDA_LANGGRAPH_POSTGRES=postgresql://postgres:checkpoints@127.0.0.1:55432/postgres \
   make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
+docker stop langgraph-checkpoints
 ```
 
 `make langgraph-acceptance`, with the same `SYNVEDA_PYTHON`, tests against a real gateway. It
