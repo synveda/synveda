@@ -160,25 +160,62 @@ then lists no selections.
 runnable example. The registry lists it as `experimental` under the 2026-12-05 amendment to
 ADR-0098, which defers how a library is promoted until a live-model run exists. The SDK job
 in CI runs its tests, again through a hand-built `StateGraph`, and, with a scripted model,
-the real-gateway tests and the example. With the fake gateway, a SQLite checkpointer and a
-LangSmith tracer that records uploads without sending them, the tests scan what each keeps
-from a turn with context, a lookup, a second person's approval and an outage, and from runs
-that fail on a refused or expired credential. No bearer token appears in either. Checkpoints
-keep no supplied Knowledge; traces keep it, as the README warns. Both scans find a token
-placed in the conversation, and the checkpoint scan also finds Knowledge placed there. The fake
-gateway's token comes from a callback, so item 2 repeats the scans with a real credential. Next:
+the real-gateway tests and the example. With the fake gateway, SQLite and PostgreSQL
+checkpointers and a LangSmith tracer that records uploads without sending them, the tests
+scan what each keeps from a turn with context, a lookup, a second person's approval and an
+outage, and from runs that fail on a refused or expired credential. No bearer token appears
+in any of them. Checkpoints keep no supplied Knowledge; traces keep it, as the README warns.
+Every scan finds a token placed in the conversation, and the checkpoint scans also find
+Knowledge placed there. CI scans PostgreSQL in a pinned PostgreSQL 17.11 service. Against the
+real gateway, the two-person handover keeps its thread in a SQLite checkpointer and traces
+every invocation: neither holds any of the three people's real bearer tokens, checkpoints
+hold none of the Knowledge supplied, and both hold every question asked.
+
+The adapter was timed on 2026-12-06 with turns that each ask one question: the model looks
+something up and then answers, so a turn makes two model calls and one tool call. Conditions:
+the gateway router in-process over loopback, built with the optimised `ingest-load` profile
+and symbols not stripped; PostgreSQL 17.11 with pgvector 0.8.7 in the database fixture's container; the
+deterministic embedder; two Knowledge items; one client asking in sequence from Python 3.11
+with LangGraph 1.2.25 and LangChain 1.5.2; an Apple M5 Max (18 cores, 36 GB) on AC power,
+with OrbStack at 18 vCPU and 16 GiB. Nearest-rank percentiles in milliseconds, with a p99
+only from 100 samples or more:
+
+| Timed | n | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- | --- |
+| A later turn in one thread, with the adapter | 299 | 78.3 | 103.6 | 111.3 | 113.4 |
+| Of that turn, waiting on the gateway | 299 | 67.2 | 82.3 | 95.7 | 100.0 |
+| A turn without the adapter | 300 | 7.6 | 12.6 | 36.9 | 42.3 |
+| The first turn in a new thread, on a new client | 31 | 77.3 | 96.9 | — | 138.2 |
+| A context-run call that composes the run | 330 | 26.0 | 32.6 | 38.5 | 52.2 |
+| A context-run call that replays it | 330 | 16.4 | 20.4 | 25.0 | 31.8 |
+
+The adapter adds about 71 ms to a turn at p50. Nearly all of it is waiting on about six
+gateway calls, made one after another; the rest is a few milliseconds of work in the process.
+No gateway call failed. Two earlier runs of the same size had turn p99s of 141 and 177 ms, so
+the tail is not stable at this size. Over 300 turns on one thread the median turn rose from 73
+to 83 ms. Most of that is LangGraph's own: without the adapter its turn rose from 3 to 11 ms
+as the checkpointer saved the longer conversation. The gateway wait stayed near 67 ms. The rest
+is work in the process, part of it the adapter scanning every message for looked-up items at
+each model call. All 330 questions composed distinct context runs, and each turn's second call
+replayed its own.
+
+The context-run calls stayed within the ContextRun budget (p99 below 150 ms), but with one
+client, no other load and two Knowledge items. Under the 1x load in
+[capacity](../CAPACITY.md), small corpora had a ContextRun p99 of 179 ms, and a tenant of 1,000
+shared items has a ContextRun p50 near 0.7 s. The test runs a small sample in CI and asserts
+only its shape. Next:
 
 1. Run the example with a live model. On 2026-12-05 this environment had no model credential
    and no running gateway. The run needs a provider and key for `MODEL`, approved spend, a
    current `synveda` CLI signed in to a gateway, and someone to accept the decision in the
    console between the two conversations. Then decide what the run leaves as registry
    evidence.
-2. Scan PostgreSQL checkpoints, repeat the scans against the real gateway with a real
-   credential, and measure added latency.
-3. Bound the unsent backlog, let the application send it without another turn, and wait out
+2. Bound the unsent backlog, let the application send it without another turn, and wait out
    an outage once per run instead of at each call.
-4. Limit the total text that several lookups can add while one question is answered, and
+3. Limit the total text that several lookups can add while one question is answered, and
    leave out what the context run already supplied.
+4. Decide whether a turn must wait for each of its six gateway calls, and stop scanning every
+   message for looked-up items at each model call.
 
 Two gateway changes would remove workarounds in the adapter: an outcome per event for
 erased content, and a rendered, budgeted block from Knowledge expansion. In the adapter,

@@ -814,3 +814,11 @@ pub(crate) async fn open_session(world: &World, token: &str, key: &str) -> Strin
     assert_eq!(status, StatusCode::CREATED, "{opened}");
     opened["id"].as_str().expect("session id").to_owned()
 }
+
+/// A numeric test setting from the environment, or `default` when it is unset or not a number.
+pub(crate) fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}

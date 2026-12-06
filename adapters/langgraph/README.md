@@ -23,8 +23,9 @@ await agent.ainvoke(
 
 - **Storage.** Checkpoints hold the conversation, but no token and none of the Knowledge
   this adapter supplies. They do hold `synveda mcp` tool results, like any tool message,
-  so protect them. Tracing tools record model input, which includes the Knowledge. Tests with
-  the SQLite checkpointer and LangSmith's tracer find no bearer token in either.
+  so protect them. Tracing tools record model input, which includes the Knowledge. Tests find
+  no bearer token in the SQLite or PostgreSQL checkpointer, or in LangSmith's traces. Against
+  a real gateway, SQLite checkpoints and traces hold none of the real tokens.
 - **Looking things up.** Add `recall` to the agent's tools to let the model search
   Knowledge itself. It works only for the person who started the thread. The thread keeps
   the IDs of what was found, and the model sees the text of the 32 items found most
@@ -112,4 +113,25 @@ adapters/langgraph/.venv/bin/python -m pip install --require-hashes -r adapters/
 make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
 ```
 
-`make langgraph-acceptance`, with the same `SYNVEDA_PYTHON`, tests against a real gateway.
+The PostgreSQL scans need a disposable server: set `SYNVEDA_LANGGRAPH_POSTGRES` to its
+administrator URL, and each test creates and drops its own database. Without it they are
+skipped, except in CI, where they fail.
+
+```sh
+docker run -d --rm --name langgraph-checkpoints -e POSTGRES_PASSWORD=checkpoints \
+  -p 127.0.0.1:55432:5432 postgres:17.11-bookworm
+docker exec langgraph-checkpoints timeout 60 sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done'
+SYNVEDA_LANGGRAPH_POSTGRES=postgresql://postgres:checkpoints@127.0.0.1:55432/postgres \
+  make langgraph-check SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python"
+docker stop langgraph-checkpoints
+```
+
+`make langgraph-acceptance`, with the same `SYNVEDA_PYTHON`, tests against a real gateway. It
+also times the adapter on a small sample. To print a larger one, set
+`SYNVEDA_LATENCY_TURNS` and `SYNVEDA_LATENCY_THREADS` and run:
+
+```sh
+SYNVEDA_PYTHON="$PWD/adapters/langgraph/.venv/bin/python" bash scripts/db-test.sh \
+  --profile ingest-load -p synveda-gateway --test session_handover -- \
+  --include-ignored --nocapture the_langgraph_adapter
+```

@@ -200,6 +200,16 @@ jobs:
     if: needs.changes.outputs.sdk == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # A disposable server for the LangGraph PostgreSQL checkpointer's storage scans.
+    services:
+      checkpoints:
+        image: postgres:17.11-bookworm@sha256:051f7b7b3abdd564d5d1bd1e8c4b9c1b6e77087d1dd22020ede611c096a272e0
+        env:
+          POSTGRES_PASSWORD: checkpoints
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     strategy:
       fail-fast: false
       matrix:
@@ -248,6 +258,8 @@ jobs:
           "$RUNNER_TEMP/langgraph/bin/python" -m pip install --require-hashes --only-binary=:all: \
             -r adapters/langgraph/requirements.lock
       - run: make langgraph-check SYNVEDA_PYTHON="$RUNNER_TEMP/langgraph/bin/python"
+        env:
+          SYNVEDA_LANGGRAPH_POSTGRES: postgresql://postgres:checkpoints@127.0.0.1:5432/postgres
       - run: |
           make interop-acceptance SYNVEDA_PYTHON="$RUNNER_TEMP/langgraph/bin/python" \
             INTEROP_TESTS="--test skills --test session_handover"
