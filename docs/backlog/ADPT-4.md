@@ -276,7 +276,6 @@ new live vendor/OIDC or installed-package qualification. The remaining release
 blocker is verified registry access and the owner support-policy decisions above;
 the next action remains the selected candidate release path after those inputs.
 
-Next: resolve the concrete choices in the release decision proposal above,
-starting with verified registry access, then execute only
-the selected release path and support policy. No public package was published.
-ADPT-4 remains open for those decisions and its wider scope.
+Next: the acceptance note under the release decision proposal above gives the current next
+action and the owner's prerequisites. No public package has been published. ADPT-4 stays open
+until the first release and the rest of its scope.
