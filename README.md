@@ -267,8 +267,8 @@ sessions.
 The SDKs are release candidates. Install the newest one:
 
 ```sh
-npm install @synveda/sdk@next     # TypeScript, Node 22 or later
-pip install --pre synveda-sdk      # Python 3.11 or later
+npm install @synveda/sdk@next        # TypeScript, Node 22 or later
+pip install "synveda-sdk>=0.1.0rc1"  # Python 3.11 or later
 ```
 
 Each candidate targets one server release. To match an older server, install
