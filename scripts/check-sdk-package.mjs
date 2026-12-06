@@ -25,7 +25,7 @@ try {
   for (const name of ["first", "second"]) {
     const stage = join(scratch, name);
     mkdirSync(stage);
-    for (const file of ["package.json", "tsconfig.json", "src", "LICENSE", "NOTICE"]) cpSync(join(source, file), join(stage, file), { recursive: true });
+    for (const file of ["package.json", "tsconfig.json", "src", "README.md", "LICENSE", "NOTICE"]) cpSync(join(source, file), join(stage, file), { recursive: true });
     // Reuse locked compiler dependencies, not pnpm's location-dependent bin shim.
     mkdirSync(join(stage, "node_modules/.bin"), { recursive: true });
     for (const dependency of ["typescript", "@types"]) {
@@ -34,7 +34,7 @@ try {
     symlinkSync(join(source, "node_modules/typescript/bin/tsc"), join(stage, "node_modules/.bin/tsc"));
     const [packed] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", stage], stage));
     const files = new Set(packed.files.map((file) => file.path));
-    for (const file of ["dist/client.mjs", "dist/client.d.mts", "dist/generated/api.d.ts", "dist/generated/contract.js", "LICENSE", "NOTICE"]) {
+    for (const file of ["dist/client.mjs", "dist/client.d.mts", "dist/generated/api.d.ts", "dist/generated/contract.js", "README.md", "LICENSE", "NOTICE"]) {
       assert.ok(files.has(file), `archive is missing ${file}`);
     }
     assert.ok(![...files].some((file) => file.includes(".test.") || file.includes("workflow") || file.includes("node_modules")));
@@ -57,6 +57,8 @@ console.log(JSON.stringify({ sdk_version: SDK_VERSION, api_version: API_VERSION,
   const installedMetadata = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
   assert.equal(installedMetadata.version, metadata.version);
   assert.equal(installedMetadata.license, api.info.license.name);
+  assert.deepEqual(readFileSync(join(installed, "README.md")), readFileSync(join(source, "README.md")),
+    "installed README.md must match the package's");
   for (const file of ["LICENSE", "NOTICE"]) {
     assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(root, file)),
       `installed ${file} must match the repository`);

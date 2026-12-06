@@ -10,11 +10,24 @@ const check = process.argv.includes("--check");
 const source = readFileSync("docs/api/openapi.json", "utf8");
 const api = JSON.parse(source);
 const tsPackage = JSON.parse(readFileSync("sdks/typescript/package.json", "utf8"));
-const pyPackage = JSON.parse(execFileSync(process.env.SYNVEDA_PYTHON || "python3", [
-  "-I", "-c", "import json,tomllib\nwith open('sdks/python/pyproject.toml','rb') as source:\n    package = tomllib.load(source)['project']\nprint(json.dumps(package))",
+const [pyPackage, langgraphPackage] = JSON.parse(execFileSync(process.env.SYNVEDA_PYTHON || "python3", [
+  "-I", "-c", "import json,sys,tomllib\nprint(json.dumps([tomllib.load(open(path,'rb'))['project'] for path in sys.argv[1:]]))",
+  "sdks/python/pyproject.toml", "adapters/langgraph/pyproject.toml",
 ], { encoding: "utf8", timeout: 10_000 }));
 if (tsPackage.license !== api.info.license.name || pyPackage.license !== api.info.license.name) {
   throw new Error("SDK licences must match the repository licence in generated OpenAPI");
+}
+// One release in each registry's spelling: npm 0.1.0-rc.1 is Python 0.1.0rc1.
+if (!/^\d+\.\d+\.\d+(-rc\.\d+)?$/.test(tsPackage.version) || pyPackage.version !== tsPackage.version.replace("-rc.", "rc")) {
+  throw new Error(`SDK versions ${tsPackage.version} (npm) and ${pyPackage.version} (Python) must name one release`);
+}
+if (!langgraphPackage.dependencies.includes(`synveda-sdk==${pyPackage.version}`)) {
+  throw new Error(`The LangGraph adapter must require synveda-sdk==${pyPackage.version}`);
+}
+// Both registry pages show the same description and links.
+if (!tsPackage.description || tsPackage.description !== pyPackage.description || !pyPackage.urls?.Homepage ||
+    tsPackage.homepage !== pyPackage.urls.Homepage || tsPackage.repository?.url !== `git+${pyPackage.urls.Repository}.git`) {
+  throw new Error("SDK descriptions, homepages and repositories must agree");
 }
 const selected = JSON.parse(readFileSync("sdks/operations.json", "utf8"));
 const pending = new Set(selected);

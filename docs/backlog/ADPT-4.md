@@ -60,9 +60,30 @@ ADPT-3, is separate.
 
 ### Release decision proposal
 
-Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e`. This is a proposal
-for the first SDK prerelease, not an accepted support policy or permission to
-publish. Local packaging and the authenticated workflow already work; reuse
+The owner accepted this proposal on 2026-12-05, and
+[ADR-0166](../adr/adr-0166-sdk-releases-through-trusted-publishing.md) records it. Batch 1 is
+done. Both manifests carry the first candidate, npm `0.1.0-rc.1` and Python `0.1.0rc1`, and
+the generator refuses versions that name different releases. Both packages have a README,
+description and repository links, which the generator requires to agree; the archive checks
+prove they survive installation. The npm manifest stays `private` until batch 2, which adds
+the release workflow and removes it before the first tag. Main's OpenAPI SHA-256
+(`3ee61fb7…`) equals the published v0.4.12 release's. Next: batch 2 and its dry run, then
+batch 3. These remain with the owner, outside the repository, before the first tag:
+
+- name the release owner, the account-recovery custodian and the `sdk-release` environment's
+  required reviewer;
+- verify Synveda controls `synveda-sdk` on PyPI and the `@synveda` scope on npm;
+- decide with the `@synveda` scope owner whether npm's first version must be published by hand,
+  and name who publishes it. npm configures a trusted publisher in a package's settings and
+  documents no step for a new name. Under ADR-0166 a hand publish is a deprecated placeholder
+  outside the release line, such as `0.0.0-bootstrap.0`; record its version and publisher here;
+- register `sdk-release.yml` and the `sdk-release` environment as the trusted publisher on
+  both registries (a PyPI pending publisher; the npm scope owner sets up npm's);
+- create the protected `sdk-release` environment;
+- confirm that rc.1 names the v0.4.12 server.
+
+Prepared on 2026-09-19 against `09ff50a05a526e0405460e46cb126fe1bbe9ee2e` as a proposal for
+the first SDK prerelease. Local packaging and the authenticated workflow already work; reuse
 them unchanged. No additional adapter or public API expansion is required for
 this release slice.
 
@@ -255,7 +276,6 @@ new live vendor/OIDC or installed-package qualification. The remaining release
 blocker is verified registry access and the owner support-policy decisions above;
 the next action remains the selected candidate release path after those inputs.
 
-Next: resolve the concrete choices in the release decision proposal above,
-starting with verified registry access, then execute only
-the selected release path and support policy. No public package was published.
-ADPT-4 remains open for those decisions and its wider scope.
+Next: see the acceptance note under the release decision proposal above, with the owner's
+prerequisites. No public package has been published. ADPT-4 stays open until the first release
+and the rest of its scope.

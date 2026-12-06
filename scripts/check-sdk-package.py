@@ -129,6 +129,11 @@ def main():
                 "LICENSE",
                 "NOTICE",
             }
+            assert package_metadata["Summary"] == metadata["project"]["description"]
+            assert package_metadata.get_payload() == (SOURCE / "README.md").read_text()
+            assert sorted(package_metadata.get_all("Project-URL", [])) == sorted(
+                f"{label}, {url}" for label, url in metadata["project"]["urls"].items()
+            )
             for name in ("LICENSE", "NOTICE"):
                 assert (
                     archive.read(

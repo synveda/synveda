@@ -2,9 +2,9 @@
 
 This initial, unpublished slice covers 17 operations from Synveda's checked
 OpenAPI: Sessions, observations, Context, approved immutable Skills, Knowledge
-proposals and expansion, and audit pages. The generated contracts include the source SHA-256;
-they target the 0.4.4 API in this checkout. Broader API coverage, published
-packages and a public support policy remain in `docs/backlog/ADPT-4.md`.
+proposals and expansion, and audit pages. The generated contracts include the
+source SHA-256 of the API version named [below](#compatibility-and-release-boundary).
+Broader API coverage and published packages remain in `docs/backlog/ADPT-4.md`.
 
 TypeScript uses Node's maintained Fetch implementation; Python uses HTTPX.
 Neither client implements retrieval, policy, OAuth, orchestration or automatic
@@ -76,8 +76,10 @@ generated types, operation bindings, contract metadata and `py.typed`.
 
 ## Compatibility and release boundary
 
-SDK version **0.1.0** targets API version **0.4.12** and checked OpenAPI SHA-256
-`3ee61fb7006b8d2f7dea3111320e5090a230e0f0d31ab2b19b8e6d7f631bae1d`.
+SDK version **0.1.0-rc.1** on npm, spelled **0.1.0rc1** for Python, targets API version
+**0.4.12** and checked OpenAPI SHA-256
+`3ee61fb7006b8d2f7dea3111320e5090a230e0f0d31ab2b19b8e6d7f631bae1d`, the same document as
+the published v0.4.12 release.
 That digest covers the whole API document; the SDK exposes only the 17 selected
 operations and 81 reachable schemas. Another server version or contract has no
 compatibility claim from these checks. Regenerate after reviewed contract or
@@ -128,25 +130,21 @@ earlier emulated amd64 result remains tied to its original commit.
 | Declared CI, Linux amd64 | 22 / 3.11 and 24 / 3.14 | Both rows run SDK drift and archive checks; only the minimum pair runs gateway acceptance. Remote execution remains unverified. |
 
 The package manifests' Node 22+/Python 3.11+ requirements are minimums, not
-proof for every higher runtime or platform. Public support windows and
-deprecation commitments remain owner decisions. The existing authenticated
-workflow evidence below belongs to its named source/deployment; archive replay
-does not extend it to another server.
+proof for every higher runtime or platform. No published release has a
+compatibility claim yet. The existing authenticated workflow evidence below
+belongs to its named source/deployment; archive replay does not extend it to
+another server.
 
 | Publishing prerequisite | Current state / required decision |
 | --- | --- |
 | First-party licence | Apache-2.0, matching the repository. Root `LICENSE` and `NOTICE` are canonical; the existing generator copies them into both packages. Archive checks verify installed licence metadata and byte-identical text. Third-party terms and the dependency allowlist remain unchanged. |
-| Package namespaces | Both packages remain Synveda-managed: `@synveda/sdk` on npm and `synveda-sdk` on PyPI. GitHub confirms repository ownership by the `synveda` organization; registry publishing rights are separate and remain unverified. The npm package remains private and the Python name remains a local build name. |
-| Publisher and provenance | Confirm release owner, trusted publisher identities and signing/provenance custody before adding publication automation. |
-| Support policy | Adopt or revise the measured runtime/server window and define compatibility/deprecation policy; no broader range is inferred here. |
+| Package namespaces | Accepted: `@synveda/sdk` on npm and `synveda-sdk` on PyPI, Synveda-managed. Registry control is separate from GitHub ownership and is not yet verified. |
+| Publisher and provenance | Accepted: one SDK-only workflow, `sdk-release.yml`, on `sdk-v*` tags, publishing the tested archives through registry trusted publishing from the `sdk-release` environment. |
+| Support policy | Accepted: Linux amd64 with Node 22/Python 3.11 and Node 24/Python 3.14; claims only for tested SDK/server pairs. Before 1.0, a breaking change needs a new minor version; a defective version is deprecated or yanked, never replaced. |
 
-The [release decision proposal](../docs/backlog/ADPT-4.md#release-decision-proposal)
-names a first candidate, an SDK-only OIDC publishing path, a narrow compatibility
-policy and three implementation batches. The owner has confirmed repository
-licence inheritance and Synveda stewardship; the release mechanics and support
-policy remain proposed choices. The older product release `v0.2.0` predates this
-checked contract, so a release must name
-the exact tested server source/image and digest, not just an API version string.
+The owner accepted the [release decision proposal](../docs/backlog/ADPT-4.md#release-decision-proposal)
+on 2026-12-05; [ADR-0166](../docs/adr/adr-0166-sdk-releases-through-trusted-publishing.md)
+records it.
 
 ## Check local package archives
 
