@@ -31,6 +31,7 @@ session and its review state.*
 | Start the next session informed | At session start, the client hook requests context: relevant approved knowledge within a configurable token budget (1,500 estimated tokens in the built-in templates). Agents can search further through the MCP `recall` tool. The **Context Inspector** shows which revisions were selected and why. | Approved knowledge in a project the session can read. |
 | Control who sees what | Knowledge belongs to a personal scope, a workspace or a project. Roles are granted per scope. Embedded Cedar policy checks every read and write, PostgreSQL row-level security enforces tenant isolation, and a hash-chained audit log records decisions without copying knowledge bodies. | An OIDC identity provider (Keycloak is bundled for evaluation). |
 | Share reviewed agent instructions | Versioned Skill bundles are reviewed, then synced to Claude Code or Codex CLI skills folders. MCP server definitions can be recorded for a project; the gateway never runs those tools. | The native `synveda` client. |
+| Build it into your own agent or tool | [Python and TypeScript SDKs](#build-with-the-sdks) open sessions, get context, search knowledge and propose new knowledge for review through the API. | An access token, and the SDK candidate for your server's release. |
 
 The default Docker evaluation makes no calls to model, embedding or analytics
 services: search is PostgreSQL full-text search, and telemetry goes to a local
@@ -244,9 +245,120 @@ it works and how to disconnect.
 Hooks record a repository's sessions only after `--observation on`; context
 works either way. Other MCP clients, such as Cursor or VS Code, can use
 `recall` through `synveda adapter install --client NAME`. On native Windows the
-client connects to a server running elsewhere. Python and TypeScript SDKs cover
-an initial part of the API, published as release candidates; see the [SDK guide](sdks/README.md) and
-the [OpenAPI contract](docs/api/openapi.json).
+client connects to a server running elsewhere. To call Synveda from your own
+code instead, use the [SDKs](#build-with-the-sdks).
+
+## Build with the SDKs
+
+The Python and TypeScript SDKs are typed clients for Synveda's API, for an
+agent, script or tool of your own. With them you can:
+
+- open a session, record its events and end it;
+- get context for a session;
+- search knowledge, and propose new knowledge for review;
+- list approved Skills and read their files;
+- see who you are signed in as, and read audit events.
+
+The SDKs only make the calls; the server checks access, applies policy and
+writes the audit log. Your code supplies the access token, and the
+[client adapters](#connect-an-agent-client), not the SDKs, record an agent's
+sessions.
+
+The SDKs are release candidates. Install the newest one:
+
+```sh
+npm install @synveda/sdk@next        # TypeScript, Node 22 or later
+pip install "synveda-sdk>=0.1.0rc1"  # Python 3.11 or later
+```
+
+Each candidate targets one server release. To match an older server, install
+the exact version listed under
+[Published candidates](sdks/README.md#published-candidates).
+
+This example opens a session, asks for context and ends the session, using
+your `synveda login` sign-in. The client sends your token only to the gateway
+you signed in to. Replace `WORKSPACE_ID` and `PROJECT_ID` with your own;
+`get_me` lists them.
+
+```typescript
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { Client } from "@synveda/sdk";
+
+const execFileAsync = promisify(execFile);
+const cliCredentials = async () => JSON.parse((await execFileAsync("synveda", ["auth", "token", "--json"])).stdout);
+const gatewayUrl = (await cliCredentials()).gateway_url;
+const synveda = new Client(gatewayUrl, async () => {
+  const current = await cliCredentials();
+  if (current.gateway_url !== gatewayUrl) throw new Error("signed in to a different gateway");
+  return current.access_token;
+});
+
+const runId = randomUUID();
+const session = await synveda.request("open_session", {
+  body: { workspace_id: WORKSPACE_ID, project_id: PROJECT_ID, client_name: "release-bot" },
+  idempotencyKey: `${runId}-session`,
+});
+const path = { session_id: session.data.id };
+const context = await synveda.request("create_context_run", {
+  path,
+  body: { query: "How should ingestion retries behave?" },
+  idempotencyKey: `${runId}-context`,
+});
+console.log(context.data.rendered);
+await synveda.request("end_session", { path, body: { status: "ended" } });
+```
+
+<details>
+<summary>The same in Python</summary>
+
+```python
+import asyncio, json, subprocess, uuid
+from synveda import Client, operations
+
+def cli_credentials() -> dict:
+    result = subprocess.run(["synveda", "auth", "token", "--json"], capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+async def main() -> None:
+    gateway_url = (await asyncio.to_thread(cli_credentials))["gateway_url"]
+
+    async def token(_refresh: bool) -> str:
+        current = await asyncio.to_thread(cli_credentials)
+        if current["gateway_url"] != gateway_url:
+            raise RuntimeError("signed in to a different gateway")
+        return current["access_token"]
+
+    run_id = uuid.uuid4()
+    async with Client(gateway_url, token) as synveda:
+        session = await operations.open_session(
+            synveda,
+            {"workspace_id": WORKSPACE_ID, "project_id": PROJECT_ID, "client_name": "release-bot"},
+            idempotency_key=f"{run_id}-session",
+        )
+        path = {"session_id": session.data["id"]}
+        context = await operations.create_context_run(
+            synveda,
+            {"query": "How should ingestion retries behave?"},
+            path=path,
+            idempotency_key=f"{run_id}-context",
+        )
+        print(context.data["rendered"])
+        await operations.end_session(synveda, {"status": "ended"}, path=path)
+
+asyncio.run(main())
+```
+
+</details>
+
+Some calls, such as opening a session or getting context, require an
+idempotency key. Use a new key for each piece of work and reuse it only to
+retry: the retry returns the first result, or is refused if that result no
+longer applies. A refused call raises `ApiError`; a timeout or network failure
+raises `TransportError`. The [SDK guide](sdks/README.md) covers sign-in,
+timeouts, retries and pagination, and the
+[OpenAPI contract](docs/api/openapi.json) describes the full API.
 
 ## Client support
 
@@ -296,6 +408,7 @@ admits operator-managed PostgreSQL 14–18, within the evidence tiers of the
 ## Learn more and contribute
 
 - [Product guide](docs/INSTALL.md) — sign-in, access, configuration, reviews and client setup
+- [SDK guide](sdks/README.md) — the Python and TypeScript clients, their releases and how they are checked
 - [Security model](docs/SECURITY.md) and [vulnerability reporting](SECURITY.md)
 - [Architecture](docs/SYNVEDA_TECH_PLAN.md), [decision records](docs/adr/README.md) and [open work](docs/backlog/STATUS.md)
 - [Contributing](CONTRIBUTING.md) and [source development](docs/DEVELOPMENT.md)

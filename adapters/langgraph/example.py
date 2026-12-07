@@ -40,10 +40,15 @@ def cli_credentials():
 async def main():
     project_id, message = sys.argv[1:]
 
-    async def bearer(_refresh):
-        return (await asyncio.to_thread(cli_credentials))["access_token"]
+    gateway_url = cli_credentials()["gateway_url"]
 
-    async with Client(cli_credentials()["gateway_url"], bearer) as client:
+    async def bearer(_refresh):
+        current = await asyncio.to_thread(cli_credentials)
+        if current["gateway_url"] != gateway_url:
+            raise RuntimeError("signed in to a different gateway")
+        return current["access_token"]
+
+    async with Client(gateway_url, bearer) as client:
         print(await converse(client, project_id, init_chat_model(os.environ["MODEL"]), message))
 
 
