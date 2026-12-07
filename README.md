@@ -398,9 +398,10 @@ is not yet production-ready: high availability, off-host disaster recovery,
 production key management and supported upgrades between releases are open
 work. Each release refuses databases from an incompatible schema, so back up
 before trying a newer bundle. The [readiness assessment](docs/PRODUCTION_READINESS.md)
-records current limits and evidence. In v0.4.13, `upgrade` messages state
-only the recovery direction, and expanding Knowledge in another person's
-Session serves only items that Session's opener may still read. The
+records current limits and evidence. In v0.4.13, no `upgrade` message says
+that a migration ran or that the installed release cannot serve the database,
+and expanding Knowledge in another person's Session serves only items that
+Session's opener may still read. The
 [upgrade guide](docs/UPGRADING.md) says which pairs have been drilled. It
 admits operator-managed PostgreSQL 14–18, within the evidence tiers of the
 [deployment contract](docs/DEPLOYMENT_CONTRACT.md#postgresql-compatibility).
