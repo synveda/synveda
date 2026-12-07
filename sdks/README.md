@@ -253,7 +253,22 @@ publish nothing: correct its settings, then rerun the failed jobs, which reuse t
 
 ### Published candidates
 
-**`sdk-v0.1.0-rc.1`**, published on 2026-12-06 by [run 47673046487](https://github.com/synveda/synveda/actions/runs/47673046487) from
+**`sdk-v0.1.0-rc.2`** targets server v0.4.13. It was published on 2026-12-07 by
+[run 47782411735](https://github.com/synveda/synveda/actions/runs/47782411735) from `1d21225b`,
+the v0.4.13 release source, whose full CI passed the SDK gateway acceptance on Node 22/Python 3.11.
+
+| Archive | Version | SHA-256 |
+| --- | --- | --- |
+| npm tarball | `0.1.0-rc.2` | `c5b2ae7be6920d6b7128c8300954a5a293a45b789ce123cdf1d85bbd8b59b3d0` |
+| Python sdist | `0.1.0rc2` | `57d562fd014271b4dd1f28c4a70fadc26bb449d83c3b42d19c26788362890fe7` |
+| Python wheel | `0.1.0rc2` | `056a8504ba75a1b3fdcf2b23e5f465f7ad55e9a6ad09ef3c517b6cda501302fc` |
+
+The npm package's provenance is in the
+[Sigstore transparency log](https://search.sigstore.dev/?logIndex=4286068895); PyPI shows an
+attestation for each file.
+
+**`sdk-v0.1.0-rc.1`** targets server v0.4.12. It was published on 2026-12-06 by
+[run 47673046487](https://github.com/synveda/synveda/actions/runs/47673046487) from
 `54613939`. That commit's full CI passed the SDK gateway acceptance on Node 22/Python 3.11, and
 its API document equals v0.4.12's.
 
@@ -267,10 +282,10 @@ The npm package's provenance is in the
 [Sigstore transparency log](https://search.sigstore.dev/?logIndex=4282376830); PyPI shows an
 attestation for each file.
 
-Install a candidate by its exact version, such as `npm install @synveda/sdk@0.1.0-rc.1` or
-`pip install synveda-sdk==0.1.0rc1`. npm's `next` dist-tag names the newest candidate; `latest`
+Install a candidate by its exact version, such as `npm install @synveda/sdk@0.1.0-rc.2` or
+`pip install synveda-sdk==0.1.0rc2`. npm's `next` dist-tag names the newest candidate; `latest`
 stays on the deprecated placeholder `0.0.0-bootstrap.0` until the first final release. pip
-skips prereleases unless a requirement names one, such as `==0.1.0rc1`, or `--pre` is given.
+skips prereleases unless a requirement names one, such as `==0.1.0rc2`, or `--pre` is given.
 
 ## Application boundary
 

@@ -25,6 +25,37 @@ anonymous download. Its upload-only failure was recovered from the original
 workflow artifacts; that workflow remains failed while its installation jobs
 and recovered release are verified. v0.3.0 also remains immutable.
 
+## Controlled evaluation v0.4.13
+
+The [controlled evaluation v0.4.13 release](https://github.com/synveda/synveda/releases/tag/v0.4.13)
+uses exact source `1d21225ba8d3a287b2a4730b56a55566c5fbb024`. Its
+[full main-push CI](https://github.com/synveda/synveda/actions/runs/47694248646) and
+[nonpublishing Release drill](https://github.com/synveda/synveda/actions/runs/47694269341)
+each passed on their first attempt. The owner-approved
+[tagged publication](https://github.com/synveda/synveda/actions/runs/47711026777)
+passed all 16 jobs on its first attempt. Its publish job attested `SHA256SUMS`,
+uploaded all 55 assets to the draft, found it with the bounded lookup and
+published it; no recovery was needed.
+
+The release contains 55 public files: 53 payloads, the signed checksum
+inventory that covers them and its Sigstore bundle. On 2026-12-07 all 55 files
+were downloaded anonymously. They matched GitHub's asset digests and the run's
+`verified-release-assets` artifact, and all 53 payloads matched the inventory.
+The inventory's attestation verified for the exact tag and source and the
+release workflow on a GitHub-hosted runner. The tag's own
+`scripts/check-release-assets.mjs` passed the assets as qualified without
+changing the signed checksum bytes. The chart is byte-identical to the drill's.
+As before, the console and plugin archives have identical file contents but
+their bytes differ by entry timestamps; the reference bundle differs only in
+its image digest pins.
+
+No Extended Tests run used this commit. The
+[retained record](../demos/evidence/ops12-0413-controlled-release.json) binds
+source, run IDs and attempts, inventory and report hashes, and published chart
+bytes. The same limits as v0.4.12 apply, and the three guide-only trials remain
+pending. The v0.4.12 → v0.4.13 upgrade, which runs no migration, was not
+drilled before publication.
+
 ## Controlled evaluation v0.4.12
 
 The [controlled evaluation v0.4.12 release](https://github.com/synveda/synveda/releases/tag/v0.4.12)

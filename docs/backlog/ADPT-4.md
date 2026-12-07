@@ -88,6 +88,11 @@ the build job had tested, whose digests equal the dry run's.
 The [v0.4.13 preparation](OPS-12.md#v0413-release-preparation-2026-12-06) moves both packages to
 `0.1.0-rc.2` (Python `0.1.0rc2`), targeting API 0.4.13.
 
+On 2026-12-07, after v0.4.13 was published, tag `sdk-v0.1.0-rc.2` on its release source
+`1d21225b` published the second candidate to npm and PyPI on the first attempt of each job; the
+[SDK guide](../../sdks/README.md#published-candidates) lists its versions, run and archive
+digests.
+
 Batch 3 is next. Outside the repository, the owner still needs to:
 
 - name the release owner and the account-recovery custodian;

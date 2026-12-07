@@ -56,11 +56,11 @@ The quickstart below runs this flow with fictional sample data and no agent.
 ## Try it locally
 
 <a id="install-for-local-evaluation"></a>
-This route uses the prebuilt Docker bundle from the latest release, **v0.4.12**,
+This route uses the prebuilt Docker bundle from the latest release, **v0.4.13**,
 with bundled PostgreSQL and Keycloak. It needs no source checkout, compiler,
 cloud account or model API key.
 
-<!-- installation-version: 0.4.13; publication: unreleased -->
+<!-- installation-version: 0.4.13; publication: published -->
 **Prerequisites**
 
 - A native Linux host, AMD64 or ARM64. macOS, Docker Desktop and Windows/WSL2
@@ -75,15 +75,15 @@ cloud account or model API key.
 ### 1. Download and verify
 
 Run this whole block in a terminal, from a directory where the new
-`synveda-0.4.12` folder can be created. It extracts the bundle only after the
+`synveda-0.4.13` folder can be created. It extracts the bundle only after the
 publisher attestation and checksum both pass. `SOURCE_SHA` is the release's
-source commit from the [v0.4.12 release notes](https://github.com/synveda/synveda/releases/tag/v0.4.12).
+source commit from the [v0.4.13 release notes](https://github.com/synveda/synveda/releases/tag/v0.4.13).
 
 ```sh
 (
   set -eu
-  RELEASE_VERSION=0.4.12
-  SOURCE_SHA=9223f597e08f2bd82a51dea575d5f88854cfc560
+  RELEASE_VERSION=0.4.13
+  SOURCE_SHA=1d21225ba8d3a287b2a4730b56a55566c5fbb024
   release_url="https://github.com/synveda/synveda/releases/download/v$RELEASE_VERSION"
   mkdir "synveda-$RELEASE_VERSION" || exit 1
   cd "synveda-$RELEASE_VERSION" || exit 1
@@ -106,10 +106,10 @@ source commit from the [v0.4.12 release notes](https://github.com/synveda/synved
     sha256sum --check reference.sha256 || exit 1
   fi
   tar -xzf "synveda-reference-$RELEASE_VERSION.tar.gz" || exit 1
-) && cd synveda-0.4.12/synveda-reference-0.4.12
+) && cd synveda-0.4.13/synveda-reference-0.4.13
 ```
 
-Success ends with `synveda-reference-0.4.12.tar.gz: OK` and leaves you in the
+Success ends with `synveda-reference-0.4.13.tar.gz: OK` and leaves you in the
 extracted bundle. Run the remaining commands from that directory.
 
 ### 2. Check the local settings
@@ -400,14 +400,15 @@ in more depth.
 | Helm chart | An existing Kubernetes cluster, with bundled or existing PostgreSQL and OIDC | [Deploy to Kubernetes](deploy/helm/synveda/README.md) |
 | Source checkout | Changing Synveda or running its tests | [Development guide](docs/DEVELOPMENT.md) |
 
-v0.4.12 is a controlled evaluation release with one gateway and one worker. It
+v0.4.13 is a controlled evaluation release with one gateway and one worker. It
 is not yet production-ready: high availability, off-host disaster recovery,
 production key management and supported upgrades between releases are open
 work. Each release refuses databases from an incompatible schema, so back up
 before trying a newer bundle. The [readiness assessment](docs/PRODUCTION_READINESS.md)
-records current limits and evidence. In v0.4.12, the read-only migration check
-refuses every open transition, and `upgrade` runs that check after a failure
-in its `migrating` phase. The
+records current limits and evidence. In v0.4.13, no `upgrade` message says
+that a migration ran or that the installed release cannot serve the database,
+and expanding Knowledge in another person's Session serves only items that
+Session's opener may still read. The
 [upgrade guide](docs/UPGRADING.md) says which pairs have been drilled. It
 admits operator-managed PostgreSQL 14–18, within the evidence tiers of the
 [deployment contract](docs/DEPLOYMENT_CONTRACT.md#postgresql-compatibility).
