@@ -291,6 +291,12 @@ receives `refresh: boolean` and an `AbortSignal`. Reuse the application's
 maintained OIDC client or the existing `synveda auth token --json` command
 after `synveda login`. When using CLI credentials, bind the client to the
 returned `gateway_url`; a repository setting must not redirect that bearer.
+A provider failure, such as a refused gateway change, raises only
+`TransportError` with kind `credential`; the SDK does not report the
+provider's own error because it can contain a credential. Have the provider
+print a safe reason, as the README examples do. To check the CLI sign-in
+without printing the token, run `synveda auth token --json >/dev/null`, which
+prints only an error.
 Keycloak remains the Compose reference IdP through generic OIDC/PKCE.
 
 The default total deadline is 30 seconds (maximum 120); request and response
