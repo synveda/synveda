@@ -361,10 +361,11 @@ idempotency key. Use a new key for each piece of work and reuse it only to
 retry: the retry returns the first result, or is refused if that result no
 longer applies. A refused call raises `ApiError`; a timeout or network failure
 raises `TransportError`. So does a failing token function, with kind
-`credential`. The SDK does not report the function's own error, which can
-contain a credential, so the examples print their reason before failing. The
-[SDK guide](sdks/README.md) covers sign-in, timeouts, retries and pagination,
-and the [OpenAPI contract](docs/api/openapi.json) describes the full API.
+`credential`: the SDK does not report the function's own error, which can
+contain a credential. The examples print only a gateway mismatch. The
+[SDK guide](sdks/README.md) says how to diagnose other failures and covers
+sign-in, timeouts, retries and pagination, and the
+[OpenAPI contract](docs/api/openapi.json) describes the full API.
 
 ## Client support
 
