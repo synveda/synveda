@@ -45,7 +45,8 @@ async def main():
     async def bearer(_refresh):
         current = await asyncio.to_thread(cli_credentials)
         if current["gateway_url"] != gateway_url:
-            raise RuntimeError("signed in to a different gateway")
+            print(f"Signed in to {current['gateway_url']}, not {gateway_url}.", file=sys.stderr)
+            raise RuntimeError("gateway changed")
         return current["access_token"]
 
     async with Client(gateway_url, bearer) as client:

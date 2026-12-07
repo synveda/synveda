@@ -291,7 +291,10 @@ const cliCredentials = async () => JSON.parse((await execFileAsync("synveda", ["
 const gatewayUrl = (await cliCredentials()).gateway_url;
 const synveda = new Client(gatewayUrl, async () => {
   const current = await cliCredentials();
-  if (current.gateway_url !== gatewayUrl) throw new Error("signed in to a different gateway");
+  if (current.gateway_url !== gatewayUrl) {
+    console.error(`Signed in to ${current.gateway_url}, not ${gatewayUrl}.`);
+    throw new Error("gateway changed");
+  }
   return current.access_token;
 });
 
@@ -314,7 +317,7 @@ await synveda.request("end_session", { path, body: { status: "ended" } });
 <summary>The same in Python</summary>
 
 ```python
-import asyncio, json, subprocess, uuid
+import asyncio, json, subprocess, sys, uuid
 from synveda import Client, operations
 
 def cli_credentials() -> dict:
@@ -327,7 +330,8 @@ async def main() -> None:
     async def token(_refresh: bool) -> str:
         current = await asyncio.to_thread(cli_credentials)
         if current["gateway_url"] != gateway_url:
-            raise RuntimeError("signed in to a different gateway")
+            print(f"Signed in to {current['gateway_url']}, not {gateway_url}.", file=sys.stderr)
+            raise RuntimeError("gateway changed")
         return current["access_token"]
 
     run_id = uuid.uuid4()
@@ -356,8 +360,11 @@ Some calls, such as opening a session or getting context, require an
 idempotency key. Use a new key for each piece of work and reuse it only to
 retry: the retry returns the first result, or is refused if that result no
 longer applies. A refused call raises `ApiError`; a timeout or network failure
-raises `TransportError`. The [SDK guide](sdks/README.md) covers sign-in,
-timeouts, retries and pagination, and the
+raises `TransportError`. So does a failing token function, with kind
+`credential`: the SDK does not report the function's own error, which can
+contain a credential. The examples print only a gateway mismatch. The
+[SDK guide](sdks/README.md) says how to diagnose other failures and covers
+sign-in, timeouts, retries and pagination, and the
 [OpenAPI contract](docs/api/openapi.json) describes the full API.
 
 ## Client support
