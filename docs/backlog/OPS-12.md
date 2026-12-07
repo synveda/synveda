@@ -3654,3 +3654,73 @@ Next steps:
 5. After publication: flip the installation markers, name v0.4.13 in the
    guides, list rc.2 in the SDK guide and write the retained evidence record.
 6. Drill v0.4.12 → v0.4.13 with the published launchers.
+
+### v0.4.13 publication (2026-12-07)
+
+[v0.4.13](https://github.com/synveda/synveda/releases/tag/v0.4.13) was published
+on 2026-12-07 from exact source `1d21225ba8d3a287b2a4730b56a55566c5fbb024`, the
+merge of the [release preparation](#v0413-release-preparation-2026-12-06). The
+tag followed once main CI and the drill had passed. The owner approved the
+protected `release` environment three times: for the image copy, asset
+assembly and publication. No maximum maintenance window was set, so the notes
+give only the proposed 15 minutes.
+
+Runs on the exact source, each on attempt 1:
+- [Full main-push CI](https://github.com/synveda/synveda/actions/runs/47694248646):
+  29 jobs passed, none skipped, including every PostgreSQL 14–18 job and the
+  SDK gateway acceptance.
+- [Nonpublishing drill](https://github.com/synveda/synveda/actions/runs/47694269341):
+  15 jobs passed and only the publisher was skipped.
+- [Tagged publication](https://github.com/synveda/synveda/actions/runs/47711026777):
+  all 16 jobs passed. `Publish verified release` attested the inventory,
+  uploaded all 55 assets to the draft and published it at 08:38:24 UTC. The
+  bounded lookup from PR #181 found the draft, so no recovery was needed.
+- [SDK release](https://github.com/synveda/synveda/actions/runs/47782411735),
+  from tag `sdk-v0.1.0-rc.2` on the same commit: all four jobs passed and the
+  owner approved npm and then PyPI. ADPT-4 records the candidate.
+
+No Extended Tests run used this commit.
+
+Evidence (2026-12-07, macOS arm64, gh 2.100.0):
+- All 55 public files were downloaded anonymously. They matched GitHub's asset
+  digests and were byte-identical to the run's `verified-release-assets`
+  artifact. All 53 payloads matched `SHA256SUMS`.
+- `gh attestation verify` passed with the same policy as the earlier records.
+  The signing run is the tagged run's attempt 1, on a GitHub-hosted runner.
+- The tag's own `scripts/check-release-assets.mjs` passed the 53 assets as
+  qualified. The signed `SHA256SUMS` bytes were unchanged afterwards.
+- The chart is byte-identical to the drill's `release-assets` artifact. The
+  console and plugin archives have identical file contents; only their entry
+  timestamps differ. The reference bundle differs from the drill's only in its
+  80 image digest pins: the drill pins its own candidate images.
+- All six client reports name the exact source with a clean tree, list the
+  same checks as v0.4.12's, and their archive hashes match the inventory.
+- Both architectures' reports passed: Docker (7 checks and 5 fault checks),
+  consumer (20 checks), the four Kubernetes ownership modes, and anonymous
+  Docker Hub and GHCR pulls. Both PostgreSQL images, bundled and
+  CloudNativePG, are 17.11; the bundled image reports `PG_VERSION`
+  `17.11-1.pgdg12+2`, as in v0.4.12.
+- GitHub lists v0.4.13 as the latest release.
+- The README and Helm download blocks, run unchanged in new empty
+  directories, verified the publisher and checksums and extracted the bundle
+  and chart. The Docker guide's block is byte-identical to README's.
+
+The [retained record](../../demos/evidence/ops12-0413-controlled-release.json)
+follows the v0.4.11 record's shape and adds the reference bundle comparison,
+the Docker fault checks and the SDK release run.
+
+`docs/installation.json` and the four `installation-version` markers now say
+published. README, INSTALL, the Docker, consumer and Helm guides,
+`deploy/README.md`, the client and agent guides, the roadmap and the site name
+v0.4.13 as the current release, and the download blocks pin
+`RELEASE_VERSION=0.4.13` with source `1d21225b`. The deployment contract gives
+v0.4.13 its own published tier, the upgrade table pins the v0.4.13 source, and
+INSTALL says the v0.4.12 → v0.4.13 pair has not been drilled from the
+published bundles.
+
+Next steps:
+1. Drill v0.4.12 → v0.4.13 with the published launchers. It runs no
+   migration, so the published-drill gate stays open.
+2. Run the Windows installer and browser sign-in on a Windows host.
+3. Rerun the published sample and the native Codex and Copilot adapter
+   install on v0.4.13, and the three unfamiliar engineers' guide-only trials.
