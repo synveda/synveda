@@ -181,7 +181,7 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
 ] }
 opentelemetry_sdk = "0.32"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 # OKF v0.2 is Markdown with YAML frontmatter. The adapter parses YAML as an
 # external exchange format and immediately projects it into bounded JSON;
 # Synveda's own persisted/configuration formats remain JSON (ADR-0087). MIT/Apache-2.0.
