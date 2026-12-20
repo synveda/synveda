@@ -359,6 +359,7 @@ if [ "$1" = container ] && [ "$2" = wait ]; then
   exit 0
 fi
 case " $* " in
+  *" run --rm --no-deps --no-TTY --pull never \${SYNVEDA_FAKE_ONE_SHOT_FAIL:-none} "*) exit 53 ;;
   *" stop --timeout 210 gateway worker keycloak-realm-convergence keycloak "*)
     [ "\${SYNVEDA_FAKE_BACKUP_STOP_FAIL:-0}" = 0 ] || exit 46
     ;;
@@ -1175,8 +1176,8 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       "<pitr-repository> <archive-list> <17-1>",
       "<database-pitr-restore> <restore> <20261022-181600F> <name> <point-1>",
       "<--wait-timeout> <3600> <postgres>",
-      "<--force-recreate> <database-bootstrap>",
-      "<--force-recreate> <keycloak-database-bootstrap>",
+      "<run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <database-bootstrap>",
+      "<run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <keycloak-database-bootstrap>",
       "<never> <migrate> <migration-check>",
       "<run> <--rm> <--no-deps> <recovery-verify>",
       "<run> <--rm> <--no-deps> <recovery-key-refusal>",
@@ -1184,6 +1185,7 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       "<--force-recreate> <browser-acceptance>",
     ].map((marker) => calls.indexOf(marker));
     assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), calls);
+    assert.doesNotMatch(calls, /<up>[^\n]*<--wait>[^\n]*<(?:keycloak-)?database-bootstrap>/);
     assert.match(calls, /compose\.postgres\.pitr\.restore\.yaml/);
     assert.doesNotMatch(`${restored.stdout}${restored.stderr}${calls}`, new RegExp(`private-key-sentinel|${PITR_CIPHER}`));
     assert.ok(existsSync(join(target.runtime, "pitr-restored.json")));
@@ -3426,25 +3428,16 @@ test("isolated restore verifies recovered state before graph convergence and bro
       );
     }
     const calls = readFileSync(target.log, "utf8");
-    const firstSynvedaBootstrap = calls.indexOf(
-      " <up> <--no-build> <--detach> <--wait> <--wait-timeout> <3600> <--force-recreate> <database-bootstrap>",
-    );
-    const firstKeycloakBootstrap = calls.indexOf(
-      " <up> <--no-build> <--detach> <--wait> <--wait-timeout> <3600> <--force-recreate> <keycloak-database-bootstrap>",
-      firstSynvedaBootstrap,
-    );
+    const synvedaBootstrap = " <run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <database-bootstrap>";
+    const keycloakBootstrap = " <run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <keycloak-database-bootstrap>";
+    const firstSynvedaBootstrap = calls.indexOf(synvedaBootstrap);
+    const firstKeycloakBootstrap = calls.indexOf(keycloakBootstrap, firstSynvedaBootstrap);
     const databaseRestore = calls.indexOf(
       " <run> <--rm> <--no-deps> <database-restore>",
       firstKeycloakBootstrap,
     );
-    const secondSynvedaBootstrap = calls.indexOf(
-      " <up> <--no-build> <--detach> <--wait> <--wait-timeout> <3600> <--force-recreate> <database-bootstrap>",
-      firstSynvedaBootstrap + 1,
-    );
-    const secondKeycloakBootstrap = calls.indexOf(
-      " <up> <--no-build> <--detach> <--wait> <--wait-timeout> <3600> <--force-recreate> <keycloak-database-bootstrap>",
-      firstKeycloakBootstrap + 1,
-    );
+    const secondSynvedaBootstrap = calls.indexOf(synvedaBootstrap, firstSynvedaBootstrap + 1);
+    const secondKeycloakBootstrap = calls.indexOf(keycloakBootstrap, firstKeycloakBootstrap + 1);
     const correctKey = calls.indexOf(
       " <run> <--rm> <--no-deps> <recovery-verify>",
       secondKeycloakBootstrap,
@@ -3471,6 +3464,7 @@ test("isolated restore verifies recovered state before graph convergence and bro
       calls,
     );
     assert.match(calls, /compose\.restore\.yaml/);
+    assert.doesNotMatch(calls, /<up>[^\n]*<--wait>[^\n]*<(?:keycloak-)?database-bootstrap>/);
     const secretSentinels = [
       "synveda_kms_key",
       "keycloak_convergence_admin_password",
@@ -3481,6 +3475,38 @@ test("isolated restore verifies recovered state before graph convergence and bro
     );
   } finally {
     rmSync(target.scratch, { recursive: true, force: true });
+    rmSync(source.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a failed authority one-shot stops a restore before its next step", () => {
+  const source = fixture();
+  const roots = recoveryRoots(source);
+  const backupId = "lifecycle-one-shot";
+  try {
+    assert.equal(run(source, "up").status, 0);
+    const backedUp = run(source, "backup", { ...roots.environment, SYNVEDA_BACKUP_ID: backupId });
+    assert.equal(backedUp.status, 0, backedUp.stderr);
+    for (const service of ["database-bootstrap", "keycloak-database-bootstrap"]) {
+      const target = fixture();
+      try {
+        const restored = run(target, "restore-smoke", {
+          ...roots.environment,
+          SYNVEDA_COMPOSE_PROFILES: "demo,browser-acceptance",
+          SYNVEDA_RESTORE_SOURCE_PROJECT: source.project,
+          SYNVEDA_BACKUP_ID: backupId,
+          SYNVEDA_CONFIRM_RESTORE: `${source.project}:${backupId}:${target.project}`,
+          SYNVEDA_FAKE_ONE_SHOT_FAIL: service,
+        });
+        assert.equal(restored.status, 53, `${service}: ${restored.stderr}`);
+        const calls = readFileSync(target.log, "utf8");
+        assert.match(calls, new RegExp(` <--pull> <never> <${service}>\\n`), service);
+        assert.doesNotMatch(calls, /<database-restore>|<recovery-verify>/, service);
+      } finally {
+        rmSync(target.scratch, { recursive: true, force: true });
+      }
+    }
+  } finally {
     rmSync(source.scratch, { recursive: true, force: true });
   }
 });
