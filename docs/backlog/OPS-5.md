@@ -41,8 +41,8 @@ pass criteria for the live drill below, not claims about any current release.
 | RTO | 4 hours, under the same definition |
 | Destination | An S3-compatible bucket in the customer's own account, with object lock enabled |
 | Point-in-time window | 14 days |
-| Key custody | The local file-backed KEK and sealed per-generation recovery bundle, held offline by a custodian the customer names; the KEK is replaced yearly through the existing KEK replacement ceremony. No cloud KMS for this offer |
-| Drill cadence | `pitr-drill.sh` monthly; a manual isolated restore with public-API acceptance quarterly |
+| Key custody | The local file-backed KEK and sealed per-generation recovery bundle, held offline by a custodian the customer names; the KEK is replaced yearly through the existing KEK replacement ceremony. No cloud KMS for this offer. The custodian key lives on the isolated restore host (chosen 2026-12-21) |
+| Drill cadence | `pitr-drill.sh` weekly (monthly until 2026-12-21), each pass followed by window expiry; a manual isolated restore with public-API acceptance quarterly |
 
 What these values require of the current mechanism:
 
@@ -57,9 +57,27 @@ What these values require of the current mechanism:
   bucket with object lock and its required versioning.
 - The automated RTO excludes fetching the custody bundle, so the quarterly
   manual restore also times custodian retrieval.
-- Erased content stays in backups for the window plus any object-lock period,
-  and a restore to an earlier instant brings it back. TEN-5 owns re-applying
+- Erased content stays in backups for up to about 22 days while weekly drills
+  pass, and a restore to an earlier instant brings it back. TEN-5 owns re-applying
   completed erasures after a restore.
+
+### Owner decisions (2026-12-20 and 2026-12-21)
+
+| Decision | Value |
+| --- | --- |
+| Custody under a schedule | Seal one custody generation per change to an escrowed entry; scheduled backups bind to it |
+| Base-backup interval | Daily full backup |
+| Object lock | Compliance mode, 15 days |
+
+The drill cadence and custodian key rows above also changed on 2026-12-21.
+[ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
+Implementation is the next OPS-5 step:
+- a scheduled `pitr-backup` mode without the custodian key;
+- seal ceremonies;
+- a `pitr-drill.sh` record that names the restored backup and its age;
+- the expiry step and its invariant checks;
+- a pgBackRest pin at or above 2.59.2;
+- a local object-lock rehearsal.
 
 Incident ownership remains open.
 
@@ -247,7 +265,7 @@ through the CLI. The application drill is a partial pass with these results:
 
 The local S3 server is not off-host custody. No
 owner-selected RPO/RTO, retention or drill cadence existed when it ran; the
-2026-11-01 owner decisions above now set them. RPO is defined as
+owner decisions above now set them. RPO is defined as
 commits after the last archived WAL segment at the loss instant, bounded by
 `archive_timeout` (60 seconds in Compose, 10 in the rehearsal). RTO is defined
 from the first restore command to promoted and verified, then on to browser
@@ -261,13 +279,13 @@ Inputs that only the owner can supply:
 1. one approved S3-compatible bucket and region (AWS S3 or compatible) with
    object lock enabled, a backup credential and a read-only restore
    credential, and its CA if private;
-2. a retained-key custodian who holds the custodian key and moves each
-   `custody.svrc` off-host;
+2. a retained-key custodian who holds the custodian key, installs it on the
+   isolated restore host and moves each `custody.svrc` off-host;
 3. an authorised isolated restore host or project with no access to the
    source storage.
 
-The RPO, RTO, window and cadence the drill must meet are the
-[owner decisions](#owner-decisions-2026-11-01) above.
+The RPO, RTO, window and cadence the drill must meet are the owner decisions
+above.
 
 The published reference and consumer bundles do not yet carry the `pitr`
 PostgreSQL image, its overlays or `pitr-recovery.mjs`, so this path runs from
@@ -360,7 +378,8 @@ application acceptance.
   checks.
 - Corrupt archive, expired credential, object-store outage and retention-race
   fault injection.
-- Monthly production-shaped drill outside the source cluster.
+- Weekly production-shaped drill outside the source cluster, followed by
+  guarded window expiry.
 
 ## Rollout and rollback
 

@@ -1,9 +1,156 @@
 # ADR-0154: Joint PITR recovery with sealed custody and KEK replacement
 
-- **Status**: Accepted
+- **Status**: Accepted; amended once (scheduled backups, custody generations,
+  window expiry and object lock)
 - **Date**: 2026-10-22
 - **Feature(s)**: Backup/restore & DR, Docker-first portable reference deployment
 - **Deciders**: Synveda maintainers
+
+## Amendment 1 (2026-12-21): scheduled backups, custody generations, window expiry and object lock
+
+For the first small-team offer, the owner chose a 14-day point-in-time
+window, a daily full base backup, a bucket with compliance-mode object lock
+for the window plus one backup interval, and a weekly isolated restore drill.
+The owner also chose to seal custody once per key change and to keep the
+custodian key on the isolated restore host. Decisions 2 and 4 cannot run on
+that schedule. Every backup seals its own bundle with the custodian key, and
+nothing expires without an operator. This amendment replaces both decisions
+for scheduled operation. It is accepted but not implemented. None of it
+counts as evidence until the object-lock rehearsal and the live drill pass.
+
+1. **Custody generations.** A new generation is sealed only when an
+   escrowed entry changes: the KEK or its reference, the repository cipher
+   passphrase, or a database or convergence credential. Bucket credentials
+   stay unescrowed and can rotate without a new generation.
+   - The sealed header keeps only what holds across backups:
+     - the source project, tenant and custodian;
+     - the repository locator and stanza;
+     - the system identifier, WAL segment size and database names;
+     - the KEK references and entry names;
+     - a digest of the entries, keyed by a value derived from the KEK for
+       this purpose only.
+   - The header's SHA-256 is still the envelope row key, and it names the
+     generation.
+   - Sealing still needs the custodian key, so a seal happens only inside the
+     ceremony that changes an entry. That ceremony ends with a full base
+     backup bound to the new generation, because no instant between the
+     change and the first bound backup can be restored.
+2. **Per-backup binding.** A scheduled backup runs without the custodian key.
+   - It recomputes the keyed digest. If the entries differ from the newest
+     sealed generation, it refuses and raises an alert, and `pitr-mark`
+     refuses too.
+   - Otherwise it records these facts as pgBackRest annotations on the backup:
+     - the generation's name;
+     - the product and PostgreSQL image references;
+     - the server and pgvector versions;
+     - the migration head and ledger digest;
+     - the key generation counts;
+     - a MAC over those facts and the backup label, under a second key
+       derived from the KEK for this purpose only.
+   - Annotations live in `backup.info`, which the repository cipher encrypts
+     but does not authenticate. The MAC authenticates them, and a restore
+     checks it once the generation is open, before the target changes.
+   - The backup label, LSNs and WAL range still come from pgBackRest's own
+     `info`.
+3. **Restore under generations.** `pitr-restore` names a custody generation
+   and a target. It opens the generation, then selects from `info` the newest
+   backup that is bound to that generation and ends before the target.
+   - It refuses in three cases:
+     - the generation header and `info` disagree on the system identifier or
+       repository;
+     - the backup's annotations fail their MAC or name images other than the
+       selected ones;
+     - a backup bound to a later generation starts before the target, because
+       the target then needs the later generation's entries.
+   - After selection, every other check in decision 3 still runs.
+   - `verify` covers only the selected backup (`--set`), and the WAL listing
+     starts at that backup, so restore time does not grow with the 15 to 22
+     retained backups. The weekly drill adds a full-repository `verify`, so
+     corruption in any retained backup is found within a week.
+4. **Window expiry.** Backups keep `--no-expire-auto`, and expiry is a
+   separate step.
+   - It uses pgBackRest time retention: `repo1-retention-full-type=time` and
+     `repo1-retention-full=14`, with archive retention left unset. pgBackRest
+     then removes a full backup older than 14 days only while another backup
+     at least that old remains, and it removes WAL older than the oldest
+     retained full. The retained anchor and its WAL therefore reach every
+     instant in the window.
+   - Expiry needs a passing record from the weekly `pitr-drill.sh`, which
+     restores the newest backup and records that backup's label. Expiry reads
+     the record from one configured directory on the source host. The record
+     must name a backup still in `info` and be at most eight days old. How it
+     arrives is the operator's choice; a missing or stale record stops expiry
+     and raises an alert, so the cost is storage, never recoverability.
+   - After expiry, `info` must show three invariants:
+     - the oldest retained full started at least 14 days ago, or is the first
+       backup of a younger repository;
+     - WAL is contiguous from it to the newest backup;
+     - the drill-verified backup is still present.
+
+     A broken invariant raises an alert. Object lock keeps a wrong expiry
+     recoverable for the lock period.
+   - No expiry names a backup set with `--set`.
+   - The drill record is an operational guard. Object lock is the security
+     boundary.
+5. **Object lock.** The repository bucket has versioning on and a default
+   compliance-mode retention of the window plus one base-backup interval:
+   15 days at the daily interval. While each daily backup lands on schedule,
+   every object the window can need, including the anchor's files and WAL, is
+   still locked. A missed or late scheduled backup raises an alert, because
+   the window's anchor then ages past the lock.
+   - Since 2.55.1, pgBackRest sends `Content-MD5` with every upload. S3
+     requires that header, or a checksum header, for uploads to a bucket with
+     object lock.
+   - On a versioned bucket, `expire` writes delete markers, and locked
+     versions stay until their retention ends. After that, an operator-owned
+     lifecycle rule removes noncurrent versions and expired delete markers.
+   - A stolen backup credential can hide or overwrite current objects but
+     cannot destroy a locked version. Recovery then reads the repository as it
+     stood before the incident with `repo-target-time`, so the restore
+     credential needs read access to object versions.
+   - Before pgBackRest 2.59.2, `repo-target-time` failed on a prefix with more
+     than a thousand versions. The image pin moves to at least 2.59.2 before
+     that path is qualified.
+   - Each bucket behaviour is qualified first on the rehearsal server and then
+     on the owner's bucket before it is claimed.
+6. **Where the custodian key lives.** The source host holds the custodian key
+   only during a seal. The isolated restore host holds it permanently, along
+   with the custody bundles and a read-only restore credential, so that the
+   weekly drill runs unattended. That host never has access to the source
+   storage.
+
+Consequences:
+- Erased content stays in backups for up to about 22 days while drills pass,
+  and longer while they fail. Compliance mode lets no one shorten a lock,
+  including the bucket owner. Completed tenant erasures must be reapplied
+  after any restore.
+- If a change to an escrowed entry is not followed by a seal, scheduled
+  backups and marks stop and raise an alert. Instants between the change and
+  the next bound backup can never be restored.
+- Anyone who compromises the restore host and has read access to the bucket
+  can open every generation. That is the price of an unattended drill. The
+  quarterly manual restore still times retrieval from the custodian.
+
+Options considered:
+- **Seal every backup with the custodian key on the source host** (the
+  original decision 2). Rejected: the key would sit online on the source host.
+- **Seal each generation to a custodian public key.** Backups could then seal
+  without the private key. Rejected for this offer: it needs a new envelope
+  and key format, and drills still need the private key.
+- **The custodian presents the key for each drill.** Rejected by the owner:
+  expiry would stall whenever a drill waited.
+- **Keep the newest drill-verified backup under monthly drills.** Rejected:
+  retention could grow to about 45 days.
+- **Treat a clean `verify` and a custody reopen as verification.** Rejected:
+  no restore would prove the remaining set before older data goes.
+- **Predict pgBackRest's keep set in a separate planner.** Rejected: it
+  repeats time retention and would stall at every pin change. Invariants
+  checked after expiry, with object lock behind them, do the same job.
+- **Expire specific sets with `--set`.** Rejected: pgBackRest documents that
+  option as overriding retention, and time retention already expresses the
+  window.
+- **Governance-mode lock.** Rejected: an administrator with bypass permission
+  could delete locked versions. The owner chose compliance mode.
 
 ## Context
 
@@ -55,12 +202,14 @@ cluster accepts only the source's database role credentials.
    replaced header or a body moved under another header does not open. The
    bundle never goes to the bucket. The custodian moves it off-host by their
    own route. Bucket credentials are not escrowed, because the owner can
-   reissue them.
+   reissue them. For scheduled backups, amendment 1 seals one generation per
+   change to the escrowed entries and moves per-backup facts to annotations.
 3. **Restore ceremony.** `pitr-restore` targets only a fresh, confirmed
    project. Before it changes any target state it opens the custody bundle and
    requires the selected product and PostgreSQL images to match the header.
-   It reads `info`, `verify` and the WAL listing and refuses any non-zero
-   verify counter. It proves every segment from the base backup's start to
+   Amendment 1 moves this image check to the selected backup's authenticated
+   annotations. It reads `info`, `verify` and the WAL listing and refuses any
+   non-zero verify counter. It proves every segment from the base backup's start to
    the target exists on one timeline. Supported targets are `latest` and a
    restore mark recorded by `pitr-mark`. The restore then installs the escrowed
    credentials into the target, restores with `archive-mode=off`, starts
@@ -74,7 +223,8 @@ cluster accepts only the source's database role credentials.
 4. **Retention.** Every base backup still runs with `--no-expire-auto`.
    Retention is an explicit operator expire, run only after an independent
    restore has verified a newer generation. No command deletes the last
-   verified generation.
+   verified generation. Amendment 1 replaces this for scheduled operation:
+   time-window expiry runs after each passing weekly drill.
 5. **KEK replacement.** `synveda kms rewrap` reads the retiring KEK from
    `SYNVEDA_KMS_PREVIOUS_KEY[_FILE]`/`…_REF` and the replacement from the
    ordinary KMS settings. It rewraps every deployment and tenant generation,
