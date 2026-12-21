@@ -3469,6 +3469,15 @@ resume_backup_writers() {
         --no-recreate keycloak keycloak-realm-convergence worker gateway
 }
 
+# `up --wait` naming only a one-shot returns while it still runs and refuses it
+# once it has exited, so run each to its own exit status.
+run_database_authority_convergence() {
+    for authority_service in database-bootstrap keycloak-database-bootstrap; do
+        run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
+            run --rm --no-deps --no-TTY --pull never "$authority_service"
+    done
+}
+
 run_restore_smoke() {
     prepare_asset_contract "$@"
     # Never replace target credentials until the exact Compose asset inventory
@@ -3496,12 +3505,7 @@ run_restore_smoke() {
     docker_mutation_uncertain=true
     run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
         up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" postgres
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate database-bootstrap
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate keycloak-database-bootstrap
+    run_database_authority_convergence "$@"
 
     docker_mutation_phase=compose-database-restore
     run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
@@ -3511,12 +3515,7 @@ run_restore_smoke() {
     # the existing authority convergence instead of duplicating role or
     # witness SQL in the recovery path.
     docker_mutation_phase=compose-restore-authority
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate database-bootstrap
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate keycloak-database-bootstrap
+    run_database_authority_convergence "$@"
 
     # Prove the archived tenant, audit prefix and wrapped tenant key before the
     # normal graph can run tenant convergence or create any new product row.
@@ -3789,12 +3788,7 @@ run_pitr_restore() {
     # ordinary authority convergence, then prove lineage and forced RLS read-only
     # before any service can create product state.
     docker_mutation_phase=compose-pitr-restore-authority
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate database-bootstrap
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-        --force-recreate keycloak-database-bootstrap
+    run_database_authority_convergence "$@"
     run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
         run --rm --no-deps --no-TTY --pull never migrate migration-check
     docker_mutation_phase=compose-pitr-restore-verification

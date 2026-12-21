@@ -594,10 +594,12 @@ application drill ran the real Compose actions with the full graph. It
 restored `point-1` and `latest` into fresh projects with the exact audit heads
 and browser login in 391 and 439 seconds, and lost only the unarchived writes.
 It passed public-API reads and an audited write. The product's demo verifier
-failed on both targets, and the one `pitr-drill.sh` run failed intermittently;
-neither cause is isolated yet. The drill also found and fixed Docker
-Engine 29 network drift and a `pitr` image-target race. The store was not
-off-host. The live gate needs those two failures isolated, then an
+failed on both targets, cause not isolated. The one `pitr-drill.sh` failure
+came from Compose `up --wait` naming a single one-shot bootstrap; both restore
+paths now run the bootstraps to their exit status, awaiting a live rerun. The
+drill also found and fixed Docker Engine 29 network drift and a `pitr`
+image-target race. The store was not off-host. The live gate needs the
+demo-verifier failure isolated and `pitr-drill.sh` rerun live, then an
 owner-selected bucket, custodian, RPO/RTO and isolated target, then the full
 public-API application restore. The OPS-5 brief has the exact commands and
 the unmet criterion. ADR-0122's CNPG route remains separately unqualified.

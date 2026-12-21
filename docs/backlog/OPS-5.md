@@ -193,6 +193,18 @@ unresolved results:
   `up --wait` ended with the one-shot `keycloak-database-bootstrap` exiting 0,
   and the script recorded the failure correctly. The same step passed in the
   two direct restores.
+
+  The cause was found on 2026-12-20. When `up --wait` names only a one-shot,
+  Compose waits for it to be running or healthy, not completed:
+  - It refuses a one-shot that has already exited 0. On Compose 5.5.0 an
+    immediate one-shot failed 20 runs of 20.
+  - It returns while a slower one-shot is still running, and never checks its
+    exit status. A one-shot that slept 4 seconds, then exited 3, returned 0
+    after one second.
+
+  The PITR restore and the logical restore smoke now run both authority
+  bootstraps with `run --rm`, as the evaluation launcher's restore already
+  did. A restore stops at the first failed bootstrap.
 - Keycloak realm convergence took about 4.5 minutes, past its 4.25-minute
   health budget. The drill raised the retries in its copy only.
 - No Knowledge revision or source read, context compose, VedaFlow governed
@@ -246,7 +258,7 @@ SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA
 ```
 
 Before that run, isolate the demo-verifier failure on restored targets and
-the intermittent `up --wait` failure in `pitr-drill.sh`.
+rerun `pitr-drill.sh` live to confirm the one-shot fix.
 
 The narrow acceptance criterion still unmet is this. Against the owner's
 bucket and custodian, restore both marks into isolated targets whose source
