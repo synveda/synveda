@@ -5,10 +5,7 @@ import { BrowserContractError } from "./console-login-contract.mjs";
 import { runProductAcceptance } from "./product-demo-runner.mjs";
 
 try {
-  if (
-    process.argv.length !== 3 ||
-    !["seed", "verify", "sample"].includes(process.argv[2])
-  ) throw new BrowserContractError("configuration");
+  if (process.argv.length !== 3) throw new BrowserContractError("configuration");
   const phase = process.argv[2];
   await runProductAcceptance({ chromium, phase });
   process.stdout.write(`compose-product: public-API ${phase} passed\n`);

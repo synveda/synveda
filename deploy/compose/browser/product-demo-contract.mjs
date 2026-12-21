@@ -882,3 +882,44 @@ export function validateRetryReviewStatus(value, expectedGateway) {
   ) refuse("retry-review-status");
   return true;
 }
+
+const RESTORED_FIXTURE_IDS = Object.freeze([
+  "workspace_id",
+  "project_id",
+  "repository_id",
+  "source_session_id",
+  "source_event_id",
+  "knowledge_item_id",
+  "knowledge_revision_id",
+  "skill_id",
+  "skill_version_id",
+  "skill_binding_id",
+]);
+
+export function validateRestoredVerification(value, expectedGateway) {
+  const fixture = value?.fixture;
+  const change = value?.governed_change;
+  const audit = value?.audit;
+  if (
+    !object(value) ||
+    value.synthetic !== true ||
+    value.gateway_url !== expectedGateway ||
+    typeof value.run !== "string" ||
+    !/^[0-9a-f]{16}$/.test(value.run) ||
+    !object(fixture) ||
+    RESTORED_FIXTURE_IDS.some((name) => !uuid(fixture[name])) ||
+    !uuid(value.context?.session_id) ||
+    !uuid(value.context?.context_run_id) ||
+    !uuid(change?.change_id) ||
+    !uuid(change?.knowledge_item_id) ||
+    !uuid(change?.revision_id) ||
+    change.knowledge_item_id === fixture.knowledge_item_id ||
+    !["head_before", "change_seq", "head_after"].every((name) =>
+      Number.isSafeInteger(audit?.[name])
+    ) ||
+    audit.head_before < 1 ||
+    audit.change_seq <= audit.head_before ||
+    audit.head_after < audit.change_seq
+  ) refuse("restored-verification");
+  return true;
+}

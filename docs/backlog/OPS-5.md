@@ -173,6 +173,32 @@ recovery dependencies with their own owners.
   missing middle WAL segment nor fails for some corrupt objects. A restore to
   `latest` across a gap promotes silently at the gap. A named target beyond a
   gap fails only after the target volume is filled.
+- Restored-target acceptance (2026-12-21, source-built images in an Ubuntu
+  24.04 arm64 microVM with Docker Engine 29.10.2; see the
+  [record](../../demos/evidence/ops5-restored-target-acceptance.json)). A
+  fresh development project passed `make compose-acceptance`. Deleting only
+  its `browser-acceptance-state` volume reproduced both drill failures, at the
+  same stages and for the cause given under the limits below. `make
+  compose-restore-acceptance` passed on the source and again on that empty
+  volume. It found the fixture in server state and composed fresh context that
+  selected the reviewed revision. A fresh Knowledge change waited for review,
+  the reviewer approved it and the author applied it. The apply's own audit
+  event (382) fell between verified chain heads 366 and 386.
+
+  The same microVM then ran it on a PITR-restored target. The S3 store was a
+  SeaweedFS server in that guest, reached over TLS through a private CA. A
+  second fresh source passed `make compose-acceptance` with archiving on, then
+  `pitr-backup` sealed generation `gen-1` and `pitr-mark` recorded `point-1`.
+  `pitr-restore` into a fresh target stopped recovery at `point-1`, opened the
+  tenant key from custody at audit head 327 and refused a wrong key. On that
+  target, `make compose-restore-acceptance` passed. It found the ten fixture
+  IDs, all written during the source's acceptance, and its own change (383)
+  fell between verified heads 368 and 385. The archive guard refused a smoke
+  that would have archived to the source repository.
+
+  The run found and fixed one defect: `pitr-backup` refused to start before a
+  mark root existed, though only `pitr-mark` creates that root, so a first
+  backup with the default roots failed.
 
 ### Limits of this evidence
 
@@ -181,14 +207,22 @@ drove the planner, restore wrapper, CLI and metadata SQL directly. The
 application drill ran `pitr-backup`, `pitr-mark`, `pitr-restore`, `down`,
 `reset` and `pitr-drill.sh` against real Docker. `kek-rewrap` as a Compose
 action has still run only against fake Docker; the rehearsal rewrapped
-through the CLI. The application drill is a partial pass with these
-unresolved results:
+through the CLI. The application drill is a partial pass with these results:
 
 - The product's own public-API demo verifier (`product-demo.mjs seed` and
   `verify`) failed on both restored targets, at the `product-demo` and
-  `retry-review` stages. The cause is not isolated. Login, `whoami`,
-  proposal listing, an audited scope create and `audit verify` passed
-  instead.
+  `retry-review` stages. Login, `whoami`, proposal listing, an audited scope
+  create and `audit verify` passed instead.
+
+  The cause was isolated on 2026-12-21. The demo keeps its client receipt on
+  the project's `browser-acceptance-state` volume, which `down` removes and a
+  restore into a new project starts empty. `seed` then starts a new receipt and
+  replays its stored responses up to the source Session. It then appends the
+  fixture finding to that Session, which capture had already ended, and the
+  gateway refuses with 409. `verify` refuses the partial receipt. No restore
+  action runs the demo, so no shipped path fails. On restored targets, `make
+  compose-restore-acceptance` replaces it: it reads no receipt and uses fresh
+  idempotency keys for its writes.
 - The one live `pitr-drill.sh` run failed after its pgBackRest restore. Compose
   `up --wait` ended with the one-shot `keycloak-database-bootstrap` exiting 0,
   and the script recorded the failure correctly. The same step passed in the
@@ -207,8 +241,7 @@ unresolved results:
   did. A restore stops at the first failed bootstrap.
 - Keycloak realm convergence took about 4.5 minutes, past its 4.25-minute
   health budget. The drill raised the retries in its copy only.
-- No Knowledge revision or source read, context compose, VedaFlow governed
-  mutation or index readiness check ran on a restored target.
+- Index readiness has not been checked on a restored target.
 
 The local S3 server is not off-host custody. No
 owner-selected RPO/RTO, retention or drill cadence existed when it ran; the
@@ -245,7 +278,8 @@ image from this source:
 ```sh
 export SYNVEDA_PITR_ENABLED=true SYNVEDA_RECOVERY_CUSTODIAN=<custodian>
 export SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key
-SYNVEDA_COMPOSE_PROFILES=demo,browser-acceptance make compose-acceptance   # source with product state
+export SYNVEDA_COMPOSE_PROFILES=demo,browser-acceptance
+make compose-acceptance                            # source with product state
 SYNVEDA_BACKUP_ID=gen-1 make compose-pitr-backup
 # write product state 1 through the public API, then
 SYNVEDA_PITR_MARK=point-1 make compose-pitr-mark
@@ -255,10 +289,10 @@ make compose-down                                  # source storage unavailable 
 # on the isolated target, once per point (fresh suffix and /24 each time):
 SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA_BACKUP_ID=gen-1 \
   SYNVEDA_CONFIRM_RESTORE=<source>:gen-1:<target> make compose-pitr-restore
+make compose-restore-acceptance                    # same target selectors
 ```
 
-Before that run, isolate the demo-verifier failure on restored targets and
-rerun `pitr-drill.sh` live to confirm the one-shot fix.
+Before that run, rerun `pitr-drill.sh` live to confirm the one-shot fix.
 
 The narrow acceptance criterion still unmet is this. Against the owner's
 bucket and custodian, restore both marks into isolated targets whose source

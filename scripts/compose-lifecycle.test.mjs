@@ -381,6 +381,7 @@ case " $* " in
       *" product-demo.mjs seed "*)
         [ "\${SYNVEDA_FAKE_PRODUCT_SEED_FAIL:-0}" = 0 ] || exit 48
         ;;
+      *" product-demo.mjs restored "*) ;;
       *" product-demo.mjs verify "*)
         [ "\${SYNVEDA_FAKE_PRODUCT_VERIFY_FAIL:-0}" = 0 ] || exit 49
         upgrade_transition_count=$(grep -c \
@@ -1207,6 +1208,24 @@ test("PITR restore proves custody and WAL coverage before installing credentials
     }
     const rendered = run(target, "config", { ...restore });
     assert.equal(rendered.status, 0, rendered.stderr);
+
+    writeFileSync(target.log, "");
+    const accepted = run(target, "restore-acceptance", restore);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.match(accepted.stdout, /restored-target acceptance passed/);
+    const acceptanceCalls = readFileSync(target.log, "utf8");
+    assert.ok(
+      acceptanceCalls.includes(
+        "<run> <--rm> <--no-deps> <--no-TTY> <--entrypoint> <node> " +
+          "<browser-acceptance> <product-demo.mjs> <restored>",
+      ),
+      acceptanceCalls,
+    );
+    assert.doesNotMatch(acceptanceCalls, /<up>|<restart>|<stop>|<postgres>|<pitr-repository>/);
+    const unprofiled = run(target, "restore-acceptance", { ...restore, SYNVEDA_COMPOSE_PROFILES: "demo" });
+    assert.equal(unprofiled.status, 64, unprofiled.stderr);
+    assert.match(unprofiled.stderr, /restore-acceptance requires exactly the demo,browser-acceptance profiles/);
+
     const repeated = run(target, "pitr-restore", restore);
     assert.notEqual(repeated.status, 0);
     assert.match(repeated.stderr, /already holds a PITR restore/);

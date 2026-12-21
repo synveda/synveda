@@ -1,0 +1,159 @@
+{
+  "classification": "local source-built checks of the receipt-free restored-target acceptance: one isolates the demo-verifier failure on a source and an empty state volume, the other runs it on a target restored by PITR from an S3 store. Neither is a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, one operator held the custodian key and the custody bundle on the same host, the source was stopped rather than destroyed, and pitr-drill.sh did not run",
+  "date": "2026-12-21",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5",
+    "CPR-45"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, Linux 6.12.118, 8 vCPUs, 14 GiB, ext4 root disk; Docker Engine 29.10.2, Compose 5.8.1, Buildx 0.39.1, Node 22.24.0; lifecycle commands ran inside the guest as a non-root operator, and the managed hosts block was installed in the guest's /etc/hosts"
+  },
+  "source": "working tree of 2a3de58e with the changes that the commit adding this record carries; the pitr-backup fix reached the guest at 10:12:43, after the PITR source's acceptance and before its backup, and compose.sh is copied into no image",
+  "runs": [
+    {
+      "name": "receipt reproduction on a source",
+      "project": "synveda-development-acceptance-a2",
+      "images": {
+        "note": "manifest digests that BuildKit exported for these tags in this run's build log; the containers were removed before their image IDs were read",
+        "product": "synveda/product:dev sha256:057d62ce2eef8a07683696055df20941c94b5501c51883889976332aa9b489d0",
+        "browser_acceptance": "synveda/browser-acceptance:1.62.1-dev sha256:56e91d9f86a63885ddceb9c8427f87b67ebd8ce024c749766380d1e30d48abb7",
+        "postgres": "synveda/postgres:17.11-dev sha256:1a07e7b0890c0613a047bf61b07030297bfff01b7e4a776456d98298e6419c3a",
+        "keycloak": "synveda/keycloak:26.7.2-dev sha256:24add3218bd1284c10a0622caf1ab9c77efe38b71ba53df45dba1824bb67a453",
+        "proxy": "synveda/proxy:2.11.4-dev sha256:2b609982bbaa196234b8640c71d428b738e5f7ff6a1483017365d7af93bda5fb"
+      },
+      "timeline_utc": {
+        "image_build": "09:28-09:32, a separate cache-warming build of the rendered graph",
+        "acceptance": "09:32-09:46, make compose-acceptance on a fresh project: four-principal walkthrough, restart matrix and receipt verification passed",
+        "restore_acceptance_on_source": "after acceptance, before 09:47:22",
+        "reproduction": "from 09:47:22"
+      },
+      "results": [
+        {
+          "step": "make compose-restore-acceptance on the accepted source",
+          "outcome": "passed"
+        },
+        {
+          "step": "synveda demo retry-review verify-restored --json on the source",
+          "outcome": "passed",
+          "run": "63b80a23ede89ce1",
+          "fixture_knowledge_item_id": "01a297f7-5d37-7cf1-beba-248c118dba0c",
+          "fixture_knowledge_revision_id": "01a297f7-5d37-7cf1-beba-249c3f28e511",
+          "context_run_id": "01a297ff-57e4-75a2-a936-76889911f4e4",
+          "governed_change_id": "01a297ff-581d-7a93-810e-7fe8d8408c64",
+          "audit": {
+            "head_before": 366,
+            "change_seq": 382,
+            "head_after": 386
+          }
+        },
+        {
+          "step": "delete only the browser-acceptance-state volume, which held retry-review-demo.json, then run product-demo.mjs seed",
+          "outcome": "failed at stage product-demo, as in the 2026-10-22 application drill",
+          "gateway": "store.sessions.append_events error=conflict: session 01a297f7-4f0c-7bc0-ab09-dff62384a438 is ended; it accepts no more events",
+          "cause": "the new receipt replayed its stored idempotent responses up to the source Session, then appended the fixture finding to that Session, which capture had already ended; the refused Session is the fixture's source Session"
+        },
+        {
+          "step": "product-demo.mjs verify on the partial receipt",
+          "outcome": "failed at stage retry-review, as in the 2026-10-22 application drill"
+        },
+        {
+          "step": "make compose-restore-acceptance with an empty browser-acceptance-state volume (no receipt)",
+          "outcome": "passed"
+        }
+      ],
+      "deviations": [
+        "the image build ran separately before acceptance so that a cold build could not consume the acceptance deadline; acceptance then rebuilt from that cache",
+        "the first empty-volume run was refused by the asset proof (project container inventory was incomplete) because the browser-acceptance service container had been removed with its volume; recreating that container without starting it, as a restore's own start would, let the second run pass"
+      ]
+    },
+    {
+      "name": "restore acceptance on a PITR-restored target",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "target_project": "synveda-development-acceptance-a2r1",
+      "repository": {
+        "store": "SeaweedFS chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882 (weed mini) in the same guest, its HTTPS S3 port published on the guest address; data kept in the container's writable layer",
+        "tls": "server certificate for s3.synveda.test from a private CA, supplied to pgBackRest as pgbackrest-ca.pem; the guest resolved the name through a local dnsmasq, which the project networks reach through Docker's embedded DNS",
+        "config": "repo1-type=s3, repo1-path=/synveda/a2pitr, repo1-s3-uri-style=path, repo1-storage-port=18334, repo1-s3-region=us-east-1, static key, repo1-cipher-type=aes-256-cbc, repo1-storage-verify-tls=y; source and target used copies of one configuration",
+        "pgbackrest": "2.59.1"
+      },
+      "images": {
+        "note": "image IDs that the target's containers ran; Compose labels each image it builds with its project and service, so IDs differ per project and per build. The source ran images built by its own acceptance, and down removed those containers before their IDs were read",
+        "product": "synveda/product:dev sha256:b06b18f626e95df5f87adb812f8f8ffb667a3946af874ecd812bde871f9584a9",
+        "browser_acceptance": "synveda/browser-acceptance:1.62.1-dev sha256:dcd06d8c3a0c925b53d66ee8589281fa6badff053674bcf606d7192fd91b1256",
+        "postgres": "synveda/postgres:17.11-dev (pitr target) sha256:5a3121b112b87c1c56f53243c285f461c25aaadcf60a3fbbf584b3d47053e2f8",
+        "keycloak": "synveda/keycloak:26.7.2-dev sha256:489e5a38e0425af4b75cbb6fb34d2902e3730daffbf32581f71603f8e9633114",
+        "proxy": "synveda/proxy:2.11.4-dev sha256:bf06b3298a55d6cea6422d65ce770176cd18a38dddf589b9f90b490b2462f7f8"
+      },
+      "timeline_utc": {
+        "source_acceptance": "09:55:56-10:08:57, make compose-acceptance with SYNVEDA_PITR_ENABLED=true on a fresh project",
+        "fixture_written": "10:01:02-10:01:09, from the UUIDv7 times of the ten fixture IDs that the target later found",
+        "pitr_backup": "10:12:50-10:12:57, generation gen-1, full backup 20261221-101253F",
+        "pitr_mark": "10:13:03-10:13:05, point-1 at LSN 0/F000090, WAL archived through 00000001000000000000000F",
+        "source_down": "before 10:13:36; product data retained",
+        "pitr_restore": "10:13:36-10:18:37, including the target's image build and start",
+        "restore_acceptance": "10:18:46-10:18:49",
+        "verify_restored_json": "10:19:04"
+      },
+      "results": [
+        {
+          "step": "make compose-pitr-backup (SYNVEDA_BACKUP_ID=gen-1)",
+          "outcome": "passed: the custody header bound to backup 20261221-101253F, custody.svrc was sealed and reopened, and custody.svrc and binding.json were published mode 0600"
+        },
+        {
+          "step": "make compose-pitr-mark (SYNVEDA_PITR_MARK=point-1)",
+          "outcome": "passed: the mark recorded LSN 0/F000090 once its WAL segment was archived"
+        },
+        {
+          "step": "make compose-pitr-restore (SYNVEDA_PITR_TARGET=name:point-1) into a fresh project, /24 and secret set",
+          "outcome": "passed",
+          "pgbackrest": "restored backup set 20261221-101253F: 54.3 MB, 2835 files, 23.9 s",
+          "postgres": "recovery stopped at restore point point-1 (10:13:05.152 UTC), selected timeline 2, archive recovery complete",
+          "verification": "candidate database compatibility verified without writes; the custody KEK opened the tenant key at audit head 327, and a wrong key was refused (key_refusal true)"
+        },
+        {
+          "step": "make compose-restore-acceptance on the restored target",
+          "outcome": "passed"
+        },
+        {
+          "step": "synveda demo retry-review verify-restored --json on the restored target, a second run after the make run",
+          "outcome": "passed",
+          "run": "80f5c22e29f839f7",
+          "fixture_knowledge_item_id": "01a2980c-3580-7763-86c5-c281549cfbb9",
+          "fixture_knowledge_revision_id": "01a2980c-3580-7763-86c5-c2950a2451ba",
+          "fixture_source_session_id": "01a2980c-25c6-7c32-ad42-c19fc98be2fe",
+          "context_run_id": "01a2981c-a7bb-7540-a0ee-f6ac9aa34f14",
+          "governed_change_id": "01a2981c-a7f3-7783-90f6-ed77a8a6d682",
+          "audit": {
+            "head_before": 368,
+            "change_seq": 383,
+            "head_after": 385
+          },
+          "provenance": "the fixture IDs date from 10:01:02-10:01:09 UTC, inside the source's acceptance and before point-1; the fresh context and governed change date from 10:19:04 UTC on the target"
+        },
+        {
+          "step": "make compose-smoke on the restored target with archiving on",
+          "outcome": "refused before any container started: pitr-recovery: this project was restored from synveda-development-acceptance-a2pitr; give it its own repository path before archiving"
+        }
+      ],
+      "deviations": [
+        "two pitr-backup attempts were refused before the one that ran; both causes are under defects_found_and_fixed",
+        "restore-acceptance and the direct verify-restored ran while the guest's managed hosts block still named the source project; the browser one-shot reaches the product host on the target's project network, not through the guest's hosts file, and the action is exempt from the hosts preflight",
+        "the make restore-acceptance run prints only pass or fail, so its IDs were not kept; the recorded IDs come from the direct second run",
+        "the first smoke on the target was refused by the hosts preflight; after the hosts block moved to the target, the second smoke reached the archive guard",
+        "the fixture predates the base backup by about 11 minutes, so the target read it from the base backup, not from WAL; replay to point-1 ran from 0/E000120 to 0/F000028, 8 seconds after the backup ended",
+        "down on the source removed its browser-acceptance-state volume, as down does with that profile, so the source receipt could not be compared; provenance rests on the UUIDv7 times, the restore's own record and its audit head"
+      ]
+    }
+  ],
+  "defects_found_and_fixed": [
+    "pitr-backup checked the PITR mark root, which only pitr-mark creates, so a first backup with the default roots was refused with 'pitr-mark root is unavailable'; pitr-backup no longer resolves that root",
+    "the OPS-5 command block set SYNVEDA_COMPOSE_PROFILES on the source's acceptance line only, so the next pitr-backup was refused with 'project container inventory exceeded the service contract'; the block now exports the profiles, and the Compose README says to keep them on the source's pitr-backup, pitr-mark and down"
+  ],
+  "open_findings": [
+    "the live pitr-drill.sh rerun for the one-shot bootstrap fix is still pending",
+    "restore-acceptance has not run against off-host S3, with custody held apart from the operator, or on a mark whose product state only WAL replay can supply",
+    "make compose-config runs the compose contract tests, which compile a fixture with cc; the Compose prerequisites do not list a C compiler"
+  ]
+}

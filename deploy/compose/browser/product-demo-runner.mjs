@@ -20,6 +20,7 @@ import {
   validateRetryReviewRerun,
   validateRetryReviewStatus,
   validateRetryReviewVerification,
+  validateRestoredVerification,
 } from "./product-demo-contract.mjs";
 
 const CLI = "/usr/local/bin/synveda";
@@ -522,12 +523,14 @@ export async function runProductAcceptance({
     environment.SYNVEDA_BROWSER_ISSUER,
   );
   if (
-    !["seed", "verify", "sample"].includes(phase) ||
+    !["seed", "verify", "sample", "restored"].includes(phase) ||
     typeof chromium?.launch !== "function" ||
     typeof readPassword !== "function" ||
     typeof browserCheckpoint !== "function"
   ) throw failure("configuration");
   const localRetryReview = isLocalRetryReviewTarget(settings);
+  if (phase === "restored" && !localRetryReview) throw failure("configuration");
+  const logsInApproverAndViewer = localRetryReview && !["verify", "restored"].includes(phase);
   let adminPassword;
   let approverPassword;
   let memberPassword;
@@ -536,7 +539,7 @@ export async function runProductAcceptance({
     adminPassword = readPassword(ADMIN_PASSWORD_FILE);
     if (phase !== "verify") {
       memberPassword = readPassword(MEMBER_PASSWORD_FILE);
-      if (localRetryReview) {
+      if (logsInApproverAndViewer) {
         approverPassword = readPassword(APPROVER_PASSWORD_FILE);
         viewerPassword = readPassword(VIEWER_PASSWORD_FILE);
       }
@@ -544,8 +547,8 @@ export async function runProductAcceptance({
     if (
       !Buffer.isBuffer(adminPassword) ||
       (phase !== "verify" && !Buffer.isBuffer(memberPassword)) ||
-      (phase !== "verify" && localRetryReview && !Buffer.isBuffer(approverPassword)) ||
-      (phase !== "verify" && localRetryReview && !Buffer.isBuffer(viewerPassword))
+      (logsInApproverAndViewer &&
+        ![approverPassword, viewerPassword].every((password) => Buffer.isBuffer(password)))
     ) {
       throw failure("password-file");
     }
@@ -570,7 +573,7 @@ export async function runProductAcceptance({
         timeout: loginTimeout,
         spawnProcess,
       });
-      if (localRetryReview) {
+      if (logsInApproverAndViewer) {
         await login({
           chromium,
           environment,
@@ -598,6 +601,29 @@ export async function runProductAcceptance({
     approverPassword?.fill?.(0);
     memberPassword?.fill?.(0);
     viewerPassword?.fill?.(0);
+  }
+  if (phase === "restored") {
+    validateRestoredVerification(
+      await command(
+        [
+          "demo",
+          "retry-review",
+          "verify-restored",
+          "--author-credentials",
+          "author",
+          "--reviewer-credentials",
+          "reviewer",
+          "--confirm-target",
+          settings.appOrigin,
+          "--json",
+        ],
+        environment,
+        demoTimeout,
+        spawnProcess,
+      ),
+      settings.appOrigin,
+    );
+    return true;
   }
   if (!localRetryReview) {
     if (phase === "seed") {

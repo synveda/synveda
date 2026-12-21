@@ -22,6 +22,7 @@ import {
   validateRetryReviewRerun,
   validateRetryReviewStatus,
   validateRetryReviewVerification,
+  validateRestoredVerification,
 } from "../deploy/compose/browser/product-demo-contract.mjs";
 import { runConsoleProductCheckpoint } from "../deploy/compose/browser/console-product-runner.mjs";
 import { runProductAcceptance } from "../deploy/compose/browser/product-demo-runner.mjs";
@@ -1263,25 +1264,145 @@ test("the reference acceptance path retains the existing portable product receip
   ]);
 });
 
-test("the product runner refuses unknown phases before reading a secret", async () => {
-  await assert.rejects(
-    runProductAcceptance({
+function restoredVerification() {
+  return {
+    synthetic: true,
+    gateway_url: SETTINGS.appOrigin,
+    run: "0123456789abcdef",
+    fixture: {
+      workspace_id: uuid(701),
+      project_id: uuid(702),
+      repository_id: uuid(703),
+      source_session_id: uuid(704),
+      source_event_id: uuid(705),
+      knowledge_item_id: uuid(706),
+      knowledge_revision_id: uuid(707),
+      skill_id: uuid(708),
+      skill_version_id: uuid(709),
+      skill_binding_id: uuid(710),
+    },
+    context: { session_id: uuid(711), context_run_id: uuid(712) },
+    governed_change: {
+      change_id: uuid(713),
+      knowledge_item_id: uuid(714),
+      revision_id: uuid(715),
+    },
+    audit: { head_before: 309, change_seq: 314, head_after: 316 },
+  };
+}
+
+test("restored-target evidence requires the fixture and a fresh reviewed write chained after the restored head", () => {
+  assert.equal(
+    validateRestoredVerification(restoredVerification(), SETTINGS.appOrigin),
+    true,
+  );
+  for (const mutate of [
+    (value) => { value.synthetic = false; },
+    (value) => { value.gateway_url = "http://127.0.0.1:8080"; },
+    (value) => { value.run = "not-a-run"; },
+    (value) => { delete value.fixture.source_event_id; },
+    (value) => { value.context.context_run_id = "run"; },
+    (value) => { value.governed_change.knowledge_item_id = value.fixture.knowledge_item_id; },
+    (value) => { delete value.governed_change.revision_id; },
+    (value) => { delete value.audit.change_seq; },
+    (value) => { value.audit.change_seq = value.audit.head_before; },
+    (value) => { value.audit.head_after = value.audit.change_seq - 1; },
+    (value) => { value.audit.head_before = 0; },
+  ]) {
+    const value = restoredVerification();
+    mutate(value);
+    refuse(
+      () => validateRestoredVerification(value, SETTINGS.appOrigin),
+      "restored-verification",
+    );
+  }
+});
+
+test("restored verification logs in only the author and reviewer and reads no receipt", async () => {
+  const calls = [];
+  const passwords = new Map([
+    ["/run/secrets/keycloak_demo_admin_password", Buffer.from("a".repeat(64))],
+    ["/run/secrets/keycloak_demo_member_password", Buffer.from("b".repeat(64))],
+  ]);
+  assert.equal(
+    await runProductAcceptance({
       chromium: { launch: async () => {} },
-      phase: "other",
+      phase: "restored",
       environment: {
         SYNVEDA_BROWSER_APP_URL: SETTINGS.appOrigin,
         SYNVEDA_BROWSER_ISSUER: SETTINGS.issuer,
       },
-      readPassword: () => {
-        throw new Error("must not read");
+      readPassword: (path) => {
+        calls.push(["password", path]);
+        return passwords.get(path);
+      },
+      login: async ({ profile, username, password }) => {
+        calls.push(["login", profile, username]);
+        password.fill(0);
+      },
+      command: async (args) => {
+        calls.push(["command", ...args]);
+        return restoredVerification();
+      },
+      browserCheckpoint: async () => {
+        throw new Error("restored verification opens no console checkpoint");
       },
     }),
-    (error) => {
-      assert.ok(error instanceof BrowserContractError);
-      assert.equal(error.stage, "configuration");
-      return true;
-    },
+    true,
   );
+  assert.deepEqual(calls, [
+    ["password", "/run/secrets/keycloak_demo_admin_password"],
+    ["password", "/run/secrets/keycloak_demo_member_password"],
+    ["login", "author", "synveda-demo-admin"],
+    ["login", "reviewer", "synveda-demo-member"],
+    [
+      "command",
+      "demo",
+      "retry-review",
+      "verify-restored",
+      "--author-credentials",
+      "author",
+      "--reviewer-credentials",
+      "reviewer",
+      "--confirm-target",
+      SETTINGS.appOrigin,
+      "--json",
+    ],
+  ]);
+  for (const password of passwords.values()) {
+    assert.ok(password.every((value) => value === 0));
+  }
+});
+
+test("the product runner refuses an unknown phase or a non-local restored check before reading a secret", async () => {
+  const reference = validateSettings(
+    "https://synveda.example.com",
+    "https://identity.example.com/realms/synveda",
+  );
+  for (const [phase, settings] of [
+    ["other", SETTINGS],
+    ["restored", reference],
+  ]) {
+    await assert.rejects(
+      runProductAcceptance({
+        chromium: { launch: async () => {} },
+        phase,
+        environment: {
+          SYNVEDA_BROWSER_APP_URL: settings.appOrigin,
+          SYNVEDA_BROWSER_ISSUER: settings.issuer,
+        },
+        readPassword: () => {
+          throw new Error("must not read");
+        },
+      }),
+      (error) => {
+        assert.ok(error instanceof BrowserContractError);
+        assert.equal(error.stage, "configuration");
+        return true;
+      },
+      phase,
+    );
+  }
 });
 
 test("a partial password read failure clears the first secret and stops", async () => {
