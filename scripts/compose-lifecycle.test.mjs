@@ -381,6 +381,7 @@ case " $* " in
       *" product-demo.mjs seed "*)
         [ "\${SYNVEDA_FAKE_PRODUCT_SEED_FAIL:-0}" = 0 ] || exit 48
         ;;
+      *" product-demo.mjs restored "*) ;;
       *" product-demo.mjs verify "*)
         [ "\${SYNVEDA_FAKE_PRODUCT_VERIFY_FAIL:-0}" = 0 ] || exit 49
         upgrade_transition_count=$(grep -c \
@@ -1037,7 +1038,7 @@ function pitrInputs(source, listing = [1, 2, 3, 4, 5, 6, 7]) {
   };
 }
 
-test("opt-in S3 archiving seals a bound custody generation and never prints its secrets", () => {
+test("opt-in S3 archiving seals a bound custody generation before any mark root exists and never prints its secrets", () => {
   const state = fixture();
   try {
     const config = preparePitrProject(state);
@@ -1046,6 +1047,7 @@ test("opt-in S3 archiving seals a bound custody generation and never prints its 
     assert.equal(up.status, 0, up.stderr);
     const kms = readFileSync(join(state.secrets, "synveda_kms_key"), "utf8").trim();
     writeFileSync(state.log, "");
+    rmSync(inputs.marks, { recursive: true });
     const backup = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-1" });
     assert.equal(backup.status, 0, backup.stderr);
     const calls = readFileSync(state.log, "utf8");
@@ -1096,12 +1098,17 @@ test("opt-in S3 archiving seals a bound custody generation and never prints its 
   }
 });
 
-test("a restore mark waits for its WAL to archive and is never overwritten", () => {
+test("a restore mark needs its root, waits for its WAL and is never overwritten", () => {
   const state = fixture();
   try {
     preparePitrProject(state);
     const inputs = pitrInputs(state);
     assert.equal(run(state, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
+    rmSync(inputs.marks, { recursive: true });
+    const unrooted = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-1" });
+    assert.equal(unrooted.status, 73, unrooted.stderr);
+    assert.match(unrooted.stderr, /pitr-mark root is unavailable/);
+    privateDirectoryForLifecycleTest(inputs.marks);
     const marked = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-1" });
     assert.equal(marked.status, 0, marked.stderr);
     const mark = JSON.parse(readFileSync(join(inputs.marks, "point-1.json"), "utf8"));
@@ -1140,6 +1147,7 @@ test("PITR restore proves custody and WAL coverage before installing credentials
     for (const [label, extra, pattern] of [
       ["confirmation", { SYNVEDA_CONFIRM_RESTORE: "wrong" }, /SYNVEDA_CONFIRM_RESTORE/],
       ["target", { SYNVEDA_PITR_TARGET: "time:yesterday" }, /latest or name/],
+      ["mark root", { SYNVEDA_PITR_MARK_ROOT: join(target.scratch, "no-marks") }, /pitr-mark root is unavailable/],
       ["same project", { SYNVEDA_RESTORE_SOURCE_PROJECT: target.project, SYNVEDA_CONFIRM_RESTORE: `${target.project}:gen-1:${target.project}` }, /must differ/],
       ["disabled", { SYNVEDA_PITR_ENABLED: "false" }, /requires SYNVEDA_PITR_ENABLED=true/],
       ["missing WAL", { SYNVEDA_FAKE_PITR_LISTING: (() => { const path = join(target.scratch, "gap"); writeFileSync(path, pitrListing([1, 2, 3, 4])); return path; })() }, /segment 000000010000000000000005 is missing/],
@@ -1200,6 +1208,24 @@ test("PITR restore proves custody and WAL coverage before installing credentials
     }
     const rendered = run(target, "config", { ...restore });
     assert.equal(rendered.status, 0, rendered.stderr);
+
+    writeFileSync(target.log, "");
+    const accepted = run(target, "restore-acceptance", restore);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.match(accepted.stdout, /restored-target acceptance passed/);
+    const acceptanceCalls = readFileSync(target.log, "utf8");
+    assert.ok(
+      acceptanceCalls.includes(
+        "<run> <--rm> <--no-deps> <--no-TTY> <--entrypoint> <node> " +
+          "<browser-acceptance> <product-demo.mjs> <restored>",
+      ),
+      acceptanceCalls,
+    );
+    assert.doesNotMatch(acceptanceCalls, /<up>|<restart>|<stop>|<postgres>|<pitr-repository>/);
+    const unprofiled = run(target, "restore-acceptance", { ...restore, SYNVEDA_COMPOSE_PROFILES: "demo" });
+    assert.equal(unprofiled.status, 64, unprofiled.stderr);
+    assert.match(unprofiled.stderr, /restore-acceptance requires exactly the demo,browser-acceptance profiles/);
+
     const repeated = run(target, "pitr-restore", restore);
     assert.notEqual(repeated.status, 0);
     assert.match(repeated.stderr, /already holds a PITR restore/);
@@ -1407,6 +1433,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
       SYNVEDA_RESTORE_SOURCE_PROJECT: source.project,
       SYNVEDA_BACKUP_ID: "render-1",
       SYNVEDA_PITR_TARGET: "latest",
+      SYNVEDA_PITR_MARK_ROOT: join(target.scratch, "no-marks"),
       SYNVEDA_CONFIRM_RESTORE: `${source.project}:render-1:${target.project}`,
     };
     const restored = render(target, "pitr-restore", restore);

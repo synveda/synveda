@@ -590,6 +590,20 @@ enum RetryReviewCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Prove a restored target from server state alone, with one fresh reviewed write.
+    VerifyRestored {
+        #[arg(long)]
+        author_credentials: Option<String>,
+        /// Distinct login profile that reviews the fresh change and receives context.
+        #[arg(long, default_value = "reviewer")]
+        reviewer_credentials: String,
+        /// Repeat the exact gateway URL stored with the author credential.
+        #[arg(long)]
+        confirm_target: String,
+        /// Print machine-readable evidence.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3931,6 +3945,20 @@ async fn run(cli: Cli) -> Result<(), String> {
                 author_credentials,
                 json,
             } => demo::retry_review_status(&profile_name(author_credentials)?, json).await,
+            RetryReviewCommand::VerifyRestored {
+                author_credentials,
+                reviewer_credentials,
+                confirm_target,
+                json,
+            } => {
+                demo::retry_review_verify_restored(
+                    &profile_name(author_credentials)?,
+                    &reviewer_credentials,
+                    &confirm_target,
+                    json,
+                )
+                .await
+            }
         },
         Command::Channel(command) => match command {
             ChannelCommand::Status {

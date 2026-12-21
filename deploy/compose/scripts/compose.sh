@@ -8,13 +8,13 @@ LC_ALL=C
 export LC_ALL
 
 usage() {
-    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant COMMAND...|restore-smoke|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
+    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant COMMAND...|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
     exit 64
 }
 
 action=${1:-}
 case "$action" in
-    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
+    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
     *) usage ;;
 esac
 shift
@@ -561,7 +561,7 @@ if [ "$browser_acceptance_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|upgrade-smoke|smoke|down|reset) ;;
+        config|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|down|reset) ;;
         *)
             echo "compose: browser acceptance is unavailable for this lifecycle action" >&2
             exit 64
@@ -572,12 +572,16 @@ if [ "$action" = acceptance ] && [ "$browser_acceptance_profile" != true ]; then
     echo "compose: acceptance requires demo,browser-acceptance and optional apalis only" >&2
     exit 64
 fi
-if [ "$action" = restore-smoke ] && [ "$browser_acceptance_profile" != true ]; then
-    echo "compose: restore smoke requires exactly the demo,browser-acceptance profiles" >&2
-    exit 64
-fi
-if [ "$action" = pitr-restore ] && [ "$browser_acceptance_profile" != true ]; then
-    echo "compose: pitr-restore requires exactly the demo,browser-acceptance profiles" >&2
+case "$action" in
+    restore-smoke|pitr-restore|restore-acceptance)
+        if [ "$browser_acceptance_profile" != true ]; then
+            echo "compose: $action requires exactly the demo,browser-acceptance profiles" >&2
+            exit 64
+        fi
+        ;;
+esac
+if [ "$action" = restore-acceptance ] && [ "$runtime" != development ]; then
+    echo "compose: restore-acceptance is restricted to the development runtime" >&2
     exit 64
 fi
 if [ "$action" = upgrade-smoke ]; then
@@ -902,7 +906,7 @@ if [ "$browser_acceptance_profile" = true ]; then
 fi
 
 case "$action" in
-    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|upgrade-smoke|down|smoke|restart-gateway|reset)
+    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset)
         # Hold one exact-project exclusion across authority-file generation and
         # every Docker mutation. Child generators verify and borrow this lock.
         # shellcheck source=deploy/compose/scripts/project-lock.sh
@@ -1407,7 +1411,7 @@ case "$action" in
     up|acceptance|backup|pitr-backup|pitr-mark|upgrade-smoke|smoke|restart-gateway) run_hosts_ownership_preflight ;;
 esac
 case "$action" in
-    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
+    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
 esac
 
 compose_ipv4_pool_set=${SYNVEDA_COMPOSE_IPV4_POOL+x}
@@ -1786,15 +1790,17 @@ if [ "$pitr_enabled" = true ]; then
         "$pitr_config_file" "$pitr_ca_enabled"
     pitr_restored_marker=$pitr_config_dir/pitr-restored.json
     if [ -e "$pitr_restored_marker" ] || [ -L "$pitr_restored_marker" ]; then
-        # Rendering, teardown and reset cannot start PostgreSQL. Every other
-        # action can start or recreate it with archiving on, so it must first
-        # prove this target archives to its own repository.
+        # Rendering, teardown and reset cannot start PostgreSQL, and restore
+        # acceptance runs only the browser one-shot without dependencies.
+        # Any other action may start or recreate PostgreSQL with archiving
+        # on, so it must first prove this target archives to its own
+        # repository.
         case "$action" in
             pitr-restore)
                 echo "compose: target already holds a PITR restore; reset it and choose a fresh project" >&2
                 exit 73
                 ;;
-            config|down|reset)
+            config|down|reset|restore-acceptance)
                 ;;
             *)
                 run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" archive-guard \
@@ -1952,7 +1958,8 @@ if [ -n "$pitr_source_project" ]; then
             "$pitr_custody_root" "$default_pitr_custody_root" pitr-custody pitr-backup)
         pitr_custody_dir=$pitr_custody_root/$backup_id
     fi
-    if [ "$action" = pitr-mark ] || [ "$pitr_target" != latest ]; then
+    if [ "$action" = pitr-mark ] || \
+        { [ "$action" = pitr-restore ] && [ "$pitr_target" != latest ]; }; then
         pitr_mark_root=$(canonical_pitr_root \
             "$pitr_mark_root" "$default_pitr_mark_root" pitr-mark pitr-mark)
     fi
@@ -4119,6 +4126,12 @@ case "$action" in
         run_resolver_preflight
         run_runtime_smoke "$@"
         echo "canonical Compose smoke passed for $project"
+        ;;
+    restore-acceptance)
+        prepare_asset_contract "$@"
+        prove_assets_converged
+        run_product_acceptance restored "$@"
+        echo "canonical Compose restored-target acceptance passed for $project"
         ;;
     restart-gateway)
         prepare_asset_contract "$@"

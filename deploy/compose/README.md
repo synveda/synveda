@@ -735,7 +735,8 @@ private graph and completes browser login. The proxy publishes no host port.
 The target records `pitr-restored.json` beside its configuration. A restored
 cluster keeps the source system identifier, so every later PITR action that
 can start PostgreSQL on that project is refused until its `pgbackrest.conf`
-names another repository path. `config`, `down` and `reset` stay available.
+names another repository path. `config`, `down`, `reset` and
+`restore-acceptance` stay available.
 A second restore into the same project is refused: reset it with its exact
 confirmation and choose a fresh project. Refusals name the cause without
 credentials or content:
@@ -754,6 +755,25 @@ credentials or content:
 An interrupted restore leaves the target refused for reuse, and pgBackRest
 restores `pg_control` last, so a partial copy cannot start. Restore never
 writes to the source project or its repository.
+
+### Prove a restored target through the public API
+
+The demo's `seed` and `verify` cannot run on a restored target: they resume
+from a CLI receipt on the project's browser-state volume, which `down` removes
+and a restore into a new project starts empty. With the restore's `SYNVEDA_*`
+selectors, on the development runtime, run:
+
+```sh
+make compose-restore-acceptance
+```
+
+It finds the reviewed ingestion-retry fixture in server state and composes
+fresh context that must select it. It then proposes a new Knowledge item that
+must wait for review; the reviewer approves it, the author applies it, and the
+audit chain must record the change and still verify. Restore to a point after
+the source's `make compose-acceptance`, and run the source's `pitr-backup`,
+`pitr-mark` and `down` with that run's `SYNVEDA_COMPOSE_PROFILES`. Each run
+leaves one synthetic Knowledge item and one ended Session on the target.
 
 ### Before admitting restored traffic
 

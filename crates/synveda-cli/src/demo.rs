@@ -32,7 +32,7 @@ mod retry_review;
 pub use retry_review::{
     bind_skill as retry_review_bind_skill, capture as retry_review_capture,
     inspect as retry_review_inspect, seed as retry_review_seed, status as retry_review_status,
-    verify as retry_review_verify,
+    verify as retry_review_verify, verify_restored as retry_review_verify_restored,
 };
 
 const RECEIPT_VERSION: u32 = 1;
@@ -1333,21 +1333,15 @@ async fn open_session(
     .await
 }
 
-/// Close a demo run through the same forward-only two-phase lifecycle used by
-/// adapters. A public read makes receipt publication loss resumable without
-/// trying to transition an already-closed session again.
-async fn ensure_session_closed(
+/// End a Session through the forward-only two-phase lifecycle adapters use.
+/// A public read first resumes whichever step remains, so a lost response
+/// never transitions an already-closed Session again.
+async fn end_session(
     api: &Api,
-    receipt: &mut Receipt,
-    session_resource: &str,
-    closure_resource: &str,
+    id: &str,
     task_summary: &str,
-) -> Result<(), String> {
-    if receipt.resource(closure_resource).is_some() {
-        return Ok(());
-    }
-    let session = receipt.require_resource(session_resource)?;
-    let id = required_str(&session, "id")?;
+    end_reason: &str,
+) -> Result<Value, String> {
     let mut current = api.get(&format!("/v1/sessions/{id}")).await?;
     if current["status"] == "active" {
         current = api
@@ -1364,17 +1358,39 @@ async fn ensure_session_closed(
                 Some(json!({
                     "status": "ended",
                     "task_summary": task_summary,
-                    "end_reason": "PulseBoard walkthrough step completed"
+                    "end_reason": end_reason,
                 })),
             )
             .await?;
     }
     if current["status"] != "ended" {
         return Err(format!(
-            "demo session {id} cannot be completed from status {:?}",
+            "Session {id} cannot end from status {:?}",
             current["status"]
         ));
     }
+    Ok(current)
+}
+
+async fn ensure_session_closed(
+    api: &Api,
+    receipt: &mut Receipt,
+    session_resource: &str,
+    closure_resource: &str,
+    task_summary: &str,
+) -> Result<(), String> {
+    if receipt.resource(closure_resource).is_some() {
+        return Ok(());
+    }
+    let session = receipt.require_resource(session_resource)?;
+    let id = required_str(&session, "id")?;
+    let current = end_session(
+        api,
+        id,
+        task_summary,
+        "PulseBoard walkthrough step completed",
+    )
+    .await?;
     receipt.put(
         closure_resource,
         json!({

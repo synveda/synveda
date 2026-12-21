@@ -15,14 +15,23 @@ use synveda_types::ProposalId;
 
 use crate::api::{Api, Origin};
 
-use super::{knowledge_handle, object_id, poll_capture, required_str};
+use super::{end_session, knowledge_handle, object_id, poll_capture, required_str};
+
+mod restored;
+pub use restored::verify_restored;
 
 const FIXTURE: &str = "cpr45-retry-review-v1";
 const RECEIPT_VERSION: u32 = 2;
 const RECEIPT_NAME: &str = "retry-review-demo.json";
 const WORKSPACE_SLUG: &str = "northstar-delivery-demo";
 const PROJECT_SLUG: &str = "ingestion-api";
+const REPOSITORY_URI: &str = "https://github.com/northstar-demo/ingestion-api";
+const CLIENT_NAME: &str = "synveda-demo";
+const LEARNING_KNOWLEDGE_TYPE: &str = "decision";
+const LEARNING_TAG: &str = "retries";
 const SKILL_NAME: &str = "ingestion-retry-review";
+const CONTEXT_QUERY: &str = "retry ingestion 409 replay original Idempotency-Key";
+const CONTEXT_BUDGET_TOKENS: u32 = 768;
 const RETRY_RULE: &str = "Retried ingestion requests must reuse the original Idempotency-Key. While the original request is running, the retry returns 409; after completion, it replays the stored response without starting a second ingestion.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -311,7 +320,7 @@ pub async fn capture(
             .post_idempotent_as(
                 &format!("/v1/capture-candidates/{candidate_id}/accept"),
                 Some(json!({
-                    "knowledge_type": "decision",
+                    "knowledge_type": LEARNING_KNOWLEDGE_TYPE,
                     "content": learning_content(),
                 })),
                 &receipt.key("accept-learning"),
@@ -446,7 +455,7 @@ pub async fn verify(
     let binding = author
         .get(&format!("/v1/skill-bindings/{binding_id}"))
         .await?;
-    if binding["enabled"] != true || binding["pinned_version_id"].as_str() != Some(version_id) {
+    if !is_pinned_binding(&binding, version_id) {
         return Err("the reviewed Skill binding does not resolve the pinned version".to_owned());
     }
     let project = receipt.require("project")?;
@@ -471,8 +480,8 @@ pub async fn verify(
         .post_idempotent_as(
             &format!("/v1/sessions/{context_session_id}/context-runs"),
             Some(json!({
-                "query": "retry ingestion 409 replay original Idempotency-Key",
-                "budget_tokens": 768,
+                "query": CONTEXT_QUERY,
+                "budget_tokens": CONTEXT_BUDGET_TOKENS,
             })),
             &receipt.key("authorised-context"),
         )
@@ -480,12 +489,7 @@ pub async fn verify(
     receipt.record("context_run", run.clone())?;
     let run_id = required_str(&run, "id")?;
     let context = reviewer.get(&format!("/v1/context-runs/{run_id}")).await?;
-    if !context["selections"].as_array().is_some_and(|selections| {
-        selections.iter().any(|selection| {
-            selection["knowledge_item_id"].as_str() == Some(knowledge_id)
-                && selection["knowledge_revision_id"].as_str() == Some(revision_id)
-        })
-    }) {
+    if !selects_revision(&context, knowledge_id, revision_id) {
         return Err("authorised context did not select the reviewed retry revision".to_owned());
     }
 
@@ -520,15 +524,7 @@ pub async fn verify(
             return Err(format!("no {label} audit evidence was visible"));
         }
     }
-    if chain["valid"].as_bool() != Some(true)
-        || chain["head_seq"]
-            .as_u64()
-            .is_none_or(|sequence| sequence == 0)
-    {
-        return Err(
-            "the audit chain verification did not return a valid non-empty head".to_owned(),
-        );
-    }
+    verified_head(&chain)?;
     let evidence = json!({
         "synthetic": true,
         "knowledge": knowledge,
@@ -981,7 +977,7 @@ async fn ensure_repository(api: &Api, receipt: &mut ReviewReceipt) -> Result<(),
             &receipt.key("repository"),
         )
         .await?;
-    if value["canonical_uri"] != "https://github.com/northstar-demo/ingestion-api" {
+    if value["canonical_uri"] != REPOSITORY_URI {
         return Err("the fixture repository canonical URI changed".to_owned());
     }
     receipt.record("repository", value)
@@ -1210,7 +1206,7 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
         ("project_id", required_str(&project, "id")?),
         ("repository_id", required_str(&repository, "id")?),
         ("principal_id", api.subject.as_str()),
-        ("client_name", "synveda-demo"),
+        ("client_name", CLIENT_NAME),
         ("external_session_id", FIXTURE),
         ("model_name", "deterministic-manual-capture"),
     ];
@@ -1225,7 +1221,7 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
                 "workspace_id": required_str(&workspace, "id")?,
                 "project_id": required_str(&project, "id")?,
                 "repository_id": required_str(&repository, "id")?,
-                "client_name": "synveda-demo",
+                "client_name": CLIENT_NAME,
                 "client_version": env!("CARGO_PKG_VERSION"),
                 "external_session_id": FIXTURE,
                 "agent_name": "Synthetic Northstar delivery assistant",
@@ -1240,7 +1236,6 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
     };
     receipt.record("source_session", session.clone())?;
     let session_id = required_str(&session, "id")?;
-    let client_event_id = format!("{FIXTURE}-finding");
     let event = match receipt.resource("source_event") {
         Some(recorded) => {
             let event_id = required_str(recorded, "id")?;
@@ -1253,7 +1248,7 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
                     &format!("/v1/sessions/{session_id}/events"),
                     Some(json!({"events": [{
                         "event_type": "message.assistant",
-                        "client_event_id": client_event_id.clone(),
+                        "client_event_id": fixture_finding_event_id(),
                         "occurred_at": "2026-09-10T09:00:00Z",
                         "payload": {"text": RETRY_RULE, "synthetic": true, "replay": true},
                     }]})),
@@ -1276,12 +1271,7 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
                 .ok_or_else(|| "source Session append returned no persisted event".to_owned())?
         }
     };
-    if event["session_id"].as_str() != Some(session_id)
-        || event["client_event_id"].as_str() != Some(client_event_id.as_str())
-        || event["payload"]["text"].as_str() != Some(RETRY_RULE)
-        || event["payload"]["synthetic"].as_bool() != Some(true)
-        || event["payload"]["replay"].as_bool() != Some(true)
-    {
+    if !is_fixture_finding(&event, session_id) {
         return Err("source Session replay resolved to different event content".to_owned());
     }
     receipt.record("source_event", event)?;
@@ -1293,35 +1283,47 @@ async fn ensure_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result
 
 async fn end_source_session(api: &Api, receipt: &mut ReviewReceipt) -> Result<(), String> {
     let session = receipt.require("source_session")?;
-    let id = required_str(&session, "id")?;
-    let mut current = api.get(&format!("/v1/sessions/{id}")).await?;
-    if current["status"] == "active" {
-        current = api
-            .post(
-                &format!("/v1/sessions/{id}/end"),
-                Some(json!({"status": "ending"})),
-            )
-            .await?;
-    }
-    if current["status"] == "ending" {
-        current = api
-            .post(
-                &format!("/v1/sessions/{id}/end"),
-                Some(json!({
-                    "status": "ended",
-                    "task_summary": "Synthetic ingestion retry finding captured for human review",
-                    "end_reason": "Local demo capture completed",
-                })),
-            )
-            .await?;
-    }
-    if current["status"] != "ended" {
-        return Err(format!(
-            "source Session {id} cannot end from {:?}",
-            current["status"]
-        ));
-    }
+    let current = end_session(
+        api,
+        required_str(&session, "id")?,
+        "Synthetic ingestion retry finding captured for human review",
+        "Local demo capture completed",
+    )
+    .await?;
     receipt.record("source_session_closed", current)
+}
+
+fn fixture_finding_event_id() -> String {
+    format!("{FIXTURE}-finding")
+}
+
+fn is_fixture_finding(event: &Value, session_id: &str) -> bool {
+    event["session_id"] == session_id
+        && event["client_event_id"] == fixture_finding_event_id()
+        && event["payload"]["text"] == RETRY_RULE
+        && event["payload"]["synthetic"] == true
+        && event["payload"]["replay"] == true
+}
+
+fn is_pinned_binding(binding: &Value, version_id: &str) -> bool {
+    binding["enabled"] == true && binding["pinned_version_id"] == version_id
+}
+
+fn selects_revision(context: &Value, item_id: &str, revision_id: &str) -> bool {
+    context["selections"].as_array().is_some_and(|selections| {
+        selections.iter().any(|selection| {
+            selection["knowledge_item_id"] == item_id
+                && selection["knowledge_revision_id"] == revision_id
+        })
+    })
+}
+
+/// The head of an audit chain verification that found the chain intact.
+fn verified_head(chain: &Value) -> Result<u64, String> {
+    match chain["head_seq"].as_u64() {
+        Some(head) if head > 0 && chain["valid"] == true => Ok(head),
+        _ => Err("the audit chain verification did not return a valid non-empty head".to_owned()),
+    }
 }
 
 async fn ensure_context_session(
@@ -1337,7 +1339,7 @@ async fn ensure_context_session(
         ("project_id", required_str(&project, "id")?),
         ("repository_id", required_str(&repository, "id")?),
         ("principal_id", reviewer.subject.as_str()),
-        ("client_name", "synveda-demo"),
+        ("client_name", CLIENT_NAME),
         ("external_session_id", external_id.as_str()),
         ("model_name", "deterministic-context-demo"),
     ];
@@ -1353,7 +1355,7 @@ async fn ensure_context_session(
                     "workspace_id": required_str(&workspace, "id")?,
                     "project_id": required_str(&project, "id")?,
                     "repository_id": required_str(&repository, "id")?,
-                    "client_name": "synveda-demo",
+                    "client_name": CLIENT_NAME,
                     "client_version": env!("CARGO_PKG_VERSION"),
                     "external_session_id": format!("{FIXTURE}-context"),
                     "agent_name": "Northstar context consumer",
@@ -1409,7 +1411,7 @@ fn learning_content() -> Value {
         "title": "Retry behaviour for ingestion requests",
         "body_markdown": RETRY_RULE,
         "summary": "Reuse the original idempotency key; conflict while running and replay after completion.",
-        "tags": ["ingestion", "idempotency", "retries"],
+        "tags": ["ingestion", "idempotency", LEARNING_TAG],
         "sensitivity": "internal",
         "confidence_permille": 930,
         "verification_metadata": {"method": "synthetic session finding pending human review"},
@@ -1819,14 +1821,18 @@ mod tests {
 
     #[test]
     fn fixture_client_has_no_store_or_token_bypass() {
-        let source = include_str!("retry_review.rs");
-        for forbidden in [
-            concat!("synveda_", "store"),
-            concat!("sql", "x"),
-            concat!("DATABASE", "_URL"),
-            concat!("SYNVEDA_DEV_", "JWT_SECRET"),
+        for source in [
+            include_str!("retry_review.rs"),
+            include_str!("retry_review/restored.rs"),
         ] {
-            assert!(!source.contains(forbidden), "fixture contains {forbidden}");
+            for forbidden in [
+                concat!("synveda_", "store"),
+                concat!("sql", "x"),
+                concat!("DATABASE", "_URL"),
+                concat!("SYNVEDA_DEV_", "JWT_SECRET"),
+            ] {
+                assert!(!source.contains(forbidden), "fixture contains {forbidden}");
+            }
         }
     }
 }
