@@ -182,8 +182,9 @@ recovery dependencies with their own owners.
   compose-restore-acceptance` passed on the source and again on that empty
   volume. It found the fixture in server state and composed fresh context that
   selected the reviewed revision. A fresh Knowledge change waited for review,
-  the reviewer approved it and the author applied it. The apply's own audit
-  event (382) fell between verified chain heads 366 and 386.
+  the reviewer approved it and the author applied it. In a direct
+  `verify-restored --json` run on the source, the apply's own audit event
+  (382) fell between verified chain heads 366 and 386.
 
   The same microVM then ran it on a PITR-restored target. The S3 store was a
   SeaweedFS server in that guest, reached over TLS through a private CA. A
@@ -191,10 +192,11 @@ recovery dependencies with their own owners.
   `pitr-backup` sealed generation `gen-1` and `pitr-mark` recorded `point-1`.
   `pitr-restore` into a fresh target stopped recovery at `point-1`, opened the
   tenant key from custody at audit head 327 and refused a wrong key. On that
-  target, `make compose-restore-acceptance` passed. It found the ten fixture
-  IDs, all written during the source's acceptance, and its own change (383)
-  fell between verified heads 368 and 385. The archive guard refused a smoke
-  that would have archived to the source repository.
+  target, `make compose-restore-acceptance` passed; it prints only its result.
+  A second, direct `verify-restored --json` run found the ten fixture IDs, all
+  written during the source's acceptance, and its own change (383) fell
+  between verified heads 368 and 385. The archive guard refused a smoke that
+  would have archived to the source repository.
 
   The run found and fixed one defect: `pitr-backup` refused to start before a
   mark root existed, though only `pitr-mark` creates that root, so a first

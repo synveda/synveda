@@ -216,14 +216,22 @@ async fn find_bound_skill(reviewer: &Api, project_scope_id: &str) -> Result<Boun
     .await?;
     let binding = &skill["binding"];
     let skill_version_id = required_str(&skill["version"], "id")?;
-    if !is_pinned_binding(binding, skill_version_id) {
-        return Err("the restored Skill binding does not resolve its pinned version".to_owned());
+    if !is_project_pin(binding, project_scope_id, skill_version_id) {
+        return Err(
+            "the restored Skill does not resolve through the project's pinned binding".to_owned(),
+        );
     }
     Ok(BoundSkill {
         skill_id: required_str(binding, "skill_id")?.to_owned(),
         skill_version_id: skill_version_id.to_owned(),
         skill_binding_id: required_str(binding, "id")?.to_owned(),
     })
+}
+
+/// Available Skills include the caller's personal bindings, which must not
+/// stand in for the project's.
+fn is_project_pin(binding: &Value, project_scope_id: &str, version_id: &str) -> bool {
+    binding["scope_id"] == project_scope_id && is_pinned_binding(binding, version_id)
 }
 
 async fn fetch_only_entry(
@@ -297,7 +305,7 @@ async fn chain_through_change(
             change.knowledge_item_id
         ))
         .await?;
-    let change_seq = last_event_seq(&events).ok_or_else(|| {
+    let change_seq = applied_event_seq(&events, change).ok_or_else(|| {
         format!(
             "the restored audit chain recorded no apply of governed change {}",
             change.change_id
@@ -316,12 +324,12 @@ async fn chain_through_change(
     })
 }
 
-fn last_event_seq(page: &Value) -> Option<u64> {
-    page["events"]
-        .as_array()?
-        .iter()
-        .filter_map(|event| event["seq"].as_u64())
-        .max()
+fn applied_event_seq(page: &Value, change: &GovernedChange) -> Option<u64> {
+    page["events"].as_array()?.iter().find(|event| {
+        event["payload"]["change_id"] == change.change_id.as_str()
+            && event["payload"]["resulting_revision_id"] == change.revision_id.as_str()
+    })?["seq"]
+        .as_u64()
 }
 
 async fn compose_fresh_context(
@@ -349,6 +357,29 @@ async fn compose_fresh_context(
         )
         .await?;
     let session_id = required_str(&session, "id")?;
+    let context_run_id =
+        request_selecting_context(reviewer, session_id, &fixture.learning, run).await;
+    let ended = end_session(
+        reviewer,
+        session_id,
+        "Restored-target context request ended",
+        "Restored-target acceptance context check ended",
+    )
+    .await;
+    let context_run_id = context_run_id?;
+    ended?;
+    Ok(FreshContext {
+        session_id: session_id.to_owned(),
+        context_run_id,
+    })
+}
+
+async fn request_selecting_context(
+    reviewer: &Api,
+    session_id: &str,
+    learning: &ReviewedLearning,
+    run: &str,
+) -> Result<String, String> {
     let context_run: Value = reviewer
         .post_idempotent_as(
             &format!("/v1/sessions/{session_id}/context-runs"),
@@ -362,25 +393,15 @@ async fn compose_fresh_context(
         .await?;
     if !selects_revision(
         &delivered,
-        &fixture.learning.knowledge_item_id,
-        &fixture.learning.knowledge_revision_id,
+        &learning.knowledge_item_id,
+        &learning.knowledge_revision_id,
     ) {
         return Err(
             "fresh context on the restored target did not select the reviewed retry revision"
                 .to_owned(),
         );
     }
-    end_session(
-        reviewer,
-        session_id,
-        "Restored-target context request completed",
-        "Restored-target acceptance completed",
-    )
-    .await?;
-    Ok(FreshContext {
-        session_id: session_id.to_owned(),
-        context_run_id: context_run_id.to_owned(),
-    })
+    Ok(context_run_id.to_owned())
 }
 
 async fn apply_reviewed_change(
@@ -597,18 +618,16 @@ mod tests {
 
     #[test]
     fn binding_context_audit_and_review_checks_fail_closed() {
-        assert!(is_pinned_binding(
-            &json!({"enabled": true, "pinned_version_id": "v1"}),
+        let project_pin =
+            json!({"scope_id": "project", "enabled": true, "pinned_version_id": "v1"});
+        assert!(is_project_pin(&project_pin, "project", "v1"));
+        assert!(!is_project_pin(&project_pin, "personal", "v1"));
+        assert!(!is_project_pin(
+            &json!({"scope_id": "project", "enabled": false, "pinned_version_id": "v1"}),
+            "project",
             "v1"
         ));
-        assert!(!is_pinned_binding(
-            &json!({"enabled": false, "pinned_version_id": "v1"}),
-            "v1"
-        ));
-        assert!(!is_pinned_binding(
-            &json!({"enabled": true, "pinned_version_id": "v2"}),
-            "v1"
-        ));
+        assert!(!is_project_pin(&project_pin, "project", "v2"));
 
         let context = json!({"selections": [
             {"knowledge_item_id": "item", "knowledge_revision_id": "rev-2"},
@@ -617,11 +636,17 @@ mod tests {
         assert!(!selects_revision(&context, "item", "rev-1"));
         assert!(!selects_revision(&json!({}), "item", "rev-2"));
 
-        assert_eq!(
-            last_event_seq(&json!({"events": [{"seq": 312}, {"seq": 314}]})),
-            Some(314)
-        );
-        assert_eq!(last_event_seq(&json!({"events": []})), None);
+        let change = GovernedChange {
+            change_id: "change-1".to_owned(),
+            knowledge_item_id: "item".to_owned(),
+            revision_id: "rev-1".to_owned(),
+        };
+        let applies = json!({"events": [
+            {"seq": 314, "payload": {"change_id": "change-2", "resulting_revision_id": "rev-2"}},
+            {"seq": 312, "payload": {"change_id": "change-1", "resulting_revision_id": "rev-1"}},
+        ]});
+        assert_eq!(applied_event_seq(&applies, &change), Some(312));
+        assert_eq!(applied_event_seq(&json!({"events": []}), &change), None);
         assert_eq!(verified_head(&json!({"valid": true, "head_seq": 9})), Ok(9));
         assert!(verified_head(&json!({"valid": false, "head_seq": 9})).is_err());
         assert!(verified_head(&json!({"valid": true, "head_seq": 0})).is_err());
