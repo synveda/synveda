@@ -1952,7 +1952,8 @@ if [ -n "$pitr_source_project" ]; then
             "$pitr_custody_root" "$default_pitr_custody_root" pitr-custody pitr-backup)
         pitr_custody_dir=$pitr_custody_root/$backup_id
     fi
-    if [ "$action" = pitr-mark ] || [ "$pitr_target" != latest ]; then
+    if [ "$action" = pitr-mark ] || \
+        { [ "$action" = pitr-restore ] && [ "$pitr_target" != latest ]; }; then
         pitr_mark_root=$(canonical_pitr_root \
             "$pitr_mark_root" "$default_pitr_mark_root" pitr-mark pitr-mark)
     fi
