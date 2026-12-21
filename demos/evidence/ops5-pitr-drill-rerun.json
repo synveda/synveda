@@ -1,0 +1,74 @@
+{
+  "classification": "a local source-built run of deploy/compose/scripts/pitr-drill.sh after the one-shot bootstrap fix. It is not a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, one operator held the custodian key and the custody bundle on the same host, and the source was stopped rather than destroyed",
+  "date": "2026-12-21",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, Linux 6.12.118, 8 vCPUs, 14 GiB, ext4 root disk; Docker Engine 29.10.2, Compose 5.8.1, Buildx 0.39.1, Node 22.24.0; the drill ran inside the guest as a non-root operator, and the managed hosts block for the target project was installed in the guest's /etc/hosts before it started"
+  },
+  "source": "main at b7fbf193 copied into the guest; compose.sh, pitr-drill.sh and pitr-recovery.mjs were byte-identical to those of the run in ops5-restored-target-acceptance.json, and only the CLI's restored-target check and documentation differed from that run's tree",
+  "runs": [
+    {
+      "name": "pitr-drill.sh to latest",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "backup_id": "gen-1",
+      "target_project": "synveda-development-acceptance-drill-20261221",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.55.0/24",
+      "repository": "the store and configuration of the restore run in ops5-restored-target-acceptance.json; the drill installed copies of the source's pgbackrest.conf and private CA, mode 0600, into the target's runtime directory; pgBackRest 2.59.1",
+      "images": {
+        "note": "image IDs present after the run; the checkout differed from the last build in the CLI only, so the restore rebuilt the product and browser-acceptance images before touching the target",
+        "product": "synveda/product:dev sha256:affddb8465f00a500edeb1186328b61ef4befc78ba21afbca4723053a3018bfa",
+        "browser_acceptance": "synveda/browser-acceptance:1.62.1-dev sha256:98fea4420a48236bcc2e590cbadb717c4d639c6c8a89ab9f2ecefde1659e4b60",
+        "postgres": "synveda/postgres:17.11-dev sha256:fd9666084ee99c53cf2228581ec73cec488125a0ea0d3d99f3e477905b61b036",
+        "keycloak": "synveda/keycloak:26.7.2-dev sha256:69ef4564616737063486b35f5e391c90e71371b4390596b3de4f8810257e7d5e",
+        "proxy": "synveda/proxy:2.11.4-dev sha256:4d107d5430e838acc8828fbcfc15b8ba2a5a4e639eda7be1dae9c849a67bc507"
+      },
+      "timeline_utc": {
+        "drill_start": "23:09:57",
+        "image_rebuild": "23:09:57-23:13:23",
+        "postgres_start": "23:14:01",
+        "authority_bootstraps": "before 23:14:16, as run --rm one-shots",
+        "keycloak": "started 23:14:16, ready at 23:14:50 (33.2 s)",
+        "realm_convergence": "container started 23:14:56.8; its health budget (15 s start period plus 48 checks 5 s apart) ran out at about 23:19:12; convergence printed its pass at 23:19:35.0, about 278 s after start",
+        "drill_finish": "23:19:12"
+      },
+      "results": [
+        {
+          "step": "custody open, repository info, verify and WAL listing, pgBackRest restore with archive-mode=off, promotion",
+          "outcome": "passed"
+        },
+        {
+          "step": "authority bootstraps",
+          "outcome": "passed: database-bootstrap and keycloak-database-bootstrap ran as run --rm one-shots and printed 'synveda database convergence complete' and 'keycloak database convergence complete'; this is the step the earlier live drill failed under up --wait"
+        },
+        {
+          "step": "migration-check, recovery-verify and wrong-key refusal",
+          "outcome": "passed: candidate database compatibility verified without writes; 327 audit events with head 327, one tenant key generation and one deployment key generation opened under the escrowed KEK; the wrong key was refused"
+        },
+        {
+          "step": "full graph up",
+          "outcome": "failed: Compose reported keycloak-realm-convergence unhealthy, so the gateway, worker, issuer diagnostic and proxy were never started; convergence ran once without retrying and passed 23 s after its budget ran out"
+        },
+        {
+          "step": "drill record and metrics",
+          "outcome": "written: result failed, exit_status 1, duration_seconds 555, cleanup_status 75, generation_age_seconds 47176; synveda_pitr_drill_success 0. The duration includes the 206 s image rebuild, so it is not a restore time"
+        },
+        {
+          "step": "disposable target cleanup",
+          "outcome": "refused: the restore kept the project lock because Docker mutation state was uncertain, so the drill's down and reset both refused (cleanup_status 75), and the script exited with the restore status without reporting that the target remained. The operator confirmed that the lock's recorded process had exited, removed only that lock file, then ran down and the confirmed reset; no containers or volumes of the target remained"
+        }
+      ]
+    }
+  ],
+  "defects_found_and_fixed": [],
+  "open_findings": [
+    "Keycloak realm convergence after a PITR restore took about 278 s against its health budget of about 255 s; the same overrun (about 270 s) is open in ops5-pitr-application-drill.json, and the budget is shared by every start path",
+    "a restore that fails after its first mutation keeps the project lock even when Docker's state is known, so pitr-drill.sh's down and reset refuse and the script does not report the target it left; an unattended run leaves the target, its /24 and its hosts mapping in place until an operator recovers the lock",
+    "in the development runtime pitr-restore builds images before it opens custody, so a changed checkout adds build time to the drill's recorded duration, and the build is spent even when a later check refuses; the reference runtime builds nothing",
+    "in the development runtime the drill needs the target project's hosts block installed beforehand; the documented reference-runtime example does not"
+  ]
+}

@@ -219,6 +219,16 @@ recovery dependencies with their own owners.
   The run found and fixed one defect: `pitr-backup` refused to start before a
   mark root existed, though only `pitr-mark` creates that root, so a first
   backup with the default roots failed.
+- `pitr-drill.sh` rerun (2026-12-21, the same microVM and store, main at
+  b7fbf193; see the [record](../../demos/evidence/ops5-pitr-drill-rerun.json)).
+  It restored `gen-1` to `latest` into a disposable target. Both authority
+  bootstraps ran as `run --rm` one-shots and passed, and so did
+  `migration-check`, the key verifier and wrong-key refusal. The drill then
+  failed at Keycloak realm convergence, which passed about 278 seconds after
+  it started, 23 seconds after its health budget ran out. The restore kept the
+  project lock, so the drill could not remove its target; an operator
+  recovered the lock and removed it. The recorded 555 seconds include a
+  206-second image rebuild.
 
 ### Limits of this evidence
 
@@ -243,7 +253,7 @@ through the CLI. The application drill is a partial pass with these results:
   action runs the demo, so no shipped path fails. On restored targets, `make
   compose-restore-acceptance` replaces it: it reads no receipt and uses fresh
   idempotency keys for its writes.
-- The one live `pitr-drill.sh` run failed after its pgBackRest restore. Compose
+- The first live `pitr-drill.sh` run failed after its pgBackRest restore. Compose
   `up --wait` ended with the one-shot `keycloak-database-bootstrap` exiting 0,
   and the script recorded the failure correctly. The same step passed in the
   two direct restores.
@@ -260,7 +270,8 @@ through the CLI. The application drill is a partial pass with these results:
   bootstraps with `run --rm`, as the evaluation launcher's restore already
   did. A restore stops at the first failed bootstrap.
 - Keycloak realm convergence took about 4.5 minutes, past its 4.25-minute
-  health budget. The drill raised the retries in its copy only.
+  health budget. The drill raised the retries in its copy only. The
+  2026-12-21 rerun (above) overran it too.
 - Index readiness has not been checked on a restored target.
 
 The local S3 server is not off-host custody. No
@@ -312,7 +323,16 @@ SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA
 make compose-restore-acceptance                    # same target selectors
 ```
 
-Before that run, rerun `pitr-drill.sh` live to confirm the one-shot fix.
+Before that run, `pitr-drill.sh` must pass live. The weekly drill gates
+expiry, so two drill findings are prerequisites:
+1. Keycloak realm convergence must fit its health budget on every start path,
+   not only after a restore. The budget is already open under
+   [Upgrade and rollback discipline](OPS-6.md#a-failed-realm-convergence-is-retried-2026-11-18).
+2. A restore that fails after its first mutation keeps the project lock even
+   when Docker's state is known, so neither the drill nor `down` can remove
+   the target until an operator recovers the lock. The lifecycle lock must
+   tell a definite failure from uncertain Docker state, and the drill must
+   report a target it could not remove.
 
 The narrow acceptance criterion still unmet is this. Against the owner's
 bucket and custodian, restore both marks into isolated targets whose source
