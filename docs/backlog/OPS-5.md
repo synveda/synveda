@@ -41,8 +41,8 @@ pass criteria for the live drill below, not claims about any current release.
 | RTO | 4 hours, under the same definition |
 | Destination | An S3-compatible bucket in the customer's own account, with object lock enabled |
 | Point-in-time window | 14 days |
-| Key custody | The local file-backed KEK and sealed per-generation recovery bundle, held offline by a custodian the customer names; the KEK is replaced yearly through the existing KEK replacement ceremony. No cloud KMS for this offer |
-| Drill cadence | `pitr-drill.sh` monthly; a manual isolated restore with public-API acceptance quarterly |
+| Key custody | The local file-backed KEK and sealed per-generation recovery bundle, held offline by a custodian the customer names; the KEK is replaced yearly through the existing KEK replacement ceremony. No cloud KMS for this offer. The custodian key lives on the isolated restore host (chosen 2026-12-21) |
+| Drill cadence | `pitr-drill.sh` weekly (monthly until 2026-12-21), each pass followed by window expiry; a manual isolated restore with public-API acceptance quarterly |
 
 What these values require of the current mechanism:
 
@@ -57,9 +57,30 @@ What these values require of the current mechanism:
   bucket with object lock and its required versioning.
 - The automated RTO excludes fetching the custody bundle, so the quarterly
   manual restore also times custodian retrieval.
-- Erased content stays in backups for the window plus any object-lock period,
-  and a restore to an earlier instant brings it back. TEN-5 owns re-applying
+- While weekly drills pass, erased content in backups becomes eligible for
+  removal within about 24 days; S3 sets no deadline for the removal itself. A
+  restore to an earlier instant brings it back. TEN-5 owns re-applying
   completed erasures after a restore.
+
+### Owner decisions (2026-12-20 and 2026-12-21)
+
+| Decision | Value |
+| --- | --- |
+| Custody under a schedule | Seal one custody generation per change to an escrowed entry; scheduled backups bind to it |
+| Base-backup interval | Daily full backup |
+| Object lock | Compliance mode, at least the window plus one interval; 16 days while each backup completes within a day of its scheduled start |
+
+The drill cadence and custodian key rows above also changed on 2026-12-21.
+[ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
+Implementation is the next OPS-5 step:
+- a scheduled `pitr-backup` mode without the custodian key;
+- seal ceremonies that keep product and identity writers stopped until the
+  bound backup completes;
+- a `pitr-drill.sh` record that names the restored backup and when it passed;
+- the expiry step, its invariant checks and the retirement of a superseded
+  repository path;
+- a pgBackRest pin at or above 2.59.2;
+- a local object-lock rehearsal.
 
 Incident ownership remains open.
 
@@ -201,6 +222,16 @@ recovery dependencies with their own owners.
   The run found and fixed one defect: `pitr-backup` refused to start before a
   mark root existed, though only `pitr-mark` creates that root, so a first
   backup with the default roots failed.
+- `pitr-drill.sh` rerun (2026-12-21, the same microVM and store, main at
+  b7fbf193; see the [record](../../demos/evidence/ops5-pitr-drill-rerun.json)).
+  It restored `gen-1` to `latest` into a disposable target. Both authority
+  bootstraps ran as `run --rm` one-shots and passed, and so did
+  `migration-check`, the key verifier and wrong-key refusal. The drill then
+  failed at Keycloak realm convergence, which passed about 278 seconds after
+  it started, 23 seconds after its health budget ran out. The restore kept the
+  project lock, so the drill could not remove its target; an operator
+  recovered the lock and removed it. The recorded 555 seconds include a
+  206-second image rebuild.
 
 ### Limits of this evidence
 
@@ -225,7 +256,7 @@ through the CLI. The application drill is a partial pass with these results:
   action runs the demo, so no shipped path fails. On restored targets, `make
   compose-restore-acceptance` replaces it: it reads no receipt and uses fresh
   idempotency keys for its writes.
-- The one live `pitr-drill.sh` run failed after its pgBackRest restore. Compose
+- The first live `pitr-drill.sh` run failed after its pgBackRest restore. Compose
   `up --wait` ended with the one-shot `keycloak-database-bootstrap` exiting 0,
   and the script recorded the failure correctly. The same step passed in the
   two direct restores.
@@ -242,12 +273,13 @@ through the CLI. The application drill is a partial pass with these results:
   bootstraps with `run --rm`, as the evaluation launcher's restore already
   did. A restore stops at the first failed bootstrap.
 - Keycloak realm convergence took about 4.5 minutes, past its 4.25-minute
-  health budget. The drill raised the retries in its copy only.
+  health budget. The drill raised the retries in its copy only. The
+  2026-12-21 rerun (above) overran it too.
 - Index readiness has not been checked on a restored target.
 
 The local S3 server is not off-host custody. No
 owner-selected RPO/RTO, retention or drill cadence existed when it ran; the
-2026-11-01 owner decisions above now set them. RPO is defined as
+owner decisions above now set them. RPO is defined as
 commits after the last archived WAL segment at the loss instant, bounded by
 `archive_timeout` (60 seconds in Compose, 10 in the rehearsal). RTO is defined
 from the first restore command to promoted and verified, then on to browser
@@ -261,13 +293,13 @@ Inputs that only the owner can supply:
 1. one approved S3-compatible bucket and region (AWS S3 or compatible) with
    object lock enabled, a backup credential and a read-only restore
    credential, and its CA if private;
-2. a retained-key custodian who holds the custodian key and moves each
-   `custody.svrc` off-host;
+2. a retained-key custodian who holds the custodian key, installs it on the
+   isolated restore host and moves each `custody.svrc` off-host;
 3. an authorised isolated restore host or project with no access to the
    source storage.
 
-The RPO, RTO, window and cadence the drill must meet are the
-[owner decisions](#owner-decisions-2026-11-01) above.
+The RPO, RTO, window and cadence the drill must meet are the owner decisions
+above.
 
 The published reference and consumer bundles do not yet carry the `pitr`
 PostgreSQL image, its overlays or `pitr-recovery.mjs`, so this path runs from
@@ -294,7 +326,16 @@ SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA
 make compose-restore-acceptance                    # same target selectors
 ```
 
-Before that run, rerun `pitr-drill.sh` live to confirm the one-shot fix.
+Before that run, `pitr-drill.sh` must pass live. The weekly drill gates
+expiry, so two drill findings are prerequisites:
+1. Keycloak realm convergence must fit its health budget on every start path,
+   not only after a restore. The budget is already open under
+   [Upgrade and rollback discipline](OPS-6.md#a-failed-realm-convergence-is-retried-2026-11-18).
+2. A restore that fails after its first mutation keeps the project lock even
+   when Docker's state is known, so neither the drill nor `down` can remove
+   the target until an operator recovers the lock. The lifecycle lock must
+   tell a definite failure from uncertain Docker state, and the drill must
+   report a target it could not remove.
 
 The narrow acceptance criterion still unmet is this. Against the owner's
 bucket and custodian, restore both marks into isolated targets whose source
@@ -360,7 +401,8 @@ application acceptance.
   checks.
 - Corrupt archive, expired credential, object-store outage and retention-race
   fault injection.
-- Monthly production-shaped drill outside the source cluster.
+- Weekly production-shaped drill outside the source cluster, followed by
+  guarded window expiry.
 
 ## Rollout and rollback
 

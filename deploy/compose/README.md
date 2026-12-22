@@ -806,11 +806,13 @@ deploy/compose/scripts/pitr-drill.sh
 Schedule it with the host's scheduler, for example a systemd timer or a cron
 entry that sets a new suffix per run. Alert when the textfile reports failure
 or when no drill has passed within the owner's interval. The first small-team
-offer's accepted cadence is monthly; a 35-day staleness alert is still a
-proposal. Base backups
-never expire automatically. Run an explicit `pgbackrest expire` only after a
-newer generation has passed a drill, and never expire the newest verified
-generation.
+offer's accepted cadence is weekly; no staleness alert threshold is set yet.
+Base backups never expire automatically. Run an explicit `pgbackrest expire`
+only after a newer generation has passed a drill, and never expire the newest
+verified generation. Scheduled daily backups with window expiry after each
+passing drill are decided in
+[ADR-0154 amendment 1](../../docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md)
+but not yet implemented.
 
 ### KEK replacement
 

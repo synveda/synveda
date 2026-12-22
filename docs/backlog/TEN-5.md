@@ -221,5 +221,5 @@ record it are in the same rolled-back database, so they must also be retained
 outside it. Before erasure leaves its interim gate, a restore must re-apply
 every completed erasure newer than the restore point before readiness.
 Erasure certificates must also
-state that backup copies age out only after the window and any object-lock
-period.
+state that backup copies become eligible for removal only after the window and
+any object-lock period, and that S3 sets no deadline for the removal itself.

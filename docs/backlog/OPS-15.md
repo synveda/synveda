@@ -95,8 +95,9 @@ release marker they describe.
 
 The deployment owner selects telemetry backend, region, retention and scrape
 boundary. Product/operations owners select SLOs, on-call escalation and support
-tiers. The owner set the first small-team offer's drill cadence on 2026-11-01:
-`pitr-drill.sh` monthly and a manual isolated restore quarterly, against the
+tiers. The owner set the first small-team offer's drill cadence on 2026-11-01
+and changed it on 2026-12-21: `pitr-drill.sh` weekly, each pass followed by
+window expiry, and a manual isolated restore quarterly, against the
 15-minute RPO and 4-hour RTO recorded in OPS-5. Backup-age, WAL-archive-lag and
 missed-drill alerts take their thresholds from those values. OPS-5 supplies off-host recovery, OPS-6 supplies a
 published upgrade pair, OPS-13 supplies Capture queue-age state, OPS-14 owns

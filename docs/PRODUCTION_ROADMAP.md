@@ -53,8 +53,8 @@ v0.4.13 evaluation release makes none of these commitments.
 | --- | --- | --- |
 | RPO / RTO | 15 minutes / 4 hours | [Backup/restore & DR](backlog/OPS-5.md) |
 | Backup destination and window | An S3-compatible bucket in the customer's own account with object lock enabled; 14-day point-in-time window | [Backup/restore & DR](backlog/OPS-5.md) |
-| Key custody | Local file-backed KEK and sealed recovery bundle, held offline by a custodian the customer names; yearly KEK replacement; no cloud KMS | [Backup/restore & DR](backlog/OPS-5.md) |
-| Drill cadence | `pitr-drill.sh` monthly; a manual isolated restore quarterly | [Backup/restore & DR](backlog/OPS-5.md), [Operational signals and recovery runbooks](backlog/OPS-15.md) |
+| Key custody | Local file-backed KEK and sealed recovery bundle, held offline by a custodian the customer names; yearly KEK replacement; no cloud KMS. From 2026-12-21 the custodian key lives on the isolated restore host so drills run unattended | [Backup/restore & DR](backlog/OPS-5.md) |
+| Drill cadence | `pitr-drill.sh` weekly (changed from monthly on 2026-12-21, with expiry after each passing drill); a manual isolated restore quarterly | [Backup/restore & DR](backlog/OPS-5.md), [Operational signals and recovery runbooks](backlog/OPS-15.md) |
 | Supported releases | The current release and the one before it; N-1 upgrades directly to N | [Upgrade and rollback discipline](backlog/OPS-6.md) |
 | Upgrade outage | A planned maintenance window stated in each release's notes | [Upgrade and rollback discipline](backlog/OPS-6.md) |
 | Capacity envelope | The proposal in [the capacity envelope](CAPACITY.md), approved only after its 24-hour soak passes | [Load & latency suite](backlog/EVAL-6.md) |
@@ -63,7 +63,13 @@ v0.4.13 evaluation release makes none of these commitments.
 Two of these need mechanism work before they can be met. Compose takes base
 backups only on demand and never expires them, so the 14-day window needs a
 schedule and a verified expiry step. Object lock must be qualified with the
-backup tool. The policy-pack choice shipped in v0.4.8: under
+backup tool. On 2026-12-20 and 2026-12-21 the owner chose a daily base backup,
+compliance-mode object lock for at least the window plus one interval (16
+days while each backup completes within a day of its scheduled start) and
+custody sealed per key change;
+[ADR-0154 amendment 1](adr/adr-0154-joint-pitr-recovery-and-kek-custody.md)
+records the mechanism, which is not yet implemented. The policy-pack choice
+shipped in v0.4.8: under
 `regulated-strict` a Configuration change needs four distinct people (an
 author, two other administrators approving and a separate person applying),
 so first-run onboarding offers the packs at the organisation root, before
