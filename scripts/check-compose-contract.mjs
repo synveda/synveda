@@ -2883,7 +2883,7 @@ export function canonicalComposeFindings(model, expected) {
       interval: "5s",
       timeout: "3s",
       retries: 48,
-      start_period: "15s",
+      start_period: "15m0s",
     };
   }
   if (expected.observability === true) {

@@ -8039,7 +8039,7 @@ test("model findings reject privilege, port, command and secret regressions", ()
       interval: "5s",
       timeout: "3s",
       retries: 48,
-      start_period: "15s",
+      start_period: "15m0s",
     },
     secrets: [
       { source: "keycloak_admin_username", target: "keycloak_admin_username" },
@@ -8090,6 +8090,12 @@ test("model findings reject privilege, port, command and secret regressions", ()
     "touch /run/synveda/keycloak-public-gate/cpr45-keycloak-realm-v3.ready",
   ];
   bundledMutants.push(["Keycloak healthcheck writes gate", gateWritingHealthcheck]);
+
+  // The start period must cover a slow first convergence and its retry.
+  const shortConvergenceStart = structuredClone(bundled);
+  shortConvergenceStart.services["keycloak-realm-convergence"].healthcheck.start_period =
+    "15s";
+  bundledMutants.push(["convergence start period shortened", shortConvergenceStart]);
 
   const gateWritingHook = structuredClone(bundled);
   gateWritingHook.services.keycloak.post_start = [

@@ -10,12 +10,6 @@ services:
   keycloak:
     environment:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
-  keycloak-realm-convergence:
-    # First-run identity reconciliation performs bounded credential/authority
-    # proofs. Keep health in "starting" through the launcher's 900s limit on
-    # CPU-constrained hosts; readiness still requires the complete generation gate.
-    healthcheck:
-      start_period: 15m
   issuer-diagnostic:
     networks:
       identity-backend: {}

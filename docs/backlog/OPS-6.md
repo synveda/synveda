@@ -690,8 +690,10 @@ Not yet established:
   check used `docker run`, without the health check or `depends_on`;
 - a release carrying this, and its drill;
 - the convergence health check's budget, which still decides when a
-  persistent failure is reported (15-minute start period in the evaluation
-  bundle).
+  persistent failure is reported. Every start that creates the convergence
+  container has had the evaluation bundle's 15-minute start period since
+  2026-12-22
+  ([below](#new-convergence-containers-share-the-evaluation-start-budget-2026-12-22)).
 
 ### A refused open projection names its step (2026-11-19)
 
@@ -1177,3 +1179,31 @@ None of the three is published yet. Remaining gates:
   ADR-0156 decision 5;
 - the published lineage, Kubernetes (including a rollout against an open
   transition), the off-host recovery set and an owner-sized dataset.
+
+### New convergence containers share the evaluation start budget (2026-12-22)
+
+The convergence service's health start period was 15 seconds in the base
+Compose file. Its 48 checks, 5 seconds apart, marked a convergence slower
+than about 255 seconds unhealthy, so `up`, acceptance and PITR restore
+failed before a failed attempt's retry could run. Only the evaluation overlay
+set 15 minutes. The 2026-12-21 PITR drill rerun converged in about 278 seconds
+and failed on that ([Backup/restore & DR](OPS-5.md)).
+
+The base file now sets 15 minutes and the overlay no longer overrides it, so
+every start that creates the convergence container keeps it `starting`
+through the lifecycle's 900-second wait. The first passing check still ends
+the start period, so a healthy start is not slower. Each failed attempt is
+still logged when it happens. The Compose contract pins the rendered `15m0s`,
+and a mutant with the old 15 seconds is refused.
+
+Limits:
+- A persistent failure under `up`, whose lifecycle is 900 seconds, now ends
+  at the lifecycle deadline instead of an unhealthy report after about four
+  minutes. A deadline never lets `down` take over the kept lock, so that
+  case still needs the manual lock recovery. Actions with the 3600-second
+  lifecycle, PITR restore among them, still get the unhealthy report.
+- The start period applies only when the container is created.
+  Re-convergence after a Keycloak restart that keeps the container is
+  unchanged.
+- The 2026-12-22 PITR drill ran with this budget, but its convergence fitted
+  inside the old one, so no live run has yet needed it.
