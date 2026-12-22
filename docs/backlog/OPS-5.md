@@ -57,7 +57,7 @@ What these values require of the current mechanism:
   bucket with object lock and its required versioning.
 - The automated RTO excludes fetching the custody bundle, so the quarterly
   manual restore also times custodian retrieval.
-- Erased content stays in backups for up to about 22 days while weekly drills
+- Erased content stays in backups for up to about 24 days while weekly drills
   pass, and a restore to an earlier instant brings it back. TEN-5 owns re-applying
   completed erasures after a restore.
 
@@ -67,14 +67,14 @@ What these values require of the current mechanism:
 | --- | --- |
 | Custody under a schedule | Seal one custody generation per change to an escrowed entry; scheduled backups bind to it |
 | Base-backup interval | Daily full backup |
-| Object lock | Compliance mode, 15 days |
+| Object lock | Compliance mode, at least the window plus one interval; 16 days with the longest backup's duration and the schedule's slack |
 
 The drill cadence and custodian key rows above also changed on 2026-12-21.
 [ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
 Implementation is the next OPS-5 step:
 - a scheduled `pitr-backup` mode without the custodian key;
-- seal ceremonies;
-- a `pitr-drill.sh` record that names the restored backup and its age;
+- seal ceremonies that keep writers stopped until the bound backup completes;
+- a `pitr-drill.sh` record that names the restored backup;
 - the expiry step and its invariant checks;
 - a pgBackRest pin at or above 2.59.2;
 - a local object-lock rehearsal.
