@@ -65,8 +65,8 @@ backups only on demand and never expires them, so the 14-day window needs a
 schedule and a verified expiry step. Object lock must be qualified with the
 backup tool. On 2026-12-20 and 2026-12-21 the owner chose a daily base backup,
 compliance-mode object lock for at least the window plus one interval (16
-days once the longest backup's duration is added) and custody sealed per key
-change;
+days while each backup completes within a day of its scheduled start) and
+custody sealed per key change;
 [ADR-0154 amendment 1](adr/adr-0154-joint-pitr-recovery-and-kek-custody.md)
 records the mechanism, which is not yet implemented. The policy-pack choice
 shipped in v0.4.8: under
