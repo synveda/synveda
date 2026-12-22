@@ -1003,6 +1003,9 @@ compose_cleanup() {
                 ! rm -f -- "$bounded_status_file" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
+            # A signal during a takeover can leave its marker, which would
+            # refuse every later takeover of this project.
+            discard_own_takeover_marker 2>/dev/null || true
             [ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock
             if [ "$docker_mutation_uncertain" = true ]; then
                 if [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]; then

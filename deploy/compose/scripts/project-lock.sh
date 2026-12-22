@@ -94,6 +94,14 @@ discard_project_lock_claim() {
     project_lock_claim_identity=
 }
 
+# The marker is a hard link to this process's claim, so a matching identity
+# proves the marker is this process's own and no other takeover's.
+discard_own_takeover_marker() {
+    [ -n "$project_lock_claim_identity" ] && \
+        [ "$(project_lock_file_identity "$project_lock_takeover_file" 2>/dev/null || true)" = \
+            "$project_lock_claim_identity" ] && rm -f -- "$project_lock_takeover_file"
+}
+
 # compose.sh appends this line when a Docker command failed on its own and
 # every bounded child was reaped, so only teardown is left to observe state.
 record_definite_failure_lock() {
@@ -139,9 +147,7 @@ take_over_definite_failure_lock() {
         project_lock_taken_over_phase=
         project_lock_takeover_pending=false
     fi
-    [ "$(project_lock_file_identity "$project_lock_takeover_file" 2>/dev/null || true)" = \
-        "$project_lock_claim_identity" ] && rm -f -- "$project_lock_takeover_file" || \
-        return 1
+    discard_own_takeover_marker || return 1
     [ "$project_lock_takeover_pending" = true ] || return 1
     echo "project-lock: took over the lock PID $kept_pid kept after a definite Docker failure ($kept_phase)" >&2
 }
