@@ -100,7 +100,7 @@ record_definite_failure_lock() {
     case "$1" in
         ''|*[!a-z0-9-]*) return 1 ;;
     esac
-    [ "$project_lock_owned" = true ] && \
+    adopt_published_project_lock && [ "$project_lock_owned" = true ] && \
         require_project_lock_file "$project_lock_file" "$project_lock_owner" && \
         [ "$(project_lock_file_identity "$project_lock_file")" = "$project_lock_identity" ] && \
         printf '%s %s\n' "$project_lock_definite_failure" "$1" >> "$project_lock_file"
@@ -234,7 +234,9 @@ acquire_project_lock() {
     export SYNVEDA_INTERNAL_PROJECT_LOCK_FILE SYNVEDA_INTERNAL_PROJECT_LOCK_OWNER
 }
 
-release_project_lock() {
+# A claim that ln or a takeover swap published belongs to this process even
+# when a signal arrives before acquire records the ownership.
+adopt_published_project_lock() {
     if [ "$project_lock_owned" != true ] && \
         [ -n "$project_lock_claim_identity" ] && \
         [ ! -L "$project_lock_file" ] && [ -f "$project_lock_file" ] && \
@@ -245,6 +247,10 @@ release_project_lock() {
         project_lock_identity=$project_lock_claim_identity
         project_lock_owned=true
     fi
+}
+
+release_project_lock() {
+    adopt_published_project_lock || return 73
     if [ "$project_lock_owned" = true ]; then
         require_project_lock_file "$project_lock_file" "$project_lock_owner" || return 73
         [ "$(project_lock_file_identity "$project_lock_file")" = \
