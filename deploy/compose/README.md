@@ -791,8 +791,9 @@ disposable `acceptance-drill-*` project, then removes only that project. It
 writes a JSON result and a Prometheus textfile `pitr-drill.prom` into
 `SYNVEDA_PITR_DRILL_RESULT_ROOT`. The textfile has result, duration
 (first command to browser login), generation age, last-success time and
-whether the target was removed. A target the drill could not remove is named
-on stderr with the `down` and `reset` output, and the drill exits non-zero.
+whether the target was removed, which `reset` decides. A failed `down` or
+`reset` prints both commands' output on stderr; a target the drill could not
+remove is also named there, and the drill exits non-zero.
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
@@ -961,15 +962,17 @@ acceptance-project example above, then set `SYNVEDA_COMPOSE_PROFILES=demo`, run
 remove the lock directory. If process or Docker mutation state is uncertain,
 leave the lock in place and escalate to the host operator.
 
-When a Docker command fails on its own and every bounded child is reaped, the
-lifecycle says `once this process exits, down or reset takes the lock over`
-and records that in the lock. `make compose-down` or `make compose-reset`
-then takes the lock over without the steps above, once the process that kept
-it has exited, and keeps it again if teardown stops before its own Docker
-step. A deadline, a signal, an unreaped child or a refusal by the
-lifecycle's own checks records nothing, and `up` never takes a kept lock
-over. If a takeover
-reports that another takeover is running or was interrupted, confirm that no
+When a Docker command fails on its own, every bounded child is reaped and the
+lifecycle exits with that command's status, the lifecycle says
+`once this process exits, down or reset takes the lock over` and records that
+in the lock. `make compose-down` or `make compose-reset` then takes the lock
+over without the steps above, once the process that kept it has exited, and
+keeps it again if teardown stops before its own Docker step. A step that
+reports a Docker failure under its own status, such as a failed volume
+removal, records nothing; neither does a deadline, a signal, an unreaped
+child or a refusal by the lifecycle's own checks. Without the message, use
+the steps above. `up` never takes a kept lock over. If a takeover reports
+that another takeover is running or was interrupted, confirm that no
 lifecycle runs for the project, then remove only
 `/tmp/.synveda-compose-locks-<uid>/.<project>.takeover`.
 

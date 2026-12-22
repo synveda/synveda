@@ -5,6 +5,7 @@
 project_lock_owned=false
 project_lock_inherited=false
 project_lock_taken_over_phase=
+project_lock_takeover_pending=false
 project_lock_claim_file=
 project_lock_claim_identity=
 project_lock_identity=
@@ -128,17 +129,20 @@ take_over_definite_failure_lock() {
         echo "project-lock: another takeover of $project is running or was interrupted" >&2
         return 1
     fi
-    kept_replaced=false
-    if [ "$(project_lock_file_identity "$project_lock_file" 2>/dev/null || true)" = \
+    # Published before the swap so a signal from here until the caller
+    # records the takeover keeps the lock instead of releasing it.
+    project_lock_taken_over_phase=$kept_phase
+    project_lock_takeover_pending=true
+    if ! { [ "$(project_lock_file_identity "$project_lock_file" 2>/dev/null || true)" = \
         "$kept_identity" ] && \
-        mv -f -- "$project_lock_claim_file" "$project_lock_file"; then
-        kept_replaced=true
+        mv -f -- "$project_lock_claim_file" "$project_lock_file"; }; then
+        project_lock_taken_over_phase=
+        project_lock_takeover_pending=false
     fi
     [ "$(project_lock_file_identity "$project_lock_takeover_file" 2>/dev/null || true)" = \
         "$project_lock_claim_identity" ] && rm -f -- "$project_lock_takeover_file" || \
         return 1
-    [ "$kept_replaced" = true ] || return 1
-    project_lock_taken_over_phase=$kept_phase
+    [ "$project_lock_takeover_pending" = true ] || return 1
     echo "project-lock: took over the lock PID $kept_pid kept after a definite Docker failure ($kept_phase)" >&2
 }
 

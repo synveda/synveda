@@ -4646,6 +4646,25 @@ test("runner launch publishes pending uncertainty before its PID", () => {
   assert.ok(handler >= 0 && retain > handler);
 });
 
+test("a lock takeover is pending from before its swap until teardown records it", () => {
+  const lock = readFileSync(PROJECT_LOCK, "utf8");
+  const pending = lock.indexOf("project_lock_takeover_pending=true");
+  const swap = lock.indexOf('mv -f -- "$project_lock_claim_file" "$project_lock_file"', pending);
+  assert.ok(pending >= 0 && swap > pending);
+  const source = readFileSync(WRAPPER, "utf8");
+  assert.match(
+    source,
+    /hold_taken_over_lock\(\) \{\n\s+docker_mutation_uncertain=true\n\s+docker_mutation_phase=kept-\$project_lock_taken_over_phase\n\s+project_lock_takeover_pending=false\n\}/,
+  );
+  const held = '[ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock';
+  const cleanup = source.indexOf("compose_cleanup() {");
+  const kept = source.indexOf(held, cleanup);
+  const retained = source.indexOf('if [ "$docker_mutation_uncertain" = true ]; then', kept);
+  assert.ok(cleanup >= 0 && kept > cleanup && retained > kept);
+  const acquired = source.indexOf("acquire_project_lock teardown");
+  assert.ok(acquired >= 0 && source.indexOf(held, acquired) > acquired);
+});
+
 test("runner completion witness is settled before PID state is cleared", () => {
   const source = readFileSync(WRAPPER, "utf8");
   const staged = source.indexOf("bounded_status_file=$(mktemp");

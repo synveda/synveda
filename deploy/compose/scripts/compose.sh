@@ -954,7 +954,16 @@ case "$action" in
             fi
             exit "$signal_status"
         }
-        compose_cleanup() {
+        # The prefix tells "teardown has not mutated yet" from a teardown step with
+# the same phase name, whose deadline must not be recorded as the definite
+# failure that was taken over.
+hold_taken_over_lock() {
+    docker_mutation_uncertain=true
+    docker_mutation_phase=kept-$project_lock_taken_over_phase
+    project_lock_takeover_pending=false
+}
+
+compose_cleanup() {
             cleanup_status=$?
             # Ignore re-entrant signals until temporary state and the global
             # exact-project lock are released.
@@ -994,6 +1003,7 @@ case "$action" in
                 ! rm -f -- "$bounded_status_file" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
+            [ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock
             if [ "$docker_mutation_uncertain" = true ]; then
                 if [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]; then
                     echo "compose: retained exact-project lock because teardown stopped before its own Docker step" >&2
@@ -1022,13 +1032,7 @@ case "$action" in
             down|reset) acquire_project_lock teardown ;;
             *) acquire_project_lock ;;
         esac
-        if [ -n "$project_lock_taken_over_phase" ]; then
-            # The prefix tells "teardown has not mutated yet" from a teardown
-            # step with the same phase name, whose deadline must not be
-            # recorded as the definite failure that was taken over.
-            docker_mutation_uncertain=true
-            docker_mutation_phase=kept-$project_lock_taken_over_phase
-        fi
+        [ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock
         ;;
 esac
 
