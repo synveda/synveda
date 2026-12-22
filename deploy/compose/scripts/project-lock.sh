@@ -4,11 +4,14 @@
 
 project_lock_owned=false
 project_lock_inherited=false
+project_lock_taken_over_phase=
 project_lock_claim_file=
 project_lock_claim_identity=
 project_lock_identity=
 project_lock_root=/tmp/.synveda-compose-locks-$(id -u)
 project_lock_file=$project_lock_root/$project.lock
+project_lock_takeover_file=$project_lock_root/.$project.takeover
+project_lock_definite_failure=retained-after-definite-docker-failure
 
 project_lock_mode() {
     stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
@@ -44,12 +47,26 @@ ensure_project_lock_root() {
     require_project_lock_root
 }
 
+project_lock_file_is_private() {
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(project_lock_mode "$1")" = 600 ] && \
+        [ "$(project_lock_owner_id "$1")" = "$(id -u)" ]
+}
+
+project_lock_owner_pid() {
+    case "$1" in
+        "$project":*) ;;
+        *) return 1 ;;
+    esac
+    case "${1#"$project":}" in
+        ''|0*|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s\n' "${1#"$project":}"
+}
+
 require_project_lock_file() {
     required_lock_file=$1
     required_lock_owner=$2
-    [ ! -L "$required_lock_file" ] && [ -f "$required_lock_file" ] && \
-        [ "$(project_lock_mode "$required_lock_file")" = 600 ] && \
-        [ "$(project_lock_owner_id "$required_lock_file")" = "$(id -u)" ] || {
+    project_lock_file_is_private "$required_lock_file" || {
         echo "project-lock: lock owner metadata was refused" >&2
         return 73
     }
@@ -76,6 +93,55 @@ discard_project_lock_claim() {
     project_lock_claim_identity=
 }
 
+# compose.sh appends this line when a Docker command failed on its own and
+# every bounded child was reaped, so only teardown is left to observe state.
+record_definite_failure_lock() {
+    case "$1" in
+        ''|*[!a-z0-9-]*) return 1 ;;
+    esac
+    [ "$project_lock_owned" = true ] && \
+        require_project_lock_file "$project_lock_file" "$project_lock_owner" && \
+        [ "$(project_lock_file_identity "$project_lock_file")" = "$project_lock_identity" ] && \
+        printf '%s %s\n' "$project_lock_definite_failure" "$1" >> "$project_lock_file"
+}
+
+# Teardown takes over a lock kept after a definite failure once the process
+# that kept it has exited. Any other kept lock still needs the operator.
+take_over_definite_failure_lock() {
+    project_lock_file_is_private "$project_lock_file" || return 1
+    kept_identity=$(project_lock_file_identity "$project_lock_file") || return 1
+    { IFS= read -r kept_owner && IFS= read -r kept_reason && \
+        ! IFS= read -r kept_extra; } < "$project_lock_file" || return 1
+    kept_pid=$(project_lock_owner_pid "$kept_owner") || return 1
+    kept_phase=${kept_reason#"$project_lock_definite_failure "}
+    [ "$kept_phase" != "$kept_reason" ] || return 1
+    case "$kept_phase" in
+        ''|*[!a-z0-9-]*) return 1 ;;
+    esac
+    if kill -0 "$kept_pid" 2>/dev/null; then
+        echo "project-lock: PID $kept_pid that kept the lock is still running" >&2
+        return 1
+    fi
+    # A second link to the claim serialises takeovers; ordinary acquisition
+    # still fails while the lock path exists.
+    if ! ln "$project_lock_claim_file" "$project_lock_takeover_file" 2>/dev/null; then
+        echo "project-lock: another takeover of $project is running or was interrupted" >&2
+        return 1
+    fi
+    kept_replaced=false
+    if [ "$(project_lock_file_identity "$project_lock_file" 2>/dev/null || true)" = \
+        "$kept_identity" ] && \
+        mv -f -- "$project_lock_claim_file" "$project_lock_file"; then
+        kept_replaced=true
+    fi
+    [ "$(project_lock_file_identity "$project_lock_takeover_file" 2>/dev/null || true)" = \
+        "$project_lock_claim_identity" ] && rm -f -- "$project_lock_takeover_file" || \
+        return 1
+    [ "$kept_replaced" = true ] || return 1
+    project_lock_taken_over_phase=$kept_phase
+    echo "project-lock: took over the lock PID $kept_pid kept after a definite Docker failure ($kept_phase)" >&2
+}
+
 acquire_project_lock() {
     case "${SYNVEDA_INTERNAL_PROJECT_LOCK_FILE+x}:${SYNVEDA_INTERNAL_PROJECT_LOCK_OWNER+x}" in
         :) ;;
@@ -84,13 +150,8 @@ acquire_project_lock() {
                 echo "project-lock: inherited lock path was refused" >&2
                 return 73
             }
-            case "$SYNVEDA_INTERNAL_PROJECT_LOCK_OWNER" in
-                "$project":*) inherited_lock_pid=${SYNVEDA_INTERNAL_PROJECT_LOCK_OWNER#"$project":} ;;
-                *) inherited_lock_pid=invalid ;;
-            esac
-            case "$inherited_lock_pid" in
-                ''|0|0*|*[!0-9]*) inherited_lock_pid=invalid ;;
-            esac
+            inherited_lock_pid=$(project_lock_owner_pid \
+                "$SYNVEDA_INTERNAL_PROJECT_LOCK_OWNER") || inherited_lock_pid=invalid
             # Bounded lifecycle children sit below the deadline runner, so the
             # lock owner is an ancestor rather than necessarily the immediate
             # parent. The exact marker plus a live owner remains the capability;
@@ -142,7 +203,8 @@ acquire_project_lock() {
         echo "project-lock: lock claim identity was unavailable" >&2
         return 73
     }
-    if ! ln "$project_lock_claim_file" "$project_lock_file" 2>/dev/null; then
+    if ! ln "$project_lock_claim_file" "$project_lock_file" 2>/dev/null && \
+        ! { [ "${1:-}" = teardown ] && take_over_definite_failure_lock; }; then
         discard_project_lock_claim 2>/dev/null || true
         umask "$old_umask"
         echo "project-lock: another lifecycle or authority action owns $project" >&2

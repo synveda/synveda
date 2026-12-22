@@ -1,0 +1,108 @@
+{
+  "classification": "two local source-built runs of deploy/compose/scripts/pitr-drill.sh after the shared convergence start budget and the definite-failure lock takeover. It is not a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, one operator held the custodian key and the custody bundle on the same host, and the source was stopped rather than destroyed",
+  "date": "2026-12-22",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5",
+    "OPS-6"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, Linux 6.12.118, 8 vCPUs, 14 GiB, ext4 root disk; Docker Engine 29.10.2, Compose 5.8.1, Buildx 0.39.1, Node 22.24.0; the drill ran inside the guest as a non-root operator, and the managed hosts block for the target project was installed in the guest's /etc/hosts before it started and removed after it"
+  },
+  "source": "main at 868bac36 with this change's compose.keycloak.yaml (15-minute convergence start period), compose.evaluation.yaml (override removed), compose.sh and project-lock.sh (definite-failure takeover) and pitr-drill.sh (cleanup report), copied into the guest. The first run used the change before review simplified the three scripts without changing what they accept or refuse; the second run used the final scripts",
+  "runs": [
+    {
+      "name": "pitr-drill.sh to latest",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "backup_id": "gen-1",
+      "target_project": "synveda-development-acceptance-drill-20261222",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.56.0/24",
+      "repository": "the store, configuration and custody generation of the 2026-12-21 rerun in ops5-pitr-drill-rerun.json; pgBackRest 2.59.1",
+      "images": {
+        "note": "image IDs present after the run; the restore's build step reused cached layers",
+        "product": "synveda/product:dev 98bb567904aa",
+        "browser_acceptance": "synveda/browser-acceptance:1.62.1-dev 570c83933edf",
+        "postgres": "synveda/postgres:17.11-dev c75293adedeb",
+        "keycloak": "synveda/keycloak:26.7.2-dev 73bc0f70541b",
+        "proxy": "synveda/proxy:2.11.4-dev 264a2c4e999c"
+      },
+      "timeline_utc": {
+        "drill_start": "16:35:01",
+        "drill_record": "16:39:50 (289 s, first command to browser login)",
+        "cleanup_finished": "16:40:11"
+      },
+      "results": [
+        {
+          "step": "custody open, repository info, verify and WAL listing, pgBackRest restore with archive-mode=off, promotion",
+          "outcome": "passed: backup 20261221-101253F, WAL through 000000010000000000000010"
+        },
+        {
+          "step": "authority bootstraps",
+          "outcome": "passed: both ran as run --rm one-shots and printed their convergence-complete lines"
+        },
+        {
+          "step": "migration-check, recovery-verify and wrong-key refusal",
+          "outcome": "passed: 327 audit events with head 327, one tenant key generation and one deployment key generation opened under the escrowed KEK; the wrong key was refused"
+        },
+        {
+          "step": "full graph up and browser acceptance",
+          "outcome": "passed: every service reported healthy, including keycloak-realm-convergence, and browser acceptance completed"
+        },
+        {
+          "step": "drill record and metrics",
+          "outcome": "written: result passed, exit_status 0, cleanup_status 0, duration_seconds 289, generation_age_seconds 109635; synveda_pitr_drill_success 1 and synveda_pitr_drill_target_removed 1"
+        },
+        {
+          "step": "disposable target cleanup",
+          "outcome": "passed: down and the confirmed reset ran with their output on stderr; no containers, volumes or project lock of the target remained"
+        }
+      ]
+    },
+    {
+      "name": "pitr-drill.sh with a forced convergence failure",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "backup_id": "gen-1",
+      "target_project": "synveda-development-acceptance-drill-20261222b",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.57.0/24",
+      "forced_failure": "in the guest copy only, the convergence health check's retries were set to 2 and its start period to 5 s for the run, then restored",
+      "timeline_utc": {
+        "drill_start": "17:26:20",
+        "drill_record": "17:28:02 (102 s)",
+        "finished": "17:28:16"
+      },
+      "results": [
+        {
+          "step": "custody open, restore, promotion, authority bootstraps, migration-check, recovery-verify and wrong-key refusal",
+          "outcome": "passed"
+        },
+        {
+          "step": "full graph up",
+          "outcome": "failed as forced: Compose reported keycloak-realm-convergence unhealthy and exited non-zero"
+        },
+        {
+          "step": "lock",
+          "outcome": "kept: compose printed 'retained exact-project lock because Docker mutation state is uncertain (compose-pitr-restore-start)' and 'once this process exits, down or reset takes the lock over'"
+        },
+        {
+          "step": "disposable target cleanup",
+          "outcome": "passed: the drill's down took the kept lock over and the confirmed reset followed; cleanup_status 0, and no containers, volumes, networks or project lock of the target remained. Their output was captured and discarded because both passed"
+        },
+        {
+          "step": "drill record and metrics",
+          "outcome": "written: result failed, exit_status 1, cleanup_status 0; synveda_pitr_drill_success 0 and synveda_pitr_drill_target_removed 1; the drill exited 1, the restore's status"
+        }
+      ]
+    }
+  ],
+  "defects_found_and_fixed": [
+    "Keycloak realm convergence had a 15-second start period outside the evaluation overlay, so a first convergence slower than about 255 s failed every start that created the convergence container; the base file now has the 15-minute start period",
+    "a restore that failed after its first mutation kept the project lock even after a Docker command failed on its own, so the drill's down and reset refused; down and reset now take over such a lock once its owner has exited, and the drill names a target it could not remove. The second run exercised the takeover"
+  ],
+  "open_findings": [
+    "the first run's whole drill took 289 s, so realm convergence fitted inside the old budget and the run does not show the longer start period was needed; the convergence container's log was not captured, so its duration is unknown",
+    "in the development runtime the drill still needs the target project's hosts block installed beforehand, and pitr-restore still builds images before it opens custody"
+  ]
+}

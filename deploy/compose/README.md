@@ -790,7 +790,9 @@ database restore cannot prove present-day authorization.
 disposable `acceptance-drill-*` project, then removes only that project. It
 writes a JSON result and a Prometheus textfile `pitr-drill.prom` into
 `SYNVEDA_PITR_DRILL_RESULT_ROOT`. The textfile has result, duration
-(first command to browser login), generation age and last-success time.
+(first command to browser login), generation age, last-success time and
+whether the target was removed. A target the drill could not remove is named
+on stderr with the `down` and `reset` output, and the drill exits non-zero.
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
@@ -805,9 +807,9 @@ deploy/compose/scripts/pitr-drill.sh
 
 Schedule it with the host's scheduler, for example a systemd timer or a cron
 entry that sets a new suffix per run. Alert when the textfile reports failure
-or when no drill has passed within the owner's interval. The first small-team
-offer's accepted cadence is weekly; no staleness alert threshold is set yet.
-Base backups never expire automatically. Run an explicit `pgbackrest expire`
+or a target left in place, or when no drill has passed within the owner's
+interval. The first small-team offer's accepted cadence is weekly; no
+staleness alert threshold is set yet. Base backups never expire automatically. Run an explicit `pgbackrest expire`
 only after a newer generation has passed a drill, and never expire the newest
 verified generation. Scheduled daily backups with window expiry after each
 passing drill are decided in
@@ -958,6 +960,18 @@ acceptance-project example above, then set `SYNVEDA_COMPOSE_PROFILES=demo`, run
 `make compose-up`, and require `make compose-smoke` to pass. Never recursively
 remove the lock directory. If process or Docker mutation state is uncertain,
 leave the lock in place and escalate to the host operator.
+
+When a Docker command fails on its own and every bounded child is reaped, the
+lifecycle says `once this process exits, down or reset takes the lock over`
+and records that in the lock. `make compose-down` or `make compose-reset`
+then takes the lock over without the steps above, once the process that kept
+it has exited, and keeps it again if teardown stops before its own Docker
+step. A deadline, a signal, an unreaped child or a refusal by the
+lifecycle's own checks records nothing, and `up` never takes a kept lock
+over. If a takeover
+reports that another takeover is running or was interrupted, confirm that no
+lifecycle runs for the project, then remove only
+`/tmp/.synveda-compose-locks-<uid>/.<project>.takeover`.
 
 ## Patched pgvector on a retained bundled database
 

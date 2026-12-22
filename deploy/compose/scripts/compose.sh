@@ -382,6 +382,14 @@ run_bounded() {
     if [ "$bounded_status" -eq 0 ] && [ "$bounded_settlement_status" -ne 0 ]; then
         bounded_status=$bounded_settlement_status
     fi
+    # A Docker command that failed on its own left state that teardown can
+    # observe; a deadline may not. Signals and unreaped children already set
+    # lifecycle_child_uncertain, which compose_cleanup checks first.
+    docker_failure_status=
+    if [ "$1" = "$docker_bin" ] && [ "$bounded_status" -ne 0 ] && \
+        [ "$bounded_status" -lt 124 ] && [ "$bounded_settlement_status" -eq 0 ]; then
+        docker_failure_status=$bounded_status
+    fi
     bounded_runner_waiting=false
     bounded_runner_pid=
     return "$bounded_status"
@@ -389,6 +397,7 @@ run_bounded() {
 bounded_runner_pid=
 bounded_status_file=
 bounded_capture_file=
+docker_failure_status=
 bounded_output=
 settle_bounded_runner() {
     settled_status=$1
@@ -986,7 +995,18 @@ case "$action" in
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
             if [ "$docker_mutation_uncertain" = true ]; then
-                echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
+                if [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]; then
+                    echo "compose: retained exact-project lock because teardown stopped before its own Docker step" >&2
+                else
+                    echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
+                fi
+                if [ "$lifecycle_child_uncertain" != true ] && {
+                    [ "$cleanup_status" = "$docker_failure_status" ] || \
+                        [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]
+                } && record_definite_failure_lock \
+                    "${docker_mutation_phase#kept-}" 2>/dev/null; then
+                    echo "compose: once this process exits, down or reset takes the lock over" >&2
+                fi
             elif [ "$lifecycle_child_uncertain" = true ]; then
                 echo "compose: retained exact-project lock because a bounded child process group was not cleanly reaped" >&2
             elif ! release_project_lock; then
@@ -998,7 +1018,17 @@ case "$action" in
         trap 'compose_signal HUP 129' HUP
         trap 'compose_signal INT 130' INT
         trap 'compose_signal TERM 143' TERM
-        acquire_project_lock
+        case "$action" in
+            down|reset) acquire_project_lock teardown ;;
+            *) acquire_project_lock ;;
+        esac
+        if [ -n "$project_lock_taken_over_phase" ]; then
+            # The prefix tells "teardown has not mutated yet" from a teardown
+            # step with the same phase name, whose deadline must not be
+            # recorded as the definite failure that was taken over.
+            docker_mutation_uncertain=true
+            docker_mutation_phase=kept-$project_lock_taken_over_phase
+        fi
         ;;
 esac
 

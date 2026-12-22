@@ -77,9 +77,12 @@ finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 duration=$(($(date -u '+%s') - started))
 
 cleanup_status=0
+cleanup_log=
 if [ "$keep_target" = false ]; then
-    "$lifecycle" down >/dev/null 2>&1 || cleanup_status=$?
-    SYNVEDA_CONFIRM_RESET=$target_project "$lifecycle" reset >/dev/null 2>&1 || cleanup_status=$?
+    cleanup_log=$(mktemp "$result_root/.pitr-drill-cleanup.XXXXXX")
+    "$lifecycle" down > "$cleanup_log" 2>&1 || cleanup_status=$?
+    SYNVEDA_CONFIRM_RESET=$target_project "$lifecycle" reset >> "$cleanup_log" 2>&1 || \
+        cleanup_status=$?
 fi
 
 result=passed
@@ -108,6 +111,11 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
     echo "# HELP synveda_pitr_drill_generation_age_seconds Age of the custody generation the last drill restored."
     echo "# TYPE synveda_pitr_drill_generation_age_seconds gauge"
     echo "synveda_pitr_drill_generation_age_seconds ${generation_age:-0}"
+    if [ "$keep_target" = false ]; then
+        echo "# HELP synveda_pitr_drill_target_removed Whether the last drill removed its disposable target."
+        echo "# TYPE synveda_pitr_drill_target_removed gauge"
+        echo "synveda_pitr_drill_target_removed $([ "$cleanup_status" -eq 0 ] && echo 1 || echo 0)"
+    fi
     if [ -n "$success_time" ]; then
         echo "# HELP synveda_pitr_drill_last_success_timestamp_seconds When a drill last passed."
         echo "# TYPE synveda_pitr_drill_last_success_timestamp_seconds gauge"
@@ -116,5 +124,10 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
 } > "$metrics_temp"
 mv -f "$metrics_temp" "$metrics"
 echo "pitr-drill: $result in ${duration}s for $source_project/$backup_id into $target_project; record $result_file"
-[ "$status" -eq 0 ] || exit "$status"
-[ "$cleanup_status" -eq 0 ] || refuse "drill passed but its disposable target was not removed; inspect $target_project" 70
+if [ "$cleanup_status" -ne 0 ]; then
+    cat -- "$cleanup_log" >&2
+    echo "pitr-drill: disposable target $target_project was not removed (status $cleanup_status); inspect it" >&2
+    [ "$status" -ne 0 ] || status=70
+fi
+[ -z "$cleanup_log" ] || rm -f -- "$cleanup_log"
+exit "$status"
