@@ -349,6 +349,7 @@ set_remaining_lifecycle_seconds() {
 run_bounded() {
     requested_seconds=$1
     shift
+    docker_failure_status=
     set_remaining_lifecycle_seconds || return $?
     bounded_seconds=$lifecycle_remaining
     if [ "$requested_seconds" -lt "$bounded_seconds" ]; then
@@ -385,7 +386,6 @@ run_bounded() {
     # A Docker command that failed on its own left state that teardown can
     # observe; a deadline may not. Signals and unreaped children already set
     # lifecycle_child_uncertain, which compose_cleanup checks first.
-    docker_failure_status=
     if [ "$1" = "$docker_bin" ] && [ "$bounded_status" -ne 0 ] && \
         [ "$bounded_status" -lt 124 ] && [ "$bounded_settlement_status" -eq 0 ]; then
         docker_failure_status=$bounded_status
@@ -1020,6 +1020,9 @@ compose_cleanup() {
                     "${docker_mutation_phase#kept-}" 2>/dev/null; then
                     echo "compose: once this process exits, down or reset takes the lock over" >&2
                 fi
+                # A takeover interrupted before its swap leaves an unpublished
+                # claim beside the kept lock; a published one is the lock.
+                discard_project_lock_claim 2>/dev/null || true
             elif [ "$lifecycle_child_uncertain" = true ]; then
                 echo "compose: retained exact-project lock because a bounded child process group was not cleanly reaped" >&2
             elif ! release_project_lock; then
