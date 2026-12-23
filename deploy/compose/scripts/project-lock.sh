@@ -166,7 +166,8 @@ take_over_definite_failure_lock() {
         project_lock_taken_over_endpoint=
         project_lock_takeover_pending=false
     fi
-    discard_own_takeover_marker || return 1
+    # After the swap the marker serialises nothing; cleanup retries it.
+    discard_own_takeover_marker 2>/dev/null || true
     [ "$project_lock_takeover_pending" = true ] || return 1
     echo "project-lock: took over the lock PID $kept_pid kept after a definite Docker failure ($kept_phase)" >&2
 }
