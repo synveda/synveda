@@ -34,7 +34,6 @@ cleanup() {
     for volume in $volumes; do docker volume rm "$volume" >/dev/null 2>&1 || true; done
     docker network rm "$net" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT HUP INT TERM
 
 log() { printf '%s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
 now() { date -u '+%s'; }
@@ -72,7 +71,9 @@ for file in pgbackrest.conf expired.conf wrongpass.conf; do
     chmod 644 "$file"
 done
 
+# The network name reserves this run's resource names before cleanup may remove them.
 docker network create --internal "$net" >/dev/null
+trap cleanup EXIT HUP INT TERM
 docker run --detach --name "$s3" --network "$net" --network-alias s3-ops5 \
     -v "$s3_volume:/data" -v "$root/server.crt:/certs/server.crt:ro" \
     -v "$root/server.key:/certs/server.key:ro" -v "$root/s3.json:/certs/s3.json:ro" \
