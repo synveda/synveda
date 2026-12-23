@@ -192,12 +192,16 @@ services:
         condition: service_healthy
     # Four synthetic identities require bounded realm, credential and role
     # reconciliation before the immutable generation gate can become ready.
+    # A new container's first convergence can outlast the retries on a
+    # CPU-constrained host. Health stays "starting" through the 900-second
+    # lifecycle wait so a failed attempt's retry still fits; the first
+    # passing check ends the start period.
     healthcheck:
       test: ["CMD", "/opt/keycloak/bin/synveda-generation-gate", "ready"]
       interval: 5s
       timeout: 3s
       retries: 48
-      start_period: 15s
+      start_period: 15m
     secrets:
       - source: keycloak_admin_username
         target: keycloak_admin_username

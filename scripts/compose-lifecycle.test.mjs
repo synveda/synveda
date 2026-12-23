@@ -1166,6 +1166,40 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       assert.doesNotMatch(`${refused.stdout}${refused.stderr}${calls}`, new RegExp(`private-key-sentinel|${PITR_CIPHER}`), label);
     }
 
+    // Teardown may take over the lock a failed restore kept; the restore
+    // marker, not the lock, keeps the target from starting.
+    const failedTarget = fixture();
+    const failedLock = join(
+      "/tmp",
+      `.synveda-compose-locks-${process.getuid?.() ?? 0}`,
+      `${failedTarget.project}.lock`,
+    );
+    try {
+      preparePitrProject(failedTarget);
+      const failedRestore = {
+        ...restore,
+        SYNVEDA_CONFIRM_RESTORE: `${source.project}:gen-1:${failedTarget.project}`,
+      };
+      const failed = run(failedTarget, "pitr-restore", {
+        ...failedRestore,
+        SYNVEDA_FAKE_PITR_RESTORE_FAIL: "1",
+      });
+      assert.equal(failed.status, 58, failed.stderr);
+      assert.match(failed.stderr, /down or reset takes the lock over/);
+      const down = run(failedTarget, "down", failedRestore);
+      assert.equal(down.status, 0, down.stderr);
+      assert.match(down.stderr, /took over the lock PID [0-9]+ kept after a definite Docker failure \(compose-pitr-restore\)/);
+      assert.equal(existsSync(failedLock), false);
+      const restarted = run(failedTarget, "up", { ...failedRestore, SYNVEDA_COMPOSE_PROFILES: "demo" });
+      assert.equal(restarted.status, 78, restarted.stderr);
+      assert.match(restarted.stderr, /give it its own repository path/);
+      const repeated = run(failedTarget, "pitr-restore", failedRestore);
+      assert.match(repeated.stderr, /already holds a PITR restore/);
+    } finally {
+      rmSync(failedLock, { force: true });
+      rmSync(failedTarget.scratch, { recursive: true, force: true });
+    }
+
     writeFileSync(target.log, "");
     const restored = run(target, "pitr-restore", restore);
     assert.equal(restored.status, 0, restored.stderr);
@@ -2198,13 +2232,27 @@ test("failed build retains its exact lock and removes only private Buildx state"
     assert.ok(directory, calls);
     assert.equal(existsSync(directory), false, `${directory} was not cleaned`);
     marker = readFileSync(lockFile, "utf8");
-    assert.equal(marker, `${state.project}:${failed.pid}\n`);
+    assert.equal(
+      marker,
+      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-build unix:///var/run/docker.sock\n`,
+    );
+    assert.match(failed.stderr, /once this process exits, down or reset takes the lock over/);
 
     writeFileSync(state.log, "");
     const blocked = run(state, "up");
     assert.equal(blocked.status, 75, blocked.stderr);
     assert.match(blocked.stderr, /another lifecycle or authority action owns/);
     assert.equal(readFileSync(state.log, "utf8"), "");
+
+    const down = run(state, "down");
+    assert.equal(down.status, 0, down.stderr);
+    assert.match(
+      down.stderr,
+      new RegExp(`took over the lock PID ${failed.pid} kept after a definite Docker failure \\(compose-build\\)`),
+    );
+    assert.match(readFileSync(state.log, "utf8"), / <down>/);
+    assert.equal(existsSync(lockFile), false);
+    assert.equal(existsSync(`${dirname(lockFile)}/.${state.project}.takeover`), false);
   } finally {
     if (marker !== undefined && existsSync(lockFile) && readFileSync(lockFile, "utf8") === marker) {
       rmSync(lockFile);
@@ -2401,6 +2449,80 @@ test("up proves created proxy closure and keeps deterministic refusal recoverabl
     assert.match(recoveryCalls, /<--state> <stopped>/);
     assert.doesNotMatch(recoveryCalls, /<--state> <converged>/);
   } finally {
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("teardown takes over only a kept lock whose owner exited after a definite Docker failure", () => {
+  const state = fixture();
+  const lockRoot = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`);
+  const lockFile = join(lockRoot, `${state.project}.lock`);
+  const takeoverFile = join(lockRoot, `.${state.project}.takeover`);
+  const exited = spawnSync("true").pid;
+  const definite = "retained-after-definite-docker-failure compose-up unix:///var/run/docker.sock\n";
+  const keep = (content) => {
+    privateDirectoryForLifecycleTest(lockRoot);
+    writeFileSync(lockFile, content, { mode: 0o600 });
+    chmodSync(lockFile, 0o600);
+  };
+  try {
+    for (const script of [SECRET_GENERATOR, ISSUER_GENERATOR]) {
+      const prepared = spawnSync(script, ["--if-missing"], {
+        cwd: ROOT,
+        env: environment(state),
+        encoding: "utf8",
+      });
+      assert.equal(prepared.status, 0, prepared.stderr);
+    }
+    for (const [label, content, action, reason] of [
+      ["a running owner", `${state.project}:${process.pid}\n${definite}`, "down", /that kept the lock is still running/],
+      ["no recorded failure", `${state.project}:${exited}\n`, "down", undefined],
+      ["an unsafe phase", `${state.project}:${exited}\nretained-after-definite-docker-failure Compose_Up unix:///var/run/docker.sock\n`, "down", undefined],
+      ["no recorded endpoint", `${state.project}:${exited}\nretained-after-definite-docker-failure compose-up\n`, "down", undefined],
+      ["a remote endpoint", `${state.project}:${exited}\nretained-after-definite-docker-failure compose-up tcp://remote.example:2376\n`, "down", undefined],
+      ["another project's owner", `other-project:${exited}\n${definite}`, "down", undefined],
+      ["a non-teardown action", `${state.project}:${exited}\n${definite}`, "up", undefined],
+    ]) {
+      keep(content);
+      writeFileSync(state.log, "");
+      const refused = run(state, action);
+      assert.equal(refused.status, 75, `${label}: ${refused.stderr}`);
+      assert.match(refused.stderr, /another lifecycle or authority action owns/, label);
+      if (reason) assert.match(refused.stderr, reason, label);
+      assert.equal(readFileSync(lockFile, "utf8"), content, label);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), / <down>| <up>/, label);
+      rmSync(lockFile);
+    }
+
+    keep(`${state.project}:${exited}\n${definite}`);
+    writeFileSync(takeoverFile, `${state.project}:${exited}\n`, { mode: 0o600 });
+    const interrupted = run(state, "down");
+    assert.equal(interrupted.status, 75, interrupted.stderr);
+    assert.match(interrupted.stderr, /another takeover of .* is running or was interrupted/);
+    assert.equal(existsSync(takeoverFile), true);
+    rmSync(takeoverFile);
+
+    // A teardown refused before its own mutation leaves the lock for the next one.
+    const unconfirmed = run(state, "reset");
+    assert.equal(unconfirmed.status, 64, unconfirmed.stderr);
+    assert.equal(
+      readFileSync(lockFile, "utf8"),
+      `${state.project}:${unconfirmed.pid}\n${definite}`,
+    );
+    // Teardown on another daemon must not discharge the failed one's lock.
+    writeFileSync(state.log, "");
+    const elsewhere = run(state, "down", { SYNVEDA_FAKE_LOCAL_DOCKER_ENDPOINT: "unix:///run/other-daemon.sock" });
+    assert.equal(elsewhere.status, 78, elsewhere.stderr);
+    assert.match(elsewhere.stderr, /kept lock failed on Docker endpoint unix:\/\/\/var\/run\/docker\.sock/);
+    assert.equal(readFileSync(lockFile, "utf8"), `${state.project}:${elsewhere.pid}\n${definite}`);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), / <down>/);
+    const reset = run(state, "reset", { SYNVEDA_CONFIRM_RESET: state.project });
+    assert.equal(reset.status, 0, reset.stderr);
+    assert.match(reset.stderr, new RegExp(`took over the lock PID ${elsewhere.pid} kept`));
+    assert.equal(existsSync(lockFile), false);
+  } finally {
+    rmSync(lockFile, { force: true });
+    rmSync(takeoverFile, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });
   }
 });
@@ -3884,7 +4006,12 @@ test("failed upgrade recovery retains the exact project lock", () => {
     assert.match(failed.stderr, /recovery to the last verified product image failed/);
     assert.match(failed.stderr, /Docker mutation state is uncertain/);
     marker = readFileSync(lockFile, "utf8");
-    assert.equal(marker, `${state.project}:${failed.pid}\n`);
+    assert.match(
+      marker,
+      new RegExp(
+        `^${state.project}:${failed.pid}\\nretained-after-definite-docker-failure compose-upgrade-[a-z0-9-]+-recovery unix:///var/run/docker\\.sock\\n$`,
+      ),
+    );
   } finally {
     if (marker !== undefined && existsSync(lockFile) && readFileSync(lockFile, "utf8") === marker) {
       rmSync(lockFile);
@@ -3964,7 +4091,10 @@ test("an uncertain gateway restart retains the exact project lock", () => {
     assert.equal(failed.status, 42, failed.stderr);
     assert.match(failed.stderr, /Docker mutation state is uncertain \(compose-restart-gateway\)/);
     marker = readFileSync(lockFile, "utf8");
-    assert.equal(marker, `${state.project}:${failed.pid}\n`);
+    assert.equal(
+      marker,
+      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-restart-gateway unix:///var/run/docker.sock\n`,
+    );
     assert.match(readFileSync(state.log, "utf8"), / <restart> <--no-deps>/);
 
     const blocked = run(state, "restart-gateway");
@@ -4523,6 +4653,25 @@ test("runner launch publishes pending uncertainty before its PID", () => {
   const retain = source.indexOf("lifecycle_child_uncertain=true", handler);
   assert.ok(pending >= 0 && launch > pending && pid > launch && clear > pid);
   assert.ok(handler >= 0 && retain > handler);
+});
+
+test("a lock takeover is pending from before its swap until teardown records it", () => {
+  const lock = readFileSync(PROJECT_LOCK, "utf8");
+  const pending = lock.indexOf("project_lock_takeover_pending=true");
+  const swap = lock.indexOf('mv -f -- "$project_lock_claim_file" "$project_lock_file"', pending);
+  assert.ok(pending >= 0 && swap > pending);
+  const source = readFileSync(WRAPPER, "utf8");
+  assert.match(
+    source,
+    /hold_taken_over_lock\(\) \{\n\s+docker_mutation_uncertain=true\n\s+docker_mutation_phase=kept-\$project_lock_taken_over_phase\n\s+project_lock_takeover_pending=false\n\}/,
+  );
+  const held = '[ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock';
+  const cleanup = source.indexOf("compose_cleanup() {");
+  const kept = source.indexOf(held, cleanup);
+  const retained = source.indexOf('if [ "$docker_mutation_uncertain" = true ]; then', kept);
+  assert.ok(cleanup >= 0 && kept > cleanup && retained > kept);
+  const acquired = source.indexOf("acquire_project_lock teardown");
+  assert.ok(acquired >= 0 && source.indexOf(held, acquired) > acquired);
 });
 
 test("runner completion witness is settled before PID state is cleared", () => {

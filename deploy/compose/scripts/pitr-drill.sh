@@ -71,15 +71,29 @@ if [ -n "$repository_ca" ] && [ ! -e "$target_runtime/pgbackrest-ca.pem" ]; then
     install -m 0600 "$repository_ca" "$target_runtime/pgbackrest-ca.pem"
 fi
 
+# Staged before the restore so a full result root is refused before a target
+# exists, not after one that then cannot be removed.
+if [ "$keep_target" = false ]; then
+    cleanup_log=$(mktemp "$result_root/.pitr-drill-cleanup.XXXXXX") || \
+        refuse "drill cleanup log could not be staged" 73
+    trap 'rm -f -- "$cleanup_log"' EXIT
+fi
+
 status=0
 "$lifecycle" pitr-restore || status=$?
 finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 duration=$(($(date -u '+%s') - started))
 
+# Reset removes the target whether or not down passed; a failed down is
+# reported but does not mean the target remains.
 cleanup_status=0
+target_removed=true
 if [ "$keep_target" = false ]; then
-    "$lifecycle" down >/dev/null 2>&1 || cleanup_status=$?
-    SYNVEDA_CONFIRM_RESET=$target_project "$lifecycle" reset >/dev/null 2>&1 || cleanup_status=$?
+    "$lifecycle" down > "$cleanup_log" 2>&1 || cleanup_status=$?
+    SYNVEDA_CONFIRM_RESET=$target_project "$lifecycle" reset >> "$cleanup_log" 2>&1 || {
+        cleanup_status=$?
+        target_removed=false
+    }
 fi
 
 result=passed
@@ -108,6 +122,11 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
     echo "# HELP synveda_pitr_drill_generation_age_seconds Age of the custody generation the last drill restored."
     echo "# TYPE synveda_pitr_drill_generation_age_seconds gauge"
     echo "synveda_pitr_drill_generation_age_seconds ${generation_age:-0}"
+    if [ "$keep_target" = false ]; then
+        echo "# HELP synveda_pitr_drill_target_removed Whether the last drill removed its disposable target."
+        echo "# TYPE synveda_pitr_drill_target_removed gauge"
+        echo "synveda_pitr_drill_target_removed $([ "$target_removed" = true ] && echo 1 || echo 0)"
+    fi
     if [ -n "$success_time" ]; then
         echo "# HELP synveda_pitr_drill_last_success_timestamp_seconds When a drill last passed."
         echo "# TYPE synveda_pitr_drill_last_success_timestamp_seconds gauge"
@@ -116,5 +135,9 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
 } > "$metrics_temp"
 mv -f "$metrics_temp" "$metrics"
 echo "pitr-drill: $result in ${duration}s for $source_project/$backup_id into $target_project; record $result_file"
-[ "$status" -eq 0 ] || exit "$status"
-[ "$cleanup_status" -eq 0 ] || refuse "drill passed but its disposable target was not removed; inspect $target_project" 70
+[ "$cleanup_status" -eq 0 ] || cat -- "$cleanup_log" >&2
+if [ "$target_removed" = false ]; then
+    echo "pitr-drill: disposable target $target_project was not removed (status $cleanup_status); inspect it" >&2
+    [ "$status" -ne 0 ] || status=70
+fi
+exit "$status"

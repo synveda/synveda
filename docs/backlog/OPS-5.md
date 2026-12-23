@@ -232,6 +232,17 @@ recovery dependencies with their own owners.
   project lock, so the drill could not remove its target; an operator
   recovered the lock and removed it. The recorded 555 seconds include a
   206-second image rebuild.
+- `pitr-drill.sh` pass (2026-12-22, the same microVM, store and generation,
+  main at 868bac36 with the two fixes below; see the
+  [record](../../demos/evidence/ops5-pitr-drill-pass.json)). The drill
+  restored `gen-1` to `latest`, passed every check and browser acceptance in
+  289 seconds, and removed its target; the record and textfile show a pass
+  and a removed target. Convergence fitted inside the old budget this time,
+  so the run does not show the longer start period was needed. A second run,
+  with the guest copy's convergence health check shortened to force the
+  failure, failed at the full-graph start as intended; the drill's `down`
+  took over the kept lock, `reset` followed, and the record shows a failed
+  drill with its target removed.
 
 ### Limits of this evidence
 
@@ -274,7 +285,8 @@ through the CLI. The application drill is a partial pass with these results:
   did. A restore stops at the first failed bootstrap.
 - Keycloak realm convergence took about 4.5 minutes, past its 4.25-minute
   health budget. The drill raised the retries in its copy only. The
-  2026-12-21 rerun (above) overran it too.
+  2026-12-21 rerun (above) overran it too; the budget is now 15 minutes
+  (below).
 - Index readiness has not been checked on a restored target.
 
 The local S3 server is not off-host custody. No
@@ -326,16 +338,21 @@ SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA
 make compose-restore-acceptance                    # same target selectors
 ```
 
-Before that run, `pitr-drill.sh` must pass live. The weekly drill gates
-expiry, so two drill findings are prerequisites:
-1. Keycloak realm convergence must fit its health budget on every start path,
-   not only after a restore. The budget is already open under
-   [Upgrade and rollback discipline](OPS-6.md#a-failed-realm-convergence-is-retried-2026-11-18).
-2. A restore that fails after its first mutation keeps the project lock even
-   when Docker's state is known, so neither the drill nor `down` can remove
-   the target until an operator recovers the lock. The lifecycle lock must
-   tell a definite failure from uncertain Docker state, and the drill must
-   report a target it could not remove.
+Before that run, `pitr-drill.sh` had to pass live. The weekly drill gates
+expiry, so two drill findings were prerequisites. Both are fixed in source
+(2026-12-22), and the drill then passed live (above):
+1. Keycloak realm convergence overran its health budget. Every start that
+   creates the convergence container now has the evaluation bundle's
+   15-minute start period
+   ([Upgrade and rollback discipline](OPS-6.md#new-convergence-containers-share-the-evaluation-start-budget-2026-12-22)).
+2. A restore that failed after its first mutation kept the project lock, so
+   neither the drill nor `down` could remove the target. Retention is
+   unchanged; `down` or `reset` on the same Docker endpoint now takes over a
+   lock kept after a definite Docker failure under the rules in the
+   [Compose guide](../../deploy/compose/README.md#logical-backup-and-isolated-restore),
+   and lifecycle tests cover the takeover and each refusal. The drill now
+   names a target it could not remove, shows the `down` and `reset` output,
+   exits non-zero and writes `synveda_pitr_drill_target_removed`.
 
 The narrow acceptance criterion still unmet is this. Against the owner's
 bucket and custodian, restore both marks into isolated targets whose source

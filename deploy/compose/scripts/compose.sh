@@ -349,6 +349,7 @@ set_remaining_lifecycle_seconds() {
 run_bounded() {
     requested_seconds=$1
     shift
+    docker_failure_status=
     set_remaining_lifecycle_seconds || return $?
     bounded_seconds=$lifecycle_remaining
     if [ "$requested_seconds" -lt "$bounded_seconds" ]; then
@@ -382,6 +383,13 @@ run_bounded() {
     if [ "$bounded_status" -eq 0 ] && [ "$bounded_settlement_status" -ne 0 ]; then
         bounded_status=$bounded_settlement_status
     fi
+    # A Docker command that failed on its own left state that teardown can
+    # observe; a deadline may not. Signals and unreaped children already set
+    # lifecycle_child_uncertain, which compose_cleanup checks first.
+    if [ "$1" = "$docker_bin" ] && [ "$bounded_status" -ne 0 ] && \
+        [ "$bounded_status" -lt 124 ] && [ "$bounded_settlement_status" -eq 0 ]; then
+        docker_failure_status=$bounded_status
+    fi
     bounded_runner_waiting=false
     bounded_runner_pid=
     return "$bounded_status"
@@ -389,6 +397,7 @@ run_bounded() {
 bounded_runner_pid=
 bounded_status_file=
 bounded_capture_file=
+docker_failure_status=
 bounded_output=
 settle_bounded_runner() {
     settled_status=$1
@@ -945,7 +954,16 @@ case "$action" in
             fi
             exit "$signal_status"
         }
-        compose_cleanup() {
+        # The prefix tells "teardown has not mutated yet" from a teardown step with
+# the same phase name, whose deadline must not be recorded as the definite
+# failure that was taken over.
+hold_taken_over_lock() {
+    docker_mutation_uncertain=true
+    docker_mutation_phase=kept-$project_lock_taken_over_phase
+    project_lock_takeover_pending=false
+}
+
+compose_cleanup() {
             cleanup_status=$?
             # Ignore re-entrant signals until temporary state and the global
             # exact-project lock are released.
@@ -985,8 +1003,27 @@ case "$action" in
                 ! rm -f -- "$bounded_status_file" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
+            # A signal during a takeover can leave its marker, which would
+            # refuse every later takeover of this project.
+            discard_own_takeover_marker 2>/dev/null || true
+            [ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock
             if [ "$docker_mutation_uncertain" = true ]; then
-                echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
+                if [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]; then
+                    echo "compose: retained exact-project lock because teardown stopped before its own Docker step" >&2
+                else
+                    echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
+                fi
+                if [ "$lifecycle_child_uncertain" != true ] && {
+                    [ "$cleanup_status" = "$docker_failure_status" ] || \
+                        [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]
+                } && record_definite_failure_lock "${docker_mutation_phase#kept-}" \
+                    "${project_lock_taken_over_endpoint:-${pinned_docker_endpoint:-}}" \
+                    2>/dev/null; then
+                    echo "compose: once this process exits, down or reset takes the lock over" >&2
+                fi
+                # A takeover interrupted before its swap leaves an unpublished
+                # claim beside the kept lock; a published one is the lock.
+                discard_project_lock_claim 2>/dev/null || true
             elif [ "$lifecycle_child_uncertain" = true ]; then
                 echo "compose: retained exact-project lock because a bounded child process group was not cleanly reaped" >&2
             elif ! release_project_lock; then
@@ -998,7 +1035,11 @@ case "$action" in
         trap 'compose_signal HUP 129' HUP
         trap 'compose_signal INT 130' INT
         trap 'compose_signal TERM 143' TERM
-        acquire_project_lock
+        case "$action" in
+            down|reset) acquire_project_lock teardown ;;
+            *) acquire_project_lock ;;
+        esac
+        [ "$project_lock_takeover_pending" != true ] || hold_taken_over_lock
         ;;
 esac
 
@@ -1389,16 +1430,10 @@ pin_local_docker_endpoint() {
         "$script_dir/check-host-resolution.mjs" \
         --docker-only true --print-docker-endpoint true --docker-bin "$docker_bin" || return $?
     pinned_docker_endpoint=$bounded_output
-    case "$pinned_docker_endpoint" in
-        unix:///*) ;;
-        *) echo "compose: validated Docker endpoint was refused" >&2; return 69 ;;
-    esac
-    case "$pinned_docker_endpoint" in
-        *[[:space:]]*)
-            echo "compose: validated Docker endpoint was refused" >&2
-            return 69
-            ;;
-    esac
+    project_lock_endpoint_is_local "$pinned_docker_endpoint" || {
+        echo "compose: validated Docker endpoint was refused" >&2
+        return 69
+    }
     DOCKER_HOST=$pinned_docker_endpoint
     export DOCKER_HOST
     unset DOCKER_CONTEXT
@@ -1413,6 +1448,13 @@ esac
 case "$action" in
     up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
 esac
+# Teardown on another daemon would leave the kept state unguarded; refusing
+# keeps the lock, recorded again for the original endpoint.
+if [ -n "${project_lock_taken_over_endpoint:-}" ] && \
+    [ "$pinned_docker_endpoint" != "$project_lock_taken_over_endpoint" ]; then
+    echo "compose: the kept lock failed on Docker endpoint $project_lock_taken_over_endpoint; select it and tear the project down again" >&2
+    exit 78
+fi
 
 compose_ipv4_pool_set=${SYNVEDA_COMPOSE_IPV4_POOL+x}
 compose_ipv4_pool=${SYNVEDA_COMPOSE_IPV4_POOL:-172.30.240.0/24}
