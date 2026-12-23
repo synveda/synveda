@@ -347,8 +347,8 @@ expiry, so two drill findings were prerequisites. Both are fixed in source
    ([Upgrade and rollback discipline](OPS-6.md#new-convergence-containers-share-the-evaluation-start-budget-2026-12-22)).
 2. A restore that failed after its first mutation kept the project lock, so
    neither the drill nor `down` could remove the target. Retention is
-   unchanged; `down` or `reset` now takes over a lock kept after a definite
-   Docker failure under the rules in the
+   unchanged; `down` or `reset` on the same Docker endpoint now takes over a
+   lock kept after a definite Docker failure under the rules in the
    [Compose guide](../../deploy/compose/README.md#logical-backup-and-isolated-restore),
    and lifecycle tests cover the takeover and each refusal. The drill now
    names a target it could not remove, shows the `down` and `reset` output,

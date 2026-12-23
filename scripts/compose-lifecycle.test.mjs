@@ -2234,7 +2234,7 @@ test("failed build retains its exact lock and removes only private Buildx state"
     marker = readFileSync(lockFile, "utf8");
     assert.equal(
       marker,
-      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-build\n`,
+      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-build unix:///var/run/docker.sock\n`,
     );
     assert.match(failed.stderr, /once this process exits, down or reset takes the lock over/);
 
@@ -2459,7 +2459,7 @@ test("teardown takes over only a kept lock whose owner exited after a definite D
   const lockFile = join(lockRoot, `${state.project}.lock`);
   const takeoverFile = join(lockRoot, `.${state.project}.takeover`);
   const exited = spawnSync("true").pid;
-  const definite = "retained-after-definite-docker-failure compose-up\n";
+  const definite = "retained-after-definite-docker-failure compose-up unix:///var/run/docker.sock\n";
   const keep = (content) => {
     privateDirectoryForLifecycleTest(lockRoot);
     writeFileSync(lockFile, content, { mode: 0o600 });
@@ -2477,7 +2477,9 @@ test("teardown takes over only a kept lock whose owner exited after a definite D
     for (const [label, content, action, reason] of [
       ["a running owner", `${state.project}:${process.pid}\n${definite}`, "down", /that kept the lock is still running/],
       ["no recorded failure", `${state.project}:${exited}\n`, "down", undefined],
-      ["an unsafe phase", `${state.project}:${exited}\nretained-after-definite-docker-failure Compose_Up\n`, "down", undefined],
+      ["an unsafe phase", `${state.project}:${exited}\nretained-after-definite-docker-failure Compose_Up unix:///var/run/docker.sock\n`, "down", undefined],
+      ["no recorded endpoint", `${state.project}:${exited}\nretained-after-definite-docker-failure compose-up\n`, "down", undefined],
+      ["a remote endpoint", `${state.project}:${exited}\nretained-after-definite-docker-failure compose-up tcp://remote.example:2376\n`, "down", undefined],
       ["another project's owner", `other-project:${exited}\n${definite}`, "down", undefined],
       ["a non-teardown action", `${state.project}:${exited}\n${definite}`, "up", undefined],
     ]) {
@@ -2507,9 +2509,16 @@ test("teardown takes over only a kept lock whose owner exited after a definite D
       readFileSync(lockFile, "utf8"),
       `${state.project}:${unconfirmed.pid}\n${definite}`,
     );
+    // Teardown on another daemon must not discharge the failed one's lock.
+    writeFileSync(state.log, "");
+    const elsewhere = run(state, "down", { SYNVEDA_FAKE_LOCAL_DOCKER_ENDPOINT: "unix:///run/other-daemon.sock" });
+    assert.equal(elsewhere.status, 78, elsewhere.stderr);
+    assert.match(elsewhere.stderr, /kept lock failed on Docker endpoint unix:\/\/\/var\/run\/docker\.sock/);
+    assert.equal(readFileSync(lockFile, "utf8"), `${state.project}:${elsewhere.pid}\n${definite}`);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), / <down>/);
     const reset = run(state, "reset", { SYNVEDA_CONFIRM_RESET: state.project });
     assert.equal(reset.status, 0, reset.stderr);
-    assert.match(reset.stderr, new RegExp(`took over the lock PID ${unconfirmed.pid} kept`));
+    assert.match(reset.stderr, new RegExp(`took over the lock PID ${elsewhere.pid} kept`));
     assert.equal(existsSync(lockFile), false);
   } finally {
     rmSync(lockFile, { force: true });
@@ -4000,7 +4009,7 @@ test("failed upgrade recovery retains the exact project lock", () => {
     assert.match(
       marker,
       new RegExp(
-        `^${state.project}:${failed.pid}\\nretained-after-definite-docker-failure compose-upgrade-[a-z0-9-]+-recovery\\n$`,
+        `^${state.project}:${failed.pid}\\nretained-after-definite-docker-failure compose-upgrade-[a-z0-9-]+-recovery unix:///var/run/docker\\.sock\\n$`,
       ),
     );
   } finally {
@@ -4084,7 +4093,7 @@ test("an uncertain gateway restart retains the exact project lock", () => {
     marker = readFileSync(lockFile, "utf8");
     assert.equal(
       marker,
-      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-restart-gateway\n`,
+      `${state.project}:${failed.pid}\nretained-after-definite-docker-failure compose-restart-gateway unix:///var/run/docker.sock\n`,
     );
     assert.match(readFileSync(state.log, "utf8"), / <restart> <--no-deps>/);
 

@@ -965,16 +965,20 @@ leave the lock in place and escalate to the host operator.
 When a Docker command fails on its own, every bounded child is reaped and the
 lifecycle exits with that command's status, the lifecycle says
 `once this process exits, down or reset takes the lock over` and records that
-in the lock. `make compose-down` or `make compose-reset` then takes the lock
-over without the steps above, once the process that kept it has exited, and
-keeps it again if teardown stops before its own Docker step. A step that
-reports a Docker failure under its own status, such as a failed volume
+in the lock with the Docker endpoint it failed on. `make compose-down` or
+`make compose-reset` then takes the lock over without the steps above, once
+the process that kept it has exited, and keeps it again if teardown stops
+before its own Docker step. Teardown that selects another endpoint, such as a
+second local daemon, refuses and keeps the lock for the recorded one. A step
+that reports a Docker failure under its own status, such as a failed volume
 removal, records nothing; neither does a deadline, a signal, an unreaped
 child or a refusal by the lifecycle's own checks. Without the message, use
 the steps above. `up` never takes a kept lock over. If a takeover reports
 that another takeover is running or was interrupted, confirm that no
 lifecycle runs for the project, then remove only
-`/tmp/.synveda-compose-locks-<uid>/.<project>.takeover`.
+`/tmp/.synveda-compose-locks-<uid>/.<project>.takeover`. A takeover killed
+outright can also leave a lock without its recorded failure; if teardown is
+still refused after that, use the steps above.
 
 ## Patched pgvector on a retained bundled database
 

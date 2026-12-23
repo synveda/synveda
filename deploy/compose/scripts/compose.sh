@@ -1016,8 +1016,9 @@ compose_cleanup() {
                 if [ "$lifecycle_child_uncertain" != true ] && {
                     [ "$cleanup_status" = "$docker_failure_status" ] || \
                         [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]
-                } && record_definite_failure_lock \
-                    "${docker_mutation_phase#kept-}" 2>/dev/null; then
+                } && record_definite_failure_lock "${docker_mutation_phase#kept-}" \
+                    "${project_lock_taken_over_endpoint:-${pinned_docker_endpoint:-}}" \
+                    2>/dev/null; then
                     echo "compose: once this process exits, down or reset takes the lock over" >&2
                 fi
                 # A takeover interrupted before its swap leaves an unpublished
@@ -1429,16 +1430,10 @@ pin_local_docker_endpoint() {
         "$script_dir/check-host-resolution.mjs" \
         --docker-only true --print-docker-endpoint true --docker-bin "$docker_bin" || return $?
     pinned_docker_endpoint=$bounded_output
-    case "$pinned_docker_endpoint" in
-        unix:///*) ;;
-        *) echo "compose: validated Docker endpoint was refused" >&2; return 69 ;;
-    esac
-    case "$pinned_docker_endpoint" in
-        *[[:space:]]*)
-            echo "compose: validated Docker endpoint was refused" >&2
-            return 69
-            ;;
-    esac
+    project_lock_endpoint_is_local "$pinned_docker_endpoint" || {
+        echo "compose: validated Docker endpoint was refused" >&2
+        return 69
+    }
     DOCKER_HOST=$pinned_docker_endpoint
     export DOCKER_HOST
     unset DOCKER_CONTEXT
@@ -1453,6 +1448,13 @@ esac
 case "$action" in
     up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
 esac
+# Teardown on another daemon would leave the kept state unguarded; refusing
+# keeps the lock, recorded again for the original endpoint.
+if [ -n "${project_lock_taken_over_endpoint:-}" ] && \
+    [ "$pinned_docker_endpoint" != "$project_lock_taken_over_endpoint" ]; then
+    echo "compose: the kept lock failed on Docker endpoint $project_lock_taken_over_endpoint; select it and tear the project down again" >&2
+    exit 78
+fi
 
 compose_ipv4_pool_set=${SYNVEDA_COMPOSE_IPV4_POOL+x}
 compose_ipv4_pool=${SYNVEDA_COMPOSE_IPV4_POOL:-172.30.240.0/24}

@@ -5,6 +5,7 @@
 project_lock_owned=false
 project_lock_inherited=false
 project_lock_taken_over_phase=
+project_lock_taken_over_endpoint=
 project_lock_takeover_pending=false
 project_lock_claim_file=
 project_lock_claim_identity=
@@ -102,16 +103,28 @@ discard_own_takeover_marker() {
             "$project_lock_claim_identity" ] && rm -f -- "$project_lock_takeover_file"
 }
 
+project_lock_endpoint_is_local() {
+    case "$1" in
+        unix:///*) ;;
+        *) return 1 ;;
+    esac
+    case "$1" in
+        *[[:space:]]*) return 1 ;;
+    esac
+}
+
 # compose.sh appends this line when a Docker command failed on its own and
 # every bounded child was reaped, so only teardown is left to observe state.
+# The endpoint binds that teardown to the daemon whose state is uncertain.
 record_definite_failure_lock() {
     case "$1" in
         ''|*[!a-z0-9-]*) return 1 ;;
     esac
+    project_lock_endpoint_is_local "$2" || return 1
     adopt_published_project_lock && [ "$project_lock_owned" = true ] && \
         require_project_lock_file "$project_lock_file" "$project_lock_owner" && \
         [ "$(project_lock_file_identity "$project_lock_file")" = "$project_lock_identity" ] && \
-        printf '%s %s\n' "$project_lock_definite_failure" "$1" >> "$project_lock_file"
+        printf '%s %s %s\n' "$project_lock_definite_failure" "$1" "$2" >> "$project_lock_file"
 }
 
 # Teardown takes over a lock kept after a definite failure once the process
@@ -122,11 +135,15 @@ take_over_definite_failure_lock() {
     { IFS= read -r kept_owner && IFS= read -r kept_reason && \
         ! IFS= read -r kept_extra; } < "$project_lock_file" || return 1
     kept_pid=$(project_lock_owner_pid "$kept_owner") || return 1
-    kept_phase=${kept_reason#"$project_lock_definite_failure "}
-    [ "$kept_phase" != "$kept_reason" ] || return 1
+    kept_failure=${kept_reason#"$project_lock_definite_failure "}
+    [ "$kept_failure" != "$kept_reason" ] || return 1
+    kept_phase=${kept_failure%% *}
+    kept_endpoint=${kept_failure#"$kept_phase "}
+    [ "$kept_endpoint" != "$kept_failure" ] || return 1
     case "$kept_phase" in
         ''|*[!a-z0-9-]*) return 1 ;;
     esac
+    project_lock_endpoint_is_local "$kept_endpoint" || return 1
     if kill -0 "$kept_pid" 2>/dev/null; then
         echo "project-lock: PID $kept_pid that kept the lock is still running" >&2
         return 1
@@ -140,11 +157,13 @@ take_over_definite_failure_lock() {
     # Published before the swap so a signal from here until the caller
     # records the takeover keeps the lock instead of releasing it.
     project_lock_taken_over_phase=$kept_phase
+    project_lock_taken_over_endpoint=$kept_endpoint
     project_lock_takeover_pending=true
     if ! { [ "$(project_lock_file_identity "$project_lock_file" 2>/dev/null || true)" = \
         "$kept_identity" ] && \
         mv -f -- "$project_lock_claim_file" "$project_lock_file"; }; then
         project_lock_taken_over_phase=
+        project_lock_taken_over_endpoint=
         project_lock_takeover_pending=false
     fi
     discard_own_takeover_marker || return 1
