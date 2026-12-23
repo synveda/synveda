@@ -91,8 +91,8 @@ COPY --chmod=0555 deploy/compose/scripts/assert-build-proxy-closed /usr/local/bi
 RUN /usr/local/bin/assert-build-proxy-closed
 RUN --mount=type=bind,source=deploy/compose/postgres/install-pgdg-packages,target=/run/install-pgdg-packages \
     set -eux; \
-    /run/install-pgdg-packages pgbackrest=2.59.1-1.pgdg12+1; \
-    test "$(pgbackrest version)" = 'pgBackRest 2.59.1'; \
+    /run/install-pgdg-packages pgbackrest=2.60.2-1.pgdg12+1; \
+    test "$(pgbackrest version)" = 'pgBackRest 2.60.2'; \
     test -s /usr/share/doc/pgbackrest/copyright
 COPY --chmod=0555 deploy/compose/postgres/synveda-pgbackrest-entrypoint /usr/local/bin/synveda-pgbackrest-entrypoint
 COPY --chmod=0555 deploy/compose/postgres/synveda-pgbackrest-repository /usr/local/bin/synveda-pgbackrest-repository

@@ -1,0 +1,276 @@
+{
+  "classification": "local rehearsal of the pgBackRest 2.60.2 pin. It is not a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, and one operator held the custodian key and the custody bundle on the same host",
+  "date": "2026-12-23",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, Linux 6.12.118, 8 vCPUs, 14 GiB; Docker Engine 29.10.2, Compose 5.8.1, Node 22.24.0. The local mechanics script and pitr-drill.sh ran as a non-root operator in the docker group; the two-point rehearsal ran as root because it installs a configuration owned by uid 1000, and its CLI containers ran as the image's own user"
+  },
+  "source": "main at 584973f2 with this change's Dockerfile pin and rehearsal script fixes, copied into the guest",
+  "runs": [
+    {
+      "name": "scripts/ops5-local-pitr-drill.sh",
+      "images": {
+        "pitr": {
+          "tag": "synveda/postgres-pitr:ops5-local-drill",
+          "id": "sha256:2d263cae23fac9c03c5e8299e2ae3adcadc38f69167f82c07294f7e6ed857625",
+          "built_from": "deploy/compose/postgres/Dockerfile --target pitr (PostgreSQL 17.11, pgBackRest 2.60.2)"
+        },
+        "object_store": "chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882 (SeaweedFS 4.47)"
+      },
+      "results": [
+        {
+          "step": "stanza-create and WAL check over private-CA TLS",
+          "outcome": "passed"
+        },
+        {
+          "step": "encrypted full backup with --no-expire-auto and two write points",
+          "outcome": "passed"
+        },
+        {
+          "step": "restore to the named point",
+          "outcome": "passed: one row"
+        },
+        {
+          "step": "end-of-archive restore",
+          "outcome": "passed: two rows"
+        },
+        {
+          "step": "restore with the wrong repository passphrase",
+          "outcome": "refused"
+        }
+      ]
+    },
+    {
+      "name": "scripts/ops5-joint-custody-drill.sh",
+      "command": "OPS5_PITR_IMAGE=synveda/postgres-pitr:ops5-local-drill OPS5_CLI_IMAGE=synveda/product:dev sh scripts/ops5-joint-custody-drill.sh",
+      "images": {
+        "pitr": {
+          "tag": "synveda/postgres-pitr:ops5-local-drill",
+          "id": "sha256:2d263cae23fac9c03c5e8299e2ae3adcadc38f69167f82c07294f7e6ed857625",
+          "built_from": "deploy/compose/postgres/Dockerfile --target pitr (PostgreSQL 17.11, pgBackRest 2.60.2)"
+        },
+        "cli": {
+          "tag": "synveda/product:dev",
+          "id": "sha256:b04bb8d94208160ff98ed5865b51fc1397c4908e38b9a5d2702a50b3f8ceb861",
+          "built_from": "the development product image built in the same guest at 2026-12-21T23:13Z; no Rust crate has changed on main since 2026-12-21T20:10Z"
+        }
+      },
+      "backup_label": "20261223-181935F",
+      "report": {
+        "format": "synveda-ops5-custody-drill-v1",
+        "scope": "local two-point PITR custody and restore tooling; no gateway, Keycloak or public API",
+        "postgresql_image": "synveda/postgres-pitr:ops5-local-drill",
+        "cli_image": "synveda/product:dev",
+        "repository": "local seaweedfs over verified private-CA TLS on an isolated Docker network",
+        "custody": {
+          "bundle_bytes": 3399,
+          "sealed": {
+            "header_sha256": "f3ff40124e8d4305bbf71a0d3626dc02b6eb1a5e3c8d6513b53e0bc141a58ae4",
+            "entries": [
+              {
+                "name": "keycloak_convergence_admin_password",
+                "bytes": 65
+              },
+              {
+                "name": "keycloak_database_password",
+                "bytes": 65
+              },
+              {
+                "name": "pgbackrest_cipher_pass",
+                "bytes": 65
+              },
+              {
+                "name": "postgres_owner_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_gateway_database_url",
+                "bytes": 114
+              },
+              {
+                "name": "synveda_gateway_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_kms_key",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_kms_key_ref",
+                "bytes": 19
+              },
+              {
+                "name": "synveda_migrator_database_url",
+                "bytes": 115
+              },
+              {
+                "name": "synveda_migrator_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_worker_database_url",
+                "bytes": 113
+              },
+              {
+                "name": "synveda_worker_password",
+                "bytes": 65
+              }
+            ]
+          }
+        },
+        "points": {
+          "point-1": {
+            "tenants": 1,
+            "identity_rows": "1",
+            "audit_prefix_equal": true,
+            "recovery_verify": {
+              "tenant": "01a2a421-3e99-7eb0-a90e-ae4b588a794f",
+              "audit_events": 4,
+              "audit_head_seq": 4,
+              "tenant_key_version": 2,
+              "tenant_key_generations": 2,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "after_new_append": {
+              "tenant": "01a2a421-3e99-7eb0-a90e-ae4b588a794f",
+              "audit_events": 6,
+              "audit_head_seq": 6,
+              "tenant_key_version": 3,
+              "tenant_key_generations": 3,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "seconds_to_verified": 34,
+            "seconds_to_promoted": 31
+          },
+          "point-2": {
+            "tenants": 2,
+            "identity_rows": "1,2",
+            "audit_prefix_equal": true,
+            "recovery_verify": {
+              "tenant": "01a2a421-3e99-7eb0-a90e-ae4b588a794f",
+              "audit_events": 6,
+              "audit_head_seq": 6,
+              "tenant_key_version": 3,
+              "tenant_key_generations": 3,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "seconds_to_verified": 33
+          },
+          "latest": {
+            "tenants": 2,
+            "identity_rows": "1,2,3",
+            "unarchived_identity_row_4_absent": true,
+            "seconds_to_verified": 43
+          }
+        },
+        "rpo": {
+          "archived_through": "000000010000000000000008|2026-12-23T18:19:47Z",
+          "unarchived_write_at": "2026-12-23T18:19:49Z",
+          "definition": "loss window = commits after the last archived WAL segment at the loss instant; archive_timeout bounds it"
+        },
+        "rto_definition": "first restore command (custody open) to restored cluster promoted and recovery-verify passed; excludes fetching custody, application start and browser login",
+        "kek_replacement": {
+          "rewrap": {
+            "previous_kek_ref": "local:ops5-drill-1",
+            "kek_ref": "local:ops5-drill-2",
+            "deployment_generations": 0,
+            "deployment_rewrapped": 0,
+            "tenants": 2,
+            "tenant_generations": 4,
+            "tenant_rewrapped": 4,
+            "note": "retain the previous KEK with every backup taken before this replacement"
+          },
+          "verify_with_replacement": {
+            "tenant": "01a2a421-3e99-7eb0-a90e-ae4b588a794f",
+            "audit_events": 7,
+            "audit_head_seq": 7,
+            "tenant_key_version": 3,
+            "tenant_key_generations": 3,
+            "deployment_key_generations": 0,
+            "kek_ref": "local:ops5-drill-2",
+            "key_opened": true
+          },
+          "retiring_kek_refused": "synveda: recovery verification found tenant key reference local:ops5-drill-2 but the configured KEK is local:ops5-drill-1; supply the custody set that holds it"
+        },
+        "faults_refused_before_target_state": [
+          "wrong-custodian-key",
+          "wrong-passphrase",
+          "expired-credential",
+          "untrusted-ca",
+          "unrecorded-target",
+          "missing-wal",
+          "corrupt-object",
+          "interrupted-restore-reuse"
+        ],
+        "restored_targets_archived_to_source": 0
+      }
+    },
+    {
+      "name": "pitr-drill.sh to latest",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "backup_id": "gen-1",
+      "target_project": "synveda-development-acceptance-drill-20261223",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.58.0/24",
+      "repository": "the store, configuration and custody generation of ops5-pitr-drill-pass.json; written by pgBackRest 2.59.1 on 2026-12-21",
+      "images": {
+        "note": "the development restore rebuilt the PostgreSQL image with pgBackRest 2.60.2 and reused the other images",
+        "postgres": "synveda/postgres:17.11-dev sha256:927263c82151b972abafe2ef829ad52ac3bad6f536b42c3847a30036d48bfa8d",
+        "product": "synveda/product:dev b04bb8d94208"
+      },
+      "timeline_utc": {
+        "drill_start": "18:01:08",
+        "drill_record": "18:10:04 (536 s, first command to browser login)",
+        "hosts_removed": "18:10:36"
+      },
+      "results": [
+        {
+          "step": "custody open, repository info, verify and WAL listing, pgBackRest restore with archive-mode=off, promotion",
+          "outcome": "passed: backup 20261221-101253F, WAL through 000000010000000000000010; the pgBackRest restore took 28 s"
+        },
+        {
+          "step": "authority bootstraps",
+          "outcome": "passed: both printed their convergence-complete lines"
+        },
+        {
+          "step": "read-only compatibility check, full graph up and browser acceptance",
+          "outcome": "passed"
+        },
+        {
+          "step": "drill record and metrics",
+          "outcome": "written: result passed, exit_status 0, cleanup_status 0, synveda_pitr_drill_target_removed 1"
+        },
+        {
+          "step": "cleanup",
+          "outcome": "no container or volume of the target remained; the hosts block was removed"
+        }
+      ]
+    }
+  ],
+  "why_this_pin": [
+    "2.59.2 fixes S3 version-listing pagination, which repository reads at a target time need on a versioned bucket",
+    "2.59.3 reports a failure to read random data instead of deriving repository subkeys and salts from memory",
+    "2.60.1 fixes annotate saving backup.info to the default repository",
+    "2.60.2 fixes check timing out after a concurrent WAL switch on PostgreSQL 17 and expire removing history manifests of retained backups"
+  ],
+  "released_image_exposure": "the 2.59.3 defect needs getrandom blocked or a broken OpenSSL configuration; the bundled PostgreSQL runs under Docker's default seccomp profile with no OpenSSL override, and no published image carries pgBackRest because releases build the reference target",
+  "defects_found_and_fixed": [
+    "the local mechanics script called ripgrep, which a Linux host may lack, and bind-mounted S3 data that the root-run server filled with files a non-root caller could not remove; it now uses grep and a named volume",
+    "the two-point rehearsal created its secrets directory with mode 0700, which the CLI image's own user cannot read through a bind mount on native Linux; it is now 0755 inside the private drill root, and its S3 data also uses a named volume"
+  ],
+  "open_findings": [
+    "2.60.0 makes restore and expire stop on invalid page checksums; the bundled cluster sets no initdb arguments and PostgreSQL 17 leaves data checksums off, so no run exercised that path",
+    "the pitr image was built and run on aarch64 only; the amd64 package of the same build is in the PostgreSQL archive, but CI does not build the pitr target",
+    "the drill took 536 s against 289 s on 2026-12-22 with the same generation; realm convergence was not timed, so the difference is not attributed"
+  ]
+}

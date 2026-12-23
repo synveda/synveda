@@ -79,7 +79,6 @@ Implementation is the next OPS-5 step:
 - a `pitr-drill.sh` record that names the restored backup and when it passed;
 - the expiry step, its invariant checks and the retirement of a superseded
   repository path;
-- a pgBackRest pin at or above 2.59.2;
 - a local object-lock rehearsal.
 
 Incident ownership remains open.
@@ -243,6 +242,23 @@ recovery dependencies with their own owners.
   failure, failed at the full-graph start as intended; the drill's `down`
   took over the kept lock, `reset` followed, and the record shows a failed
   drill with its target removed.
+- pgBackRest 2.60.2 pin (2026-12-23, the same microVM; see the
+  [record](../../demos/evidence/ops5-pgbackrest-2-60-2-rehearsal.json)).
+  The pin moved from 2.59.1, whose reads of the repository at a target time
+  fail once a prefix holds more than a thousand object versions. Both local
+  rehearsal scripts passed on the new image; the two-point rehearsal restored
+  `point-1`, `point-2` and `latest` and refused all eight faults.
+  `pitr-drill.sh` then restored `gen-1`, which 2.59.1 wrote, through the
+  lifecycle in 536 seconds and removed its target.
+- Object lock on the pinned SeaweedFS 4.47 (2026-12-23, an ad hoc probe, not
+  committed). A lock-enabled bucket turned versioning on and applied a
+  default compliance retention. A plain delete wrote a delete marker. Deleting
+  a locked version and shortening its retention were both refused, and the old
+  version stayed readable. A lifecycle rule for noncurrent versions and
+  expired delete markers was accepted, though its effect was not observed.
+  Version listing paginated past 1000 entries under one prefix. Unlike S3,
+  the server accepted an upload without `Content-MD5` or a checksum header,
+  so the rehearsal cannot show that pgBackRest sends one.
 
 ### Limits of this evidence
 

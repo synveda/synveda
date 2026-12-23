@@ -16,6 +16,7 @@ drill_network=synveda-ops5-drill-$drill_id
 drill_s3=synveda-ops5-s3-$drill_id
 drill_pg=synveda-ops5-pg-$drill_id
 drill_pg_volume=synveda-ops5-pgdata-$drill_id
+drill_s3_volume=synveda-ops5-s3data-$drill_id
 drill_before=synveda-ops5-before-$drill_id
 drill_after=synveda-ops5-after-$drill_id
 drill_before_volume=synveda-ops5-before-data-$drill_id
@@ -23,13 +24,12 @@ drill_after_volume=synveda-ops5-after-data-$drill_id
 drill_wrong_volume=synveda-ops5-wrong-data-$drill_id
 cleanup() {
     docker rm -f "$drill_pg" "$drill_s3" "$drill_before" "$drill_after" >/dev/null 2>&1 || true
-    docker volume rm "$drill_pg_volume" "$drill_before_volume" "$drill_after_volume" "$drill_wrong_volume" >/dev/null 2>&1 || true
+    docker volume rm "$drill_s3_volume" "$drill_pg_volume" "$drill_before_volume" "$drill_after_volume" "$drill_wrong_volume" >/dev/null 2>&1 || true
     docker network rm "$drill_network" >/dev/null 2>&1 || true
     rm -rf -- "$drill_root"
 }
 trap cleanup EXIT HUP INT TERM
 
-mkdir -m 0700 "$drill_root/s3data"
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
     -subj /CN=synveda-ops5-test-ca \
     -addext basicConstraints=critical,CA:TRUE \
@@ -59,7 +59,7 @@ chmod 0600 "$drill_root/s3.json"
 docker network create --internal "$drill_network" >/dev/null
 docker run --detach --name "$drill_s3" --network "$drill_network" \
     --network-alias s3-ops5 \
-    --mount "type=bind,src=$drill_root/s3data,dst=/data" \
+    --mount "type=volume,src=$drill_s3_volume,dst=/data" \
     --mount "type=bind,src=$drill_root/server.crt,dst=/certs/server.crt,readonly" \
     --mount "type=bind,src=$drill_root/server.key,dst=/certs/server.key,readonly" \
     --mount "type=bind,src=$drill_root/s3.json,dst=/certs/s3.json,readonly" \
@@ -72,7 +72,7 @@ docker run --detach --name "$drill_s3" --network "$drill_network" \
 ready=false
 attempt=0
 while [ "$attempt" -lt 40 ]; do
-    if docker logs "$drill_s3" 2>&1 | rg -q 'S3[[:space:]]+ready'; then
+    if docker logs "$drill_s3" 2>&1 | grep -Eq 'S3[[:space:]]+ready'; then
         ready=true
         break
     fi
@@ -128,7 +128,7 @@ docker run --detach --name "$drill_pg" --network "$drill_network" \
 ready=false
 attempt=0
 while [ "$attempt" -lt 40 ]; do
-    if docker logs "$drill_pg" 2>&1 | rg -q 'PostgreSQL init process complete' &&
+    if docker logs "$drill_pg" 2>&1 | grep -q 'PostgreSQL init process complete' &&
         docker exec "$drill_pg" pg_isready -U postgres >/dev/null 2>&1; then
         ready=true
         break
@@ -250,8 +250,8 @@ if docker run --rm --network "$drill_network" \
     echo 'wrong repository passphrase unexpectedly opened backup metadata' >&2
     exit 1
 fi
-if ! rg -q 'unable to load info file' "$drill_root/wrong-key.log" ||
-    ! rg -q 'no backup set found to restore' "$drill_root/wrong-key.log"; then
+if ! grep -q 'unable to load info file' "$drill_root/wrong-key.log" ||
+    ! grep -q 'no backup set found to restore' "$drill_root/wrong-key.log"; then
     echo 'wrong-key restore failed for an unexpected reason' >&2
     exit 1
 fi
