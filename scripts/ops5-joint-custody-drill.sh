@@ -21,7 +21,8 @@ root=${OPS5_DRILL_ROOT:-$(mktemp -d /tmp/synveda-ops5-custody.XXXXXX)}
 [ ! -e "$root/.started" ] || { echo "drill root was already used" >&2; exit 73; }
 mkdir -p "$root" && chmod 700 "$root" && : > "$root/.started"
 report=${OPS5_DRILL_REPORT:-$root/report.json}
-id=$(basename "$root" | tr -cd 'a-z0-9' | tail -c 12)
+# Random, so no other run, even from a root of the same name, shares these names.
+id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 net=ops5-custody-$id
 s3=ops5-custody-s3-$id
 source_pg=ops5-custody-source-$id
@@ -73,7 +74,10 @@ done
 
 # The network name reserves this run's resource names before cleanup may remove them.
 docker network create --internal "$net" >/dev/null
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 docker run --detach --name "$s3" --network "$net" --network-alias s3-ops5 \
     -v "$s3_volume:/data" -v "$root/server.crt:/certs/server.crt:ro" \
     -v "$root/server.key:/certs/server.key:ro" -v "$root/s3.json:/certs/s3.json:ro" \

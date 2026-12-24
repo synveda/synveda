@@ -28,7 +28,10 @@ cleanup() {
     docker network rm "$drill_network" >/dev/null 2>&1 || true
     rm -rf -- "$drill_root"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
     -subj /CN=synveda-ops5-test-ca \
