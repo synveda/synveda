@@ -15,8 +15,13 @@ The owner also chose to seal custody once per key change and to keep the
 custodian key on the isolated restore host. Decisions 2 and 4 cannot run on
 that schedule. Every backup seals its own bundle with the custodian key, and
 nothing expires without an operator. This amendment replaces both decisions
-for scheduled operation. It is accepted but not implemented. None of it
-counts as evidence until the object-lock rehearsal and the live drill pass.
+for scheduled operation. Decisions 2 and 7 are implemented. Decision 1 is
+implemented except that an entry changes before `pitr-seal` rather than
+inside its writer stop, and a cipher passphrase change does not yet start a
+new repository path. Decision 3 is implemented except the weekly drill's
+full-repository `verify`. Window expiry (4) and object lock (5) are not
+implemented. None of it counts as evidence until the object-lock rehearsal
+and the live drill pass.
 
 1. **Custody generations.** A new generation is sealed only when an
    escrowed entry changes: the KEK or its reference, the repository cipher
@@ -145,6 +150,47 @@ counts as evidence until the object-lock rehearsal and the live drill pass.
    with the custody bundles and a read-only restore credential, so that the
    weekly drill runs unattended. That host never has access to the source
    storage.
+7. **Digest and MAC construction.**
+   - Both keys come from HKDF-SHA256 over the 32 bytes the KEK file's hex
+     encodes, with an empty salt and a 32-byte output. The labels are
+     `synveda pitr custody entries v1` for the entry digest and
+     `synveda pitr backup binding v1` for the MAC. A change to either
+     construction changes its label.
+   - Each value is HMAC-SHA256 over a sequence of UTF-8 strings, each
+     prefixed with its byte length as a 32-bit big-endian integer.
+   - The digest covers each escrowed entry's name and exact file content,
+     trailing newline included, in the fixed sorted order of the twelve
+     entry names.
+   - The MAC covers the backup label, its start and stop LSN and its start
+     and stop WAL segment, then nine facts in a fixed order: the generation's
+     name, the product and PostgreSQL images, the server version number, the
+     pgvector version, the migration head, the migration ledger digest and
+     the deployment and tenant key generation counts. Every fact is a
+     non-empty string without whitespace, because pgBackRest removes an
+     annotation whose value is empty.
+   - The annotations are named `synveda-` followed by the fact's name with
+     hyphens for underscores, plus `synveda-binding-mac`. The planner tests
+     pin a known-answer vector for each construction.
+
+Implementation notes (2026-12-23):
+- `pitr-seal` refuses unchanged entries before it stops writers. Its position
+  is a restore point named `synveda.ceremony`, which no mark can be named, so
+  every ceremony's position follows the previous one. The bound backup is
+  taken before the header is sealed; both happen while writers are stopped.
+  A ceremony that fails after the stop leaves writers stopped and the project
+  lock held.
+- A restore refuses a later generation found either in its `binding.json` or
+  as a backup annotated with another generation that started after this
+  generation's position. A restore host therefore keeps every generation's
+  `binding.json`.
+- After promotion, replay must have reached the last WAL segment the plan
+  needed. A segment that cannot be fetched during replay, or that was removed
+  after planning, ends a `latest` restore there and PostgreSQL promotes; no
+  check before the restore can see that.
+- Selection checks the binding, images and repository before `verify`, so a
+  refused restore does not wait for it.
+- Generations sealed under decision 2 cannot be restored. A custody root that
+  still holds one is refused by name.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal

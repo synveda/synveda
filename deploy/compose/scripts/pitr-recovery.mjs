@@ -3,13 +3,27 @@
 // pgBackRest verifies files it finds; it does not report a missing WAL
 // segment or fail its exit status for a corrupt one, so coverage is proven
 // here from the repository listing before any restore writes target state.
+import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
 
-export const HEADER_FORMAT = "synveda-pitr-custody-v1";
+export const HEADER_FORMAT = "synveda-pitr-custody-v2";
+const ENTRY_DIGEST_LABEL = "synveda pitr custody entries v1";
+const BINDING_MAC_LABEL = "synveda pitr backup binding v1";
+const BINDING_FACTS = Object.freeze([
+  "generation",
+  "product_image",
+  "postgres_image",
+  "server_version_num",
+  "pgvector",
+  "schema_head",
+  "migration_ledger_sha256",
+  "deployment_key_generations",
+  "tenant_key_generations",
+]);
 export const MARK_FORMAT = "synveda-pitr-mark-v1";
 export const CUSTODY_ENTRIES = Object.freeze([
   "keycloak_convergence_admin_password",
@@ -36,6 +50,10 @@ const LABEL = /^\d{8}-\d{6}F$/;
 const UTC_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const KEK_REF = /^local:[A-Za-z0-9._:-]{1,250}$/;
 const CUSTODIAN = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const KEK = /^[0-9a-f]{64}\n?$/;
+const MAC_ANNOTATION = "synveda-binding-mac";
+const BINDING_REFUSED = "backup binding failed its check; the repository's backup records changed after the backup was bound";
 const SEGMENTS_PER_ID = 0x100;
 const MAX_LISTING_BYTES = 64 * 1024 * 1024;
 const MAX_SEGMENTS = 500_000;
@@ -56,11 +74,6 @@ function exactKeys(value, keys, label) {
     value === null || Array.isArray(value) || typeof value !== "object" ||
     JSON.stringify(Object.keys(value)) !== JSON.stringify(keys)
   ) refuse(`${label} shape was refused`);
-}
-
-function utcSecond(epochSeconds) {
-  if (!Number.isSafeInteger(epochSeconds) || epochSeconds <= 0) refuse("backup timestamp was refused");
-  return new Date(epochSeconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 export function lsnValue(lsn) {
@@ -114,6 +127,12 @@ export function parseInfo(text) {
 }
 
 /** Maps a stanza's repository status to one content-free diagnostic. */
+/** Refuses a repository that is unavailable or holds another cluster's backups. */
+function requireSameCluster(info, systemIdentifier) {
+  requireRepositoryAvailable(info);
+  if (selectedDatabase(info)["system-id"] !== systemIdentifier) refuse("repository belongs to another PostgreSQL cluster");
+}
+
 export function requireRepositoryAvailable(stanza) {
   const repo = Array.isArray(stanza.repo) && stanza.repo.length === 1 ? stanza.repo[0] : undefined;
   const message = typeof repo?.status?.message === "string" ? repo.status.message : "";
@@ -151,13 +170,7 @@ function selectedDatabase(stanza) {
   return stanza.db[stanza.db.length - 1];
 }
 
-function backupSummary(stanza, label) {
-  const backups = Array.isArray(stanza.backup) ? stanza.backup : [];
-  const candidates = backups.filter((entry) => entry?.type === "full" && entry.error === false);
-  const backup = label === undefined
-    ? candidates[candidates.length - 1]
-    : candidates.find((entry) => entry.label === label);
-  if (!backup) refuse(label === undefined ? "repository holds no valid full backup" : "recorded backup set is absent or invalid");
+function summarize(backup) {
   if (!LABEL.test(backup.label ?? "")) refuse("backup label was refused");
   segment(backup.archive?.start);
   segment(backup.archive?.stop);
@@ -169,9 +182,12 @@ function backupSummary(stanza, label) {
     stop_wal: backup.archive.stop,
     start_lsn: backup.lsn.start,
     stop_lsn: backup.lsn.stop,
-    started_at: utcSecond(backup.timestamp?.start),
-    stopped_at: utcSecond(backup.timestamp?.stop),
   };
+}
+
+function fullBackups(stanza) {
+  return (Array.isArray(stanza.backup) ? stanza.backup : [])
+    .filter((entry) => entry?.type === "full" && entry.error === false);
 }
 
 function archiveRange(stanza) {
@@ -222,7 +238,7 @@ export function requireContiguous(names, first, last) {
 }
 
 /** Requires the text verify report to be clean; its exit status is not. */
-export function requireVerified(text) {
+export function requireVerified(text, label) {
   if (typeof text !== "string" || text.length > 1024 * 1024) refuse("repository verification report was refused");
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   if (lines[0] !== "stanza: synveda" || lines[1] !== "status: ok") {
@@ -232,7 +248,7 @@ export function requireVerified(text) {
   if (counters.length < 2 || counters.some((line) => line !== "missing: 0, checksum invalid: 0, size invalid: 0, other: 0")) {
     refuse("repository verification found corrupt or unreadable backup material");
   }
-  if (!lines.some((line) => /^backup: \d{8}-\d{6}F, status: valid,/.test(line))) {
+  if (!lines.some((line) => line.startsWith(`backup: ${label}, status: valid,`))) {
     refuse("repository verification did not validate the backup set");
   }
 }
@@ -289,43 +305,83 @@ export function parseMetadata(text) {
   };
 }
 
-function identity(values) {
-  if (!PROJECT.test(values.project ?? "")) refuse("source project was refused", 64);
-  if (!IDENTIFIER.test(values.backupId ?? "") || values.backupId.includes("--")) refuse("backup id was refused", 64);
-  if (!TENANT.test(values.tenantId ?? "")) refuse("tenant UUIDv7 was refused", 64);
-  for (const name of ["postgresImage", "productImage"]) {
-    if (!IMAGE.test(values[name] ?? "")) refuse("image reference was refused", 64);
+function requireGenerationName(project, generation) {
+  if (!PROJECT.test(project ?? "")) refuse("source project was refused", 64);
+  if (!IDENTIFIER.test(generation ?? "") || generation.includes("--")) {
+    refuse("custody generation name was refused", 64);
   }
 }
 
-/** Builds the identifiers-only custody header for the newest full backup. */
-export function buildHeader({ info, metadata, options, caPresent, values, createdAt }) {
+function identity(values) {
+  requireGenerationName(values.project, values.generation);
+  if (!TENANT.test(values.tenantId ?? "")) refuse("tenant UUIDv7 was refused", 64);
+}
+
+function lengthPrefixed(parts) {
+  return Buffer.concat(parts.flatMap((part) => {
+    const bytes = Buffer.from(part, "utf8");
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    return [length, bytes];
+  }));
+}
+
+/** A key derived from the KEK for one recovery purpose only. */
+function purposeKey(kek, label) {
+  if (typeof kek !== "string" || !KEK.test(kek)) refuse("KEK was refused");
+  return Buffer.from(hkdfSync("sha256", Buffer.from(kek.slice(0, 64), "hex"), Buffer.alloc(0), label, 32));
+}
+
+/** Keyed digest of the escrowed entries; any changed entry changes it. */
+export function entryDigest(entries) {
+  exactKeys(entries, CUSTODY_ENTRIES, "custody entry set");
+  return createHmac("sha256", purposeKey(entries.synveda_kms_key, ENTRY_DIGEST_LABEL))
+    .update(lengthPrefixed(CUSTODY_ENTRIES.flatMap((name) => [name, entries[name]])))
+    .digest("hex");
+}
+
+/** The escrowed entries as the project holds them now, in custody order. */
+function currentEntries(secretDirectory, options) {
+  const values = Object.fromEntries(SECRET_SOURCES.map((name) => [name, privateEntry(secretDirectory, name)]));
+  values.pgbackrest_cipher_pass = `${options.get("repo1-cipher-pass")}\n`;
+  return Object.fromEntries(CUSTODY_ENTRIES.map((name) => [name, values[name]]));
+}
+
+function requireEscrowedKekRef(metadata, entries) {
+  if (metadata.kek_refs.length !== 1 || metadata.kek_refs[0] !== entries.synveda_kms_key_ref.trim()) {
+    refuse("the database must name exactly the escrowed KEK reference; complete KEK replacement before sealing");
+  }
+}
+
+/** Builds the identifiers-only header of a custody generation. */
+export function buildGenerationHeader({ info, metadata, options, caPresent, values, createdAt, ceremonyLsn, entries }) {
   identity(values);
   if (!CUSTODIAN.test(values.custodian ?? "")) refuse("custodian identifier was refused", 64);
   if (!UTC_SECOND.test(createdAt)) refuse("creation time was refused");
-  requireRepositoryAvailable(info);
-  const database = selectedDatabase(info);
-  if (database["system-id"] !== metadata.system_identifier) refuse("repository and cluster system identifiers differ");
-  if (database.version !== String(Math.floor(metadata.server_version_num / 10000))) {
+  lsnValue(ceremonyLsn);
+  requireSameCluster(info, metadata.system_identifier);
+  if (selectedDatabase(info).version !== String(Math.floor(metadata.server_version_num / 10000))) {
     refuse("repository and cluster PostgreSQL majors differ");
   }
-  const backup = backupSummary(info);
-  const archive = archiveRange(info);
+  requireEscrowedKekRef(metadata, entries);
   return {
     format: HEADER_FORMAT,
-    backup_id: values.backupId,
+    generation: values.generation,
     source_project: values.project,
     tenant_id: values.tenantId,
-    product_image: values.productImage,
-    postgres_image: values.postgresImage,
     custodian: values.custodian,
     created_at: createdAt,
     repository: repositoryLocator(options, caPresent),
     stanza: "synveda",
-    backup,
-    archive_id: archive.id,
-    database: metadata,
+    ceremony_lsn: ceremonyLsn,
+    database: {
+      system_identifier: metadata.system_identifier,
+      wal_segment_size: metadata.wal_segment_size,
+      databases: metadata.databases,
+      kek_refs: metadata.kek_refs,
+    },
     entries: [...CUSTODY_ENTRIES],
+    entry_digest: entryDigest(entries),
   };
 }
 
@@ -333,31 +389,168 @@ export function serialize(value) {
   return `${JSON.stringify(value)}\n`;
 }
 
+/** The generation's name: the SHA-256 of its serialized header, as sealed. */
+export function generationName(header) {
+  return createHash("sha256").update(serialize(header)).digest("hex");
+}
+
 const HEADER_KEYS = [
-  "format", "backup_id", "source_project", "tenant_id", "product_image", "postgres_image",
-  "custodian", "created_at", "repository", "stanza", "backup", "archive_id", "database", "entries",
+  "format", "generation", "source_project", "tenant_id", "custodian", "created_at",
+  "repository", "stanza", "ceremony_lsn", "database", "entries", "entry_digest",
 ];
 
-/** Validates an opened header against the restore request. */
-export function validateHeader(header, expected) {
+/** Validates a generation header, and its owner when one is expected. */
+export function validateGenerationHeader(header, expected = {}) {
   exactKeys(header, HEADER_KEYS, "custody header");
   if (header.format !== HEADER_FORMAT || header.stanza !== "synveda") refuse("custody header format was refused");
-  identity({
-    project: header.source_project, backupId: header.backup_id, tenantId: header.tenant_id,
-    postgresImage: header.postgres_image, productImage: header.product_image,
-  });
-  if (header.source_project !== expected.project) refuse("custody set belongs to another source project");
-  if (header.backup_id !== expected.backupId) refuse("custody set belongs to another backup id");
-  if (header.tenant_id !== expected.tenantId) refuse("custody set belongs to another bootstrap tenant");
-  if (header.postgres_image !== expected.postgresImage) {
-    refuse("selected PostgreSQL image differs from the image that took this backup");
-  }
-  if (header.product_image !== expected.productImage) {
-    refuse("selected product image differs from the image bound to this backup; restore first, then upgrade");
-  }
+  identity({ project: header.source_project, generation: header.generation, tenantId: header.tenant_id });
+  if (!CUSTODIAN.test(header.custodian) || !UTC_SECOND.test(header.created_at)) refuse("custody header was refused");
+  lsnValue(header.ceremony_lsn);
+  exactKeys(header.database, ["system_identifier", "wal_segment_size", "databases", "kek_refs"], "custody database");
+  const { kek_refs: kekRefs } = header.database;
+  if (
+    !/^\d{10,24}$/.test(header.database.system_identifier) || header.database.wal_segment_size !== "16MB" ||
+    JSON.stringify(header.database.databases) !== JSON.stringify(["keycloak", "synveda"]) ||
+    !Array.isArray(kekRefs) || kekRefs.length !== 1 || !KEK_REF.test(kekRefs[0])
+  ) refuse("custody database identity was refused");
   if (JSON.stringify(header.entries) !== JSON.stringify(CUSTODY_ENTRIES)) refuse("custody entry set was refused");
-  if (!LABEL.test(header.backup?.label ?? "")) refuse("custody backup label was refused");
+  if (!HEX64.test(header.entry_digest)) refuse("custody entry digest was refused");
+  if (expected.project !== undefined && header.source_project !== expected.project) {
+    refuse("custody generation belongs to another source project");
+  }
+  if (expected.tenantId !== undefined && header.tenant_id !== expected.tenantId) {
+    refuse("custody generation belongs to another bootstrap tenant");
+  }
+  if (expected.generation !== undefined && header.generation !== expected.generation) {
+    refuse("custody generation header names another generation");
+  }
   return header;
+}
+
+/** The newest sealed generation: the one whose ceremony began last. */
+function newestGeneration(generations) {
+  if (generations.length === 0) refuse("no custody generation is sealed for this project; run pitr-seal first");
+  const ordered = [...generations].sort((left, right) => {
+    const difference = lsnValue(left.header.ceremony_lsn) - lsnValue(right.header.ceremony_lsn);
+    return difference < 0n ? -1 : difference > 0n ? 1 : 0;
+  });
+  const newest = ordered[ordered.length - 1];
+  if (ordered.length > 1 && ordered[ordered.length - 2].header.ceremony_lsn === newest.header.ceremony_lsn) {
+    refuse("two custody generations share one ceremony position");
+  }
+  return newest;
+}
+
+/** Requires the project's entries to match the newest sealed generation. */
+export function requireCurrentGeneration(generations, entries) {
+  const newest = newestGeneration(generations);
+  if (entryDigest(entries) !== newest.header.entry_digest) {
+    refuse(`escrowed entries changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
+  }
+  return newest;
+}
+
+/** Refuses a seal that would not start a newer generation with changed entries. */
+export function requireNewGeneration(generations, { generation, entry_digest: digest, ceremony_lsn: ceremonyLsn }) {
+  if (generations.some((other) => other.header.generation === generation)) {
+    refuse("custody generation name already exists; generations are never overwritten", 73);
+  }
+  if (generations.length === 0) return;
+  const newest = newestGeneration(generations);
+  if (newest.header.entry_digest === digest) {
+    refuse(`escrowed entries are unchanged since custody generation ${newest.header.generation}; a new generation is sealed only when an entry changes`);
+  }
+  if (ceremonyLsn !== undefined && lsnValue(ceremonyLsn) <= lsnValue(newest.header.ceremony_lsn)) {
+    refuse("ceremony position precedes the newest custody generation");
+  }
+}
+
+/** The facts a backup's binding records, all as non-empty strings. */
+export function bindingFacts({ generation, metadata, productImage, postgresImage }) {
+  if (!HEX64.test(generation ?? "")) refuse("custody generation name was refused");
+  if (!IMAGE.test(productImage ?? "") || !IMAGE.test(postgresImage ?? "")) refuse("image reference was refused", 64);
+  return {
+    generation,
+    product_image: productImage,
+    postgres_image: postgresImage,
+    server_version_num: String(metadata.server_version_num),
+    pgvector: metadata.pgvector,
+    schema_head: String(metadata.schema_head),
+    migration_ledger_sha256: metadata.migration_ledger_sha256,
+    deployment_key_generations: String(metadata.deployment_key_generations),
+    tenant_key_generations: String(metadata.tenant_key_generations),
+  };
+}
+
+const annotationKey = (fact) => `synveda-${fact.replaceAll("_", "-")}`;
+
+function validFacts(facts) {
+  return BINDING_FACTS.every((fact) =>
+    typeof facts[fact] === "string" && facts[fact] !== "" && facts[fact].length <= 512 && !/\s/.test(facts[fact]));
+}
+
+/** MAC over the binding facts and the backup's own label and range. */
+export function bindingMac(facts, backup, kek) {
+  if (!validFacts(facts)) refuse("backup binding fact was refused");
+  return createHmac("sha256", purposeKey(kek, BINDING_MAC_LABEL))
+    .update(lengthPrefixed([
+      backup.label, backup.start_lsn, backup.stop_lsn, backup.start_wal, backup.stop_wal,
+      ...BINDING_FACTS.map((fact) => facts[fact]),
+    ]))
+    .digest("hex");
+}
+
+/** The `key=value` annotations that bind one backup to its generation. */
+export function bindingAnnotations(facts, backup, kek) {
+  return [
+    ...BINDING_FACTS.map((fact) => `${annotationKey(fact)}=${facts[fact]}`),
+    `${MAC_ANNOTATION}=${bindingMac(facts, backup, kek)}`,
+  ];
+}
+
+const boundGeneration = (entry) => entry.annotation?.[annotationKey("generation")];
+const boundBackups = (info, name) => fullBackups(info).filter((entry) => boundGeneration(entry) === name);
+
+/** Returns a bound backup's facts once its MAC verifies, or refuses. */
+export function requireBinding(entry, backup, kek) {
+  const annotation = entry.annotation;
+  if (annotation === null || typeof annotation !== "object" || Array.isArray(annotation)) refuse(BINDING_REFUSED);
+  const facts = Object.fromEntries(BINDING_FACTS.map((fact) => [fact, annotation[annotationKey(fact)]]));
+  const mac = annotation[MAC_ANNOTATION];
+  if (!validFacts(facts) || typeof mac !== "string" || !HEX64.test(mac)) refuse(BINDING_REFUSED);
+  if (!timingSafeEqual(Buffer.from(bindingMac(facts, backup, kek), "hex"), Buffer.from(mac, "hex"))) {
+    refuse(BINDING_REFUSED);
+  }
+  return facts;
+}
+
+const isUnbound = (entry) =>
+  entry.annotation === undefined || entry.annotation === null ||
+  (typeof entry.annotation === "object" && Object.keys(entry.annotation).length === 0);
+
+/** The one unbound full backup that started at or after `sinceLsn`. */
+export function newBackup(info, sinceLsn) {
+  const since = lsnValue(sinceLsn);
+  const added = fullBackups(info)
+    .map((entry) => ({ entry, summary: summarize(entry) }))
+    .filter(({ summary }) => lsnValue(summary.start_lsn) >= since);
+  if (added.length !== 1 || !isUnbound(added[0].entry)) {
+    refuse("the base backup this run took could not be identified");
+  }
+  return added[0].summary;
+}
+
+/** Refuses a restore mark until the newest generation has a bound backup. */
+export function requireMarkable({ generations, entries, info }) {
+  const newest = requireCurrentGeneration(generations, entries);
+  requireRepositoryAvailable(info);
+  const bound = boundBackups(info, newest.name);
+  if (bound.length === 0) {
+    refuse(`no backup is bound to custody generation ${newest.header.generation} yet; run pitr-backup before marking`);
+  }
+  const latest = bound[bound.length - 1];
+  requireBinding(latest, summarize(latest), entries.synveda_kms_key);
+  return newest;
 }
 
 const VALUE_GRAMMARS = {
@@ -385,7 +578,7 @@ function privateEntry(directory, name) {
   return readFileSync(path, "utf8");
 }
 
-/** Proves the opened entries have exactly the recorded names and grammars. */
+/** Proves the opened entries have exactly the recorded names, grammars and digest. */
 export function validateOpenedEntries(directory, header) {
   const present = readdirSync(directory).filter((name) => name !== "header.json").sort();
   if (JSON.stringify(present) !== JSON.stringify(CUSTODY_ENTRIES)) refuse("opened custody inventory was refused");
@@ -398,12 +591,10 @@ export function validateOpenedEntries(directory, header) {
     const expected = `postgres://${role}:${values[password].trim()}@postgres:5432/synveda\n`;
     if (values[name] !== expected) refuse(`custody entry ${name} does not match its role credential`);
   }
-  if (!header.database.kek_refs.includes(values.synveda_kms_key_ref.trim())) {
-    refuse("custody KEK reference is not one the backed-up database names");
+  if (header.database.kek_refs[0] !== values.synveda_kms_key_ref.trim()) {
+    refuse("custody KEK reference is not the one the sealed database named");
   }
-  if (header.database.kek_refs.length !== 1) {
-    refuse("the backed-up database names more than one KEK reference; complete KEK replacement before this generation");
-  }
+  if (entryDigest(values) !== header.entry_digest) refuse("opened custody entries do not match their generation header");
   return values;
 }
 
@@ -429,30 +620,80 @@ export function validateMark(mark, header) {
   return mark;
 }
 
-/** Decides one restore target, or refuses before any target state changes. */
-export function plan({ header, info, listing, verifyReport, target, mark }) {
-  requireRepositoryAvailable(info);
-  const database = selectedDatabase(info);
-  if (database["system-id"] !== header.database.system_identifier) refuse("repository belongs to another PostgreSQL cluster");
-  if (database.version !== String(Math.floor(header.database.server_version_num / 10000))) {
-    refuse("repository PostgreSQL major differs from the custody set");
+const markTarget = (target) => /^name:([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)$/.exec(target ?? "")?.[1];
+
+/** The newest backup bound to this generation that ends before the target. */
+export function selectBackup({ header, name, info, target, mark, generations }) {
+  requireSameCluster(info, header.database.system_identifier);
+  const ceremony = lsnValue(header.ceremony_lsn);
+  // A later generation's ceremony began before its first bound backup, so
+  // either record proves where this generation's entries stop applying.
+  const boundaries = [
+    ...generations.filter((other) => other.name !== name).map((other) => lsnValue(other.header.ceremony_lsn)),
+    ...fullBackups(info)
+      .filter((entry) => !isUnbound(entry) && boundGeneration(entry) !== name)
+      .map((entry) => lsnValue(summarize(entry).start_lsn)),
+  ].filter((position) => position > ceremony);
+  let limit;
+  if (target === "latest") {
+    if (boundaries.length > 0) refuse("a later custody generation exists; restore latest with the newest generation");
+  } else {
+    const markName = markTarget(target);
+    if (!markName || !mark || mark.name !== markName) refuse("recovery target must be latest or name:<recorded mark>", 64);
+    validateMark(mark, header);
+    limit = lsnValue(mark.lsn);
+    if (boundaries.some((position) => limit >= position)) {
+      refuse("the restore mark is at or past a later generation's ceremony; restore it with that generation");
+    }
   }
-  const backup = backupSummary(info, header.backup.label);
-  if (JSON.stringify(backup) !== JSON.stringify(header.backup)) refuse("recorded backup set changed in the repository");
-  const archive = archiveRange(info);
-  if (archive.id !== header.archive_id) refuse("repository archive history differs from the custody set");
-  requireVerified(verifyReport);
+  const eligible = boundBackups(info, name)
+    .map((entry) => ({ entry, summary: summarize(entry) }))
+    .filter(({ summary }) => limit === undefined || lsnValue(summary.stop_lsn) <= limit);
+  if (eligible.length === 0) {
+    refuse(limit === undefined
+      ? "no backup in the repository is bound to this custody generation"
+      : "no backup bound to this custody generation ends before the restore mark");
+  }
+  return eligible[eligible.length - 1];
+}
+
+/** The selected backup once its binding and images match; needs no repository read beyond info. */
+function selectBoundBackup({ kek, images, ...selection }) {
+  const { entry, summary } = selectBackup(selection);
+  const facts = requireBinding(entry, summary, kek);
+  if (facts.postgres_image !== images.postgres) {
+    refuse("selected PostgreSQL image differs from the image that took this backup");
+  }
+  if (facts.product_image !== images.product) {
+    refuse("selected product image differs from the image bound to this backup; restore first, then upgrade");
+  }
+  if (selectedDatabase(selection.info).version !== String(Math.floor(Number(facts.server_version_num) / 10000))) {
+    refuse("repository PostgreSQL major differs from the backup binding");
+  }
+  return summary;
+}
+
+/** Decides one restore target, or refuses before any target state changes. */
+export function plan({ set, listing, verifyReport, ...inputs }) {
+  const summary = selectBoundBackup(inputs);
+  if (summary.label !== set) refuse("the verified backup set is not the one selection chose");
+  const { info, target, mark } = inputs;
+  requireVerified(verifyReport, set);
   const names = listedSegments(listing);
   if (target === "latest") {
-    requireContiguous(names, backup.start_wal, archive.max);
-    return { set: backup.label, type: "default", target: "", through_wal: archive.max };
+    const archive = archiveRange(info);
+    requireContiguous(names, summary.start_wal, archive.max);
+    return { set, type: "default", target: "", through_wal: archive.max };
   }
-  const name = /^name:([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)$/.exec(target ?? "")?.[1];
-  if (!name || !mark || mark.name !== name) refuse("recovery target must be latest or name:<recorded mark>", 64);
-  validateMark(mark, header);
-  if (lsnValue(mark.lsn) < lsnValue(backup.stop_lsn)) refuse("restore mark precedes the end of the base backup");
-  requireContiguous(names, backup.start_wal, mark.wal);
-  return { set: backup.label, type: "name", target: name, through_wal: mark.wal };
+  requireContiguous(names, summary.start_wal, mark.wal);
+  return { set, type: "name", target: mark.name, through_wal: mark.wal };
+}
+
+/** Requires replay to have reached the last WAL segment the plan needs. */
+export function requireReplayReached(throughWal, replayLsn) {
+  if (Number(lsnValue(replayLsn) >> 24n) < segment(throughWal).number) {
+    refuse(`restored PostgreSQL replayed WAL only to ${replayLsn}; an archived segment before the target was unreadable`);
+  }
 }
 
 // ── Shell adapters ─────────────────────────────────────────────────────────
@@ -502,37 +743,112 @@ function readJson(path, limit = 64 * 1024) {
   return value;
 }
 
+const readInfo = (path) => parseInfo(readBounded(path, 4 * 1024 * 1024));
+
+/** Every sealed generation in a custody root, by its clear binding record. */
+function readGenerations(root, project) {
+  let names;
+  try {
+    names = readdirSync(root, { withFileTypes: true });
+  } catch {
+    refuse("custody root was unavailable");
+  }
+  return names
+    .filter((entry) => entry.isDirectory() && IDENTIFIER.test(entry.name))
+    .map((entry) => {
+      const path = `${root}/${entry.name}/binding.json`;
+      if (!existsSync(path)) refuse(`custody generation ${entry.name} has no binding record`);
+      const record = readJson(path, 16 * 1024);
+      if (record?.format !== HEADER_FORMAT) {
+        refuse(`custody generation ${entry.name} uses a retired format; move it out of the custody root`);
+      }
+      const header = validateGenerationHeader(record, { project, generation: entry.name });
+      return { header, name: generationName(header) };
+    });
+}
+
+function projectEntries(values) {
+  return currentEntries(values["secret-dir"], readPgbackrestConfig(values.config, values.ca === "true"));
+}
+
 function stageSecrets(args) {
   const values = argumentsFor(args, ["secret-dir", "config", "ca", "output-dir"]);
-  const options = readPgbackrestConfig(values.config, values.ca === "true");
   if (readdirSync(values["output-dir"]).length !== 0) refuse("custody staging directory must be empty", 73);
-  for (const name of SECRET_SOURCES) {
-    writeNew(`${values["output-dir"]}/${name}`, privateEntry(values["secret-dir"], name));
+  for (const [name, value] of Object.entries(projectEntries(values))) {
+    writeNew(`${values["output-dir"]}/${name}`, value);
   }
-  writeNew(`${values["output-dir"]}/pgbackrest_cipher_pass`, `${options.get("repo1-cipher-pass")}\n`);
   console.log("PITR custody entries staged");
 }
 
-function binding(args) {
+function sealHeader(args) {
   const values = argumentsFor(args, [
-    "info", "metadata", "config", "ca", "project", "backup-id", "tenant-id",
-    "postgres-image", "product-image", "custodian", "created-at", "output",
+    "info", "metadata", "config", "ca", "secret-dir", "custody-root", "project", "generation",
+    "tenant-id", "custodian", "created-at", "ceremony-lsn", "output",
   ]);
   const caPresent = values.ca === "true";
-  const header = buildHeader({
-    info: parseInfo(readBounded(values.info, 4 * 1024 * 1024)),
+  const options = readPgbackrestConfig(values.config, caPresent);
+  const header = buildGenerationHeader({
+    info: readInfo(values.info),
     metadata: parseMetadata(readBounded(values.metadata, 8192)),
-    options: readPgbackrestConfig(values.config, caPresent),
+    options,
     caPresent,
     createdAt: values["created-at"],
+    ceremonyLsn: values["ceremony-lsn"],
+    entries: currentEntries(values["secret-dir"], options),
     values: {
-      project: values.project, backupId: values["backup-id"], tenantId: values["tenant-id"],
-      postgresImage: values["postgres-image"], productImage: values["product-image"],
+      project: values.project, generation: values.generation, tenantId: values["tenant-id"],
       custodian: values.custodian,
     },
   });
+  requireNewGeneration(readGenerations(values["custody-root"], values.project), header);
   writeNew(values.output, serialize(header));
-  console.log(`PITR custody header bound to backup ${header.backup.label}`);
+  console.log(`PITR custody generation ${header.generation} header built at ${header.ceremony_lsn}`);
+}
+
+/** The seal's refusals that need no backup, run before writers stop. */
+function sealCheck(args) {
+  const values = argumentsFor(args, ["metadata", "secret-dir", "config", "ca", "custody-root", "project", "generation"]);
+  requireGenerationName(values.project, values.generation);
+  const entries = projectEntries(values);
+  requireEscrowedKekRef(parseMetadata(readBounded(values.metadata, 8192)), entries);
+  requireNewGeneration(readGenerations(values["custody-root"], values.project), {
+    generation: values.generation, entry_digest: entryDigest(entries),
+  });
+}
+
+function generationCheck(args) {
+  const values = argumentsFor(args, ["custody-root", "secret-dir", "config", "ca", "project"]);
+  const newest = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), projectEntries(values));
+  process.stdout.write(`${newest.header.generation}\n`);
+}
+
+function markCheck(args) {
+  const values = argumentsFor(args, ["custody-root", "secret-dir", "config", "ca", "project", "info"]);
+  requireMarkable({
+    generations: readGenerations(values["custody-root"], values.project),
+    entries: projectEntries(values),
+    info: readInfo(values.info),
+  });
+}
+
+function backupBinding(args) {
+  const values = argumentsFor(args, [
+    "custody-root", "info", "since-lsn", "metadata", "secret-dir", "config", "ca",
+    "project", "postgres-image", "product-image",
+  ]);
+  const entries = projectEntries(values);
+  const generation = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), entries);
+  const info = readInfo(values.info);
+  requireSameCluster(info, generation.header.database.system_identifier);
+  const summary = newBackup(info, values["since-lsn"]);
+  const facts = bindingFacts({
+    generation: generation.name,
+    metadata: parseMetadata(readBounded(values.metadata, 8192)),
+    productImage: values["product-image"],
+    postgresImage: values["postgres-image"],
+  });
+  const options = bindingAnnotations(facts, summary, entries.synveda_kms_key).map((annotation) => `--annotation=${annotation}`);
+  process.stdout.write(`${[summary.label, ...options].join(" ")}\n`);
 }
 
 function markRecord(args) {
@@ -547,60 +863,102 @@ function markRecord(args) {
   console.log(`restore mark ${values.name} recorded at ${values.lsn}`);
 }
 
-function restorePlan(args) {
-  const values = argumentsFor(args, [
-    "opened-dir", "info", "verify", "listing", "config", "ca", "target", "marks-dir",
-    "project", "backup-id", "tenant-id", "postgres-image", "product-image",
-  ]);
-  const header = validateHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024), {
-    project: values.project, backupId: values["backup-id"], tenantId: values["tenant-id"],
-    postgresImage: values["postgres-image"], productImage: values["product-image"],
+const RESTORE_INPUTS = [
+  "opened-dir", "custody-root", "info", "target", "marks-dir", "project", "generation", "tenant-id",
+  "config", "ca", "postgres-image", "product-image",
+];
+
+/** The opened generation and everything selection reads, validated. */
+function restoreInputs(values) {
+  const header = validateGenerationHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024), {
+    project: values.project, tenantId: values["tenant-id"], generation: values.generation,
   });
-  const secrets = validateOpenedEntries(values["opened-dir"], header);
-  const caPresent = values.ca === "true";
-  requireSameRepository(header, readPgbackrestConfig(values.config, caPresent), caPresent, secrets.pgbackrest_cipher_pass);
-  const markName = /^name:(.+)$/.exec(values.target)?.[1];
-  if (markName && IDENTIFIER.test(markName) && !existsSync(`${values["marks-dir"]}/${markName}.json`)) {
+  const generations = readGenerations(values["custody-root"], values.project);
+  const name = generationName(header);
+  const bound = generations.find((generation) => generation.header.generation === values.generation);
+  if (!bound) refuse(`custody generation ${values.generation} has no binding record in the custody root`);
+  if (bound.name !== name) refuse("the generation's binding record differs from its sealed header");
+  const markName = markTarget(values.target);
+  if (markName && !existsSync(`${values["marks-dir"]}/${markName}.json`)) {
     refuse(`restore mark ${markName} is not recorded; list the marks root and choose a recorded mark`, 64);
   }
-  const mark = markName && IDENTIFIER.test(markName)
-    ? readJson(`${values["marks-dir"]}/${markName}.json`)
-    : undefined;
-  const decided = plan({
+  return {
     header,
-    info: parseInfo(readBounded(values.info, 4 * 1024 * 1024)),
+    name,
+    generations,
+    info: readInfo(values.info),
+    target: values.target,
+    mark: markName ? readJson(`${values["marks-dir"]}/${markName}.json`) : undefined,
+  };
+}
+
+/** Selection inputs plus the opened entries, checked against the repository configuration. */
+function boundRestoreInputs(values) {
+  const inputs = restoreInputs(values);
+  const secrets = validateOpenedEntries(values["opened-dir"], inputs.header);
+  const caPresent = values.ca === "true";
+  requireSameRepository(inputs.header, readPgbackrestConfig(values.config, caPresent), caPresent, secrets.pgbackrest_cipher_pass);
+  return {
+    ...inputs,
+    kek: secrets.synveda_kms_key,
+    images: { postgres: values["postgres-image"], product: values["product-image"] },
+  };
+}
+
+// Selection proves the binding, images and repository before the long verify.
+function restoreSelection(args) {
+  const inputs = boundRestoreInputs(argumentsFor(args, RESTORE_INPUTS));
+  process.stdout.write(`${selectBoundBackup(inputs).label}\n`);
+}
+
+function restorePlan(args) {
+  const values = argumentsFor(args, [...RESTORE_INPUTS, "set", "verify", "listing"]);
+  const decided = plan({
+    ...boundRestoreInputs(values),
+    set: values.set,
     listing: readBounded(values.listing, MAX_LISTING_BYTES),
     verifyReport: readBounded(values.verify, 1024 * 1024),
-    target: values.target,
-    mark,
   });
   process.stdout.write(`${decided.set}|${decided.type}|${decided.target}|${decided.through_wal}\n`);
 }
 
-export const RESTORED_FORMAT = "synveda-pitr-restored-v1";
+function replayCheck(args) {
+  const values = argumentsFor(args, ["through", "replay"]);
+  requireReplayReached(values.through, values.replay);
+}
+
+export const RESTORED_FORMAT = "synveda-pitr-restored-v2";
 
 function sameStorage(left, right) {
   return left.endpoint === right.endpoint && left.bucket === right.bucket && left.path === right.path;
 }
 
+const RESTORED_KEYS = {
+  // Projects restored before custody generations keep their marker.
+  "synveda-pitr-restored-v1": ["format", "source_project", "backup_id", "repository", "restored_at"],
+  [RESTORED_FORMAT]: ["format", "source_project", "generation", "backup_label", "repository", "restored_at"],
+};
+
 /** Refuses archiving from a restored project into the repository it came from. */
 export function requireOwnRepository(marker, options) {
-  exactKeys(marker, ["format", "source_project", "backup_id", "repository", "restored_at"], "restore marker");
-  if (marker.format !== RESTORED_FORMAT) refuse("restore marker was refused");
+  if (!Object.hasOwn(RESTORED_KEYS, marker?.format ?? "")) refuse("restore marker format was refused");
+  exactKeys(marker, RESTORED_KEYS[marker.format], "restore marker");
   if (sameStorage(marker.repository, repositoryLocator(options, false))) {
     refuse(`this project was restored from ${marker.source_project}; give it its own repository path before archiving`);
   }
 }
 
 function restoredMarker(args) {
-  const values = argumentsFor(args, ["opened-dir", "restored-at", "output"]);
-  const header = readJson(`${values["opened-dir"]}/header.json`, 16 * 1024);
+  const values = argumentsFor(args, ["opened-dir", "backup-label", "restored-at", "output"]);
+  const header = validateGenerationHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024));
   if (!UTC_SECOND.test(values["restored-at"])) refuse("restore time was refused");
+  if (!LABEL.test(values["backup-label"])) refuse("backup label was refused");
   const { endpoint, bucket, path } = header.repository;
   writeNew(values.output, serialize({
     format: RESTORED_FORMAT,
     source_project: header.source_project,
-    backup_id: header.backup_id,
+    generation: header.generation,
+    backup_label: values["backup-label"],
     repository: { endpoint, bucket, path },
     restored_at: values["restored-at"],
   }));
@@ -613,7 +971,7 @@ function archiveGuard(args) {
 
 function repositoryCheck(args) {
   const values = argumentsFor(args, ["info"]);
-  const stanza = parseInfo(readBounded(values.info, 4 * 1024 * 1024));
+  const stanza = readInfo(values.info);
   requireRepositoryAvailable(stanza);
   process.stdout.write(`${archiveRange(stanza).id}\n`);
 }
@@ -622,9 +980,15 @@ function main(argv) {
   const [action, ...args] = argv;
   const actions = {
     "stage-secrets": stageSecrets,
-    binding,
+    "seal-check": sealCheck,
+    "seal-header": sealHeader,
+    "generation-check": generationCheck,
+    "mark-check": markCheck,
+    "backup-binding": backupBinding,
     mark: markRecord,
+    select: restoreSelection,
     plan: restorePlan,
+    "replay-check": replayCheck,
     "repository-check": repositoryCheck,
     "restored-marker": restoredMarker,
     "archive-guard": archiveGuard,

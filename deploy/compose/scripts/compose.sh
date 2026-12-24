@@ -8,13 +8,13 @@ LC_ALL=C
 export LC_ALL
 
 usage() {
-    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant COMMAND...|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
+    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant COMMAND...|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
     exit 64
 }
 
 action=${1:-}
 case "$action" in
-    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
+    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
     *) usage ;;
 esac
 shift
@@ -99,7 +99,7 @@ observability_profile=false
 apalis_profile=false
 lifecycle_default_timeout=900
 if [ "$action" = acceptance ] || [ "$action" = backup ] || \
-    [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ] || \
+    [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ] || \
     [ "$action" = restore-smoke ] || [ "$action" = upgrade-smoke ]; then
     lifecycle_default_timeout=3600
 fi
@@ -137,7 +137,7 @@ if [ "${NODE_OPTIONS+x}" = x ] || [ "${NODE_EXTRA_CA_CERTS+x}" = x ] || \
 fi
 case "$runtime:$action:$ambient_node_trust" in
     reference:config:true|reference:up:true|reference:acceptance:true|reference:smoke:true|\
-    reference:backup:true|reference:pitr-backup:true|reference:pitr-mark:true|reference:pitr-restore:true|\
+    reference:backup:true|reference:pitr-seal:true|reference:pitr-backup:true|reference:pitr-mark:true|reference:pitr-restore:true|\
     reference:kek-rewrap:true|reference:tenant:true|\
     reference:restore-smoke:true|reference:upgrade-smoke:true|\
     reference:restart-gateway:true)
@@ -482,7 +482,7 @@ if [ "$pitr_enabled" = true ] && [ "$postgres_mode" != bundled ]; then
     exit 64
 fi
 case "$action:$pitr_enabled" in
-    pitr-backup:false|pitr-mark:false|pitr-restore:false)
+    pitr-seal:false|pitr-backup:false|pitr-mark:false|pitr-restore:false)
         echo "compose: $action requires SYNVEDA_PITR_ENABLED=true" >&2
         exit 64
         ;;
@@ -534,7 +534,7 @@ if { [ "$action" = backup ] || [ "$action" = restore-smoke ]; } && \
     echo "compose: logical recovery currently requires bundled PostgreSQL and bundled OIDC" >&2
     exit 69
 fi
-if { [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ]; } && \
+if { [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ]; } && \
     [ "$oidc_mode" != bundled ]; then
     echo "compose: PITR custody currently requires the bundled OIDC provider in the same cluster" >&2
     exit 69
@@ -550,7 +550,7 @@ if [ "$apalis_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|pitr-backup|smoke|down|reset) ;;
+        config|up|acceptance|pitr-seal|pitr-backup|smoke|down|reset) ;;
         *)
             echo "compose: experimental Apalis is unavailable for this lifecycle action" >&2
             exit 69
@@ -570,7 +570,7 @@ if [ "$browser_acceptance_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|down|reset) ;;
+        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|down|reset) ;;
         *)
             echo "compose: browser acceptance is unavailable for this lifecycle action" >&2
             exit 64
@@ -769,10 +769,11 @@ pitr_custody_dir=
 pitr_mark_root=
 pitr_mark_name=
 pitr_target=
+custody_generation=
 custody_key_file=
 custodian=
-if [ "$action" = pitr-backup ] || [ "$action" = pitr-mark ] || \
-    [ "$action" = pitr-restore ]; then
+if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
+    [ "$action" = pitr-mark ] || [ "$action" = pitr-restore ]; then
     pitr_source_project=$project
     if [ "$action" = pitr-restore ]; then
         pitr_source_project=${SYNVEDA_RESTORE_SOURCE_PROJECT:-}
@@ -801,15 +802,14 @@ if [ "$action" = pitr-backup ] || [ "$action" = pitr-mark ] || \
                 exit 64
             }
             ;;
-        pitr-backup) backup_id=${SYNVEDA_BACKUP_ID:-$(date -u '+%Y%m%d-%H%M%S')} ;;
-        pitr-restore) backup_id=${SYNVEDA_BACKUP_ID:-} ;;
+        pitr-seal|pitr-restore)
+            custody_generation=${SYNVEDA_CUSTODY_GENERATION:-}
+            valid_recovery_identifier "$custody_generation" || {
+                echo "compose: $action requires SYNVEDA_CUSTODY_GENERATION matching [a-z0-9][a-z0-9-]{0,63}" >&2
+                exit 64
+            }
+            ;;
     esac
-    if [ "$action" != pitr-mark ]; then
-        valid_recovery_identifier "$backup_id" || {
-            echo "compose: backup id was refused" >&2
-            exit 64
-        }
-    fi
     if [ "$action" = pitr-restore ]; then
         [ "$pitr_source_project" != "$project" ] || {
             echo "compose: restore target must differ from the backup source project" >&2
@@ -829,8 +829,8 @@ if [ "$action" = pitr-backup ] || [ "$action" = pitr-mark ] || \
                 exit 64
                 ;;
         esac
-        [ "${SYNVEDA_CONFIRM_RESTORE:-}" = "$pitr_source_project:$backup_id:$project" ] || {
-            echo "compose: pitr-restore requires SYNVEDA_CONFIRM_RESTORE=$pitr_source_project:$backup_id:$project" >&2
+        [ "${SYNVEDA_CONFIRM_RESTORE:-}" = "$pitr_source_project:$custody_generation:$project" ] || {
+            echo "compose: pitr-restore requires SYNVEDA_CONFIRM_RESTORE=$pitr_source_project:$custody_generation:$project" >&2
             exit 64
         }
     fi
@@ -861,7 +861,7 @@ if [ "$action" = pitr-backup ] || [ "$action" = pitr-mark ] || \
                 ;;
         esac
     done
-    if [ "$action" != pitr-mark ]; then
+    if [ -n "$custody_generation" ]; then
         custody_key_file=${SYNVEDA_RECOVERY_CUSTODY_KEY_FILE:-}
         case "$custody_key_file" in
             /*) ;;
@@ -877,12 +877,12 @@ if [ "$action" = pitr-backup ] || [ "$action" = pitr-mark ] || \
                 ;;
         esac
     fi
-    if [ "$action" = pitr-backup ]; then
+    if [ "$action" = pitr-seal ]; then
         custodian=${SYNVEDA_RECOVERY_CUSTODIAN:-}
         case "$custodian" in
             [A-Za-z0-9]*) ;;
             *)
-                echo "compose: pitr-backup requires SYNVEDA_RECOVERY_CUSTODIAN naming the custody holder" >&2
+                echo "compose: pitr-seal requires SYNVEDA_RECOVERY_CUSTODIAN naming the custody holder" >&2
                 exit 64
                 ;;
         esac
@@ -915,7 +915,7 @@ if [ "$browser_acceptance_profile" = true ]; then
 fi
 
 case "$action" in
-    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset)
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset)
         # Hold one exact-project exclusion across authority-file generation and
         # every Docker mutation. Child generators verify and borrow this lock.
         # shellcheck source=deploy/compose/scripts/project-lock.sh
@@ -926,10 +926,7 @@ case "$action" in
         buildx_config_dir=
         restore_wrong_key_file=
         recovery_secret_install_temp=
-        pitr_work_dir=
-        pitr_entries_stage=
-        pitr_header_stage=
-        pitr_opened_stage=
+        pitr_run_stage=
         docker_mutation_uncertain=false
         docker_mutation_phase=
         compose_signal() {
@@ -988,13 +985,9 @@ compose_cleanup() {
                 ! rm -f -- "$recovery_secret_install_temp" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
-            for pitr_private_stage in "$pitr_work_dir" "$pitr_entries_stage" \
-                "$pitr_header_stage" "$pitr_opened_stage"; do
-                [ -n "$pitr_private_stage" ] || continue
-                if ! rm -rf -- "$pitr_private_stage" 2>/dev/null; then
-                    [ "$cleanup_status" -ne 0 ] || cleanup_status=70
-                fi
-            done
+            if [ -n "$pitr_run_stage" ] && ! rm -rf -- "$pitr_run_stage" 2>/dev/null; then
+                [ "$cleanup_status" -ne 0 ] || cleanup_status=70
+            fi
             if [ -n "$bounded_capture_file" ] && \
                 ! rm -f -- "$bounded_capture_file" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
@@ -1443,10 +1436,10 @@ if [ "$action" = resolver-check ]; then
     exit 0
 fi
 case "$action" in
-    up|acceptance|backup|pitr-backup|pitr-mark|upgrade-smoke|smoke|restart-gateway) run_hosts_ownership_preflight ;;
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|upgrade-smoke|smoke|restart-gateway) run_hosts_ownership_preflight ;;
 esac
 case "$action" in
-    up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
 esac
 # Teardown on another daemon would leave the kept state unguarded; refusing
 # keeps the lock, recorded again for the original endpoint.
@@ -1995,10 +1988,10 @@ if [ "$tenant_service" = tenant-archive ]; then
 fi
 
 if [ -n "$pitr_source_project" ]; then
-    if [ "$action" != pitr-mark ]; then
-        pitr_custody_root=$(canonical_pitr_root \
-            "$pitr_custody_root" "$default_pitr_custody_root" pitr-custody pitr-backup)
-        pitr_custody_dir=$pitr_custody_root/$backup_id
+    pitr_custody_root=$(canonical_pitr_root \
+        "$pitr_custody_root" "$default_pitr_custody_root" pitr-custody pitr-seal)
+    if [ -n "$custody_generation" ]; then
+        pitr_custody_dir=$pitr_custody_root/$custody_generation
     fi
     if [ "$action" = pitr-mark ] || \
         { [ "$action" = pitr-restore ] && [ "$pitr_target" != latest ]; }; then
@@ -2121,7 +2114,7 @@ if [ "$runtime" = reference ]; then
     require_private_file "$secret_dir/tls_cert" tls_cert
     require_private_file "$secret_dir/tls_key" tls_key
     case "$action" in
-        config|up|acceptance|backup|pitr-backup|pitr-mark|pitr-restore|restore-smoke|upgrade-smoke|smoke|restart-gateway)
+        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|restore-smoke|upgrade-smoke|smoke|restart-gateway)
             set_remaining_lifecycle_seconds
             set -- "$script_dir/check-tls-inputs.mjs" \
                 --cert-file "$secret_dir/tls_cert" \
@@ -2773,7 +2766,7 @@ fi
 if [ "$action" = restore-smoke ]; then
     set -- "$@" -f "$compose_dir/compose.restore.yaml"
 fi
-if [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ]; then
+if [ "$action" = pitr-seal ] || [ "$action" = pitr-restore ]; then
     set -- "$@" -f "$compose_dir/compose.recovery-custody.yaml"
 fi
 if [ "$action" = kek-rewrap ]; then
@@ -3142,16 +3135,28 @@ run_product_acceptance() {
 run_pitr_pgbackrest() {
     pitr_command=$1
     shift
-    # The bundled cluster's only administrator is synveda_owner; pgBackRest
-    # would otherwise connect as a nonexistent postgres role.
     set -- "$docker_bin" "$@" exec -T -u postgres postgres pgbackrest \
-        --config=/var/run/postgresql/pgbackrest.conf --stanza=synveda \
-        --pg1-path=/var/lib/postgresql/data --pg1-user=synveda_owner --repo1-type=s3 \
+        --config=/var/run/postgresql/pgbackrest.conf --stanza=synveda --repo1-type=s3 \
         --repo1-cipher-type=aes-256-cbc --repo1-storage-verify-tls=y \
         --log-level-file=off
-    if [ "$pitr_command" = backup ]; then
-        set -- "$@" --start-fast --no-expire-auto --type=full
-    fi
+    case "$pitr_command" in
+        stanza-create|check|backup)
+            # The bundled cluster's only administrator is synveda_owner; pgBackRest
+            # would otherwise connect as a nonexistent postgres role.
+            set -- "$@" --pg1-path=/var/lib/postgresql/data --pg1-user=synveda_owner
+            ;;
+    esac
+    case "$pitr_command" in
+        backup) set -- "$@" --start-fast --no-expire-auto --type=full ;;
+        info) set -- "$@" --log-level-console=off --log-level-stderr=error --output=json ;;
+        annotate)
+            set -f
+            # The planner emits whitespace-free --annotation options.
+            # shellcheck disable=SC2086
+            set -- "$@" --repo=1 --set="$pitr_bound_label" $pitr_annotation_options
+            set +f
+            ;;
+    esac
     run_bounded "$lifecycle_timeout" "$@" "$pitr_command"
 }
 
@@ -3512,6 +3517,11 @@ publish_recovery_directory() {
     rmdir -- "$publish_stage" || return 73
 }
 
+stop_backup_writers() {
+    run_bounded 230 "$docker_bin" "$@" \
+        stop --timeout 210 gateway worker keycloak-realm-convergence keycloak
+}
+
 resume_backup_writers() {
     run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
         up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
@@ -3586,13 +3596,20 @@ run_restore_smoke() {
     docker_mutation_phase=
 }
 
-pitr_new_stage() {
-    pitr_stage_created=$(mktemp -d "$lifecycle_temp_root/synveda-pitr-$1.XXXXXX") || {
-        echo "compose: PITR $1 staging could not be created" >&2
-        exit 70
-    }
-    chmod 700 "$pitr_stage_created" || exit 70
-    require_private_directory "$pitr_stage_created" "pitr-$1"
+# Every plaintext stage of a run lives under one private root, which cleanup
+# removes whole.
+pitr_stage() {
+    if [ -z "$pitr_run_stage" ]; then
+        pitr_run_stage=$(mktemp -d "$lifecycle_temp_root/synveda-pitr.XXXXXX") || {
+            echo "compose: PITR staging could not be created" >&2
+            exit 70
+        }
+        chmod 700 "$pitr_run_stage" || exit 70
+        require_private_directory "$pitr_run_stage" pitr-staging
+    fi
+    pitr_stage_path=$pitr_run_stage/$1
+    [ -d "$pitr_stage_path" ] || mkdir -m 700 -- "$pitr_stage_path" || exit 70
+    require_private_directory "$pitr_stage_path" "pitr-$1"
 }
 
 pitr_owner_query() {
@@ -3616,40 +3633,45 @@ union all select 'kek_refs=' || coalesce((select string_agg(distinct kek_ref, ',
 union all select 'deployment_key_generations=' || (select count(*) from deployment_keys)
 union all select 'tenant_key_generations=' || (select count(*) from tenant_keys)"
 
-seal_pitr_custody() {
-    pitr_new_stage work
-    pitr_work_dir=$pitr_stage_created
-    pitr_new_stage entries
-    pitr_entries_stage=$pitr_stage_created
-    pitr_new_stage header
-    pitr_header_stage=$pitr_stage_created
-    pitr_new_stage opened
-    pitr_opened_stage=$pitr_stage_created
-    run_bounded 120 "$docker_bin" "$@" exec -T -u postgres postgres pgbackrest \
-        --config=/var/run/postgresql/pgbackrest.conf --stanza=synveda --repo1-type=s3 \
-        --repo1-cipher-type=aes-256-cbc --repo1-storage-verify-tls=y \
-        --log-level-file=off --log-level-console=off --log-level-stderr=error \
-        --output=json info > "$pitr_work_dir/info.json"
-    run_bounded 120 "$docker_bin" "$@" exec -T -u postgres postgres psql -X -qAt \
-        -v ON_ERROR_STOP=1 -U synveda_owner -d synveda -c "$pitr_metadata_sql" \
-        > "$pitr_work_dir/metadata"
-    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" binding \
+create_pitr_restore_point() {
+    pitr_restore_point_name=$1
+    shift
+    pitr_owner_query postgres \
+        "select lsn::text || '|' || pg_walfile_name(lsn) from (select pg_create_restore_point('$pitr_restore_point_name') as lsn) point" "$@"
+    pitr_point_lsn=${bounded_output%%|*}
+    pitr_point_wal=${bounded_output#*|}
+}
+
+capture_pitr_metadata() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    pitr_owner_query synveda "$pitr_metadata_sql" "$@"
+    printf '%s\n' "$bounded_output" > "$pitr_work_dir/metadata" || exit 70
+}
+
+take_pitr_base_backup() {
+    run_pitr_pgbackrest backup "$@"
+    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/info.json"
+}
+
+seal_pitr_generation() {
+    pitr_stage entries
+    pitr_entries_stage=$pitr_stage_path
+    pitr_stage header
+    pitr_header_stage=$pitr_stage_path
+    pitr_stage opened
+    pitr_opened_stage=$pitr_stage_path
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" seal-header \
         --info "$pitr_work_dir/info.json" --metadata "$pitr_work_dir/metadata" \
-        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --project "$project" \
-        --backup-id "$backup_id" --tenant-id "$bootstrap_tenant_id" \
-        --postgres-image "$postgres_image" --product-image "$product_image" \
+        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --secret-dir "$secret_dir" \
+        --custody-root "$pitr_custody_root" --project "$project" \
+        --generation "$custody_generation" --tenant-id "$bootstrap_tenant_id" \
         --custodian "$custodian" --created-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-        --output "$pitr_header_stage/header.json"
+        --ceremony-lsn "$pitr_ceremony_lsn" --output "$pitr_header_stage/header.json"
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" stage-secrets \
         --secret-dir "$secret_dir" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
         --output-dir "$pitr_entries_stage"
-    prepare_default_recovery_root \
-        "$pitr_custody_root" pitr-custody "$default_pitr_custody_root"
-    [ ! -e "$pitr_custody_dir" ] && [ ! -L "$pitr_custody_dir" ] || {
-        echo "compose: backup id already exists; recovery sets are never overwritten" >&2
-        exit 73
-    }
-    pitr_custody_stage=$(mktemp -d "$pitr_custody_root/.${backup_id}.XXXXXX") || {
+    pitr_custody_stage=$(mktemp -d "$pitr_custody_root/.${custody_generation}.XXXXXX") || {
         echo "compose: PITR custody staging directory could not be created" >&2
         exit 73
     }
@@ -3681,6 +3703,22 @@ seal_pitr_custody() {
         binding.json custody.svrc || exit $?
 }
 
+# Binds the one backup that started at or after the given position to the
+# newest generation, without the custodian key.
+bind_pitr_backup() {
+    pitr_bind_since=$1
+    shift
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" backup-binding \
+        --custody-root "$pitr_custody_root" --info "$pitr_work_dir/info.json" \
+        --since-lsn "$pitr_bind_since" --metadata "$pitr_work_dir/metadata" \
+        --secret-dir "$secret_dir" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
+        --project "$project" --postgres-image "$postgres_image" \
+        --product-image "$product_image"
+    pitr_bound_label=${bounded_output%% *}
+    pitr_annotation_options=${bounded_output#* }
+    run_pitr_pgbackrest annotate "$@"
+}
+
 wait_for_pitr_archive() {
     pitr_wait_wal=$1
     shift
@@ -3709,16 +3747,22 @@ record_pitr_mark() {
         echo "compose: restore mark $pitr_mark_name already exists; choose a new name" >&2
         exit 73
     }
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/info.json"
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" mark-check \
+        --custody-root "$pitr_custody_root" --secret-dir "$secret_dir" \
+        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --project "$project" \
+        --info "$pitr_work_dir/info.json"
     pitr_owner_query postgres "select pg_is_in_recovery()" "$@"
     [ "$bounded_output" = f ] || {
         echo "compose: restore marks require the primary PostgreSQL" >&2
         exit 78
     }
-    pitr_owner_query postgres \
-        "select lsn::text || '|' || pg_walfile_name(lsn) from (select pg_create_restore_point('$pitr_mark_name') as lsn) mark" "$@"
+    create_pitr_restore_point "$pitr_mark_name" "$@"
     pitr_mark_created_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-    pitr_mark_lsn=${bounded_output%%|*}
-    pitr_mark_wal=${bounded_output#*|}
+    pitr_mark_lsn=$pitr_point_lsn
+    pitr_mark_wal=$pitr_point_wal
     pitr_owner_query postgres "select pg_switch_wal()" "$@"
     wait_for_pitr_archive "$pitr_mark_wal" "$@"
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" mark \
@@ -3744,11 +3788,23 @@ wait_for_pitr_promotion() {
     return 69
 }
 
+run_pitr_restore_planner() {
+    pitr_planner_action=$1
+    shift
+    capture_bounded_output 60 "$node_runner" "$script_dir/pitr-recovery.mjs" "$pitr_planner_action" \
+        --opened-dir "$pitr_opened_stage" --custody-root "$pitr_custody_root" \
+        --info "$pitr_work_dir/info.json" --target "$pitr_target" \
+        --marks-dir "$pitr_mark_root" --project "$pitr_source_project" \
+        --generation "$custody_generation" --tenant-id "$bootstrap_tenant_id" \
+        --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
+        --postgres-image "$postgres_image" --product-image "$product_image" "$@"
+}
+
 plan_pitr_restore() {
-    pitr_new_stage work
-    pitr_work_dir=$pitr_stage_created
-    pitr_new_stage opened
-    pitr_opened_stage=$pitr_stage_created
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    pitr_stage opened
+    pitr_opened_stage=$pitr_stage_path
     require_private_directory "$pitr_custody_dir" pitr-custody-generation
     require_private_file "$pitr_custody_dir/custody.svrc" pitr-custody-bundle
     SYNVEDA_CUSTODY_BUNDLE_DIR=$pitr_custody_dir
@@ -3760,11 +3816,13 @@ plan_pitr_restore() {
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
         repository-check --info "$pitr_work_dir/info.json"
     pitr_archive_id=$bounded_output
+    run_pitr_restore_planner select
+    pitr_selected_set=$bounded_output
     # Some corrupt objects fail verify outright; others leave exit status 0
     # and only a non-zero counter. Both refuse before restore.
     pitr_verify_status=0
     run_bounded 1800 "$docker_bin" "$@" run --rm --no-deps -T pitr-repository verify \
-        > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
+        "$pitr_selected_set" > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
     propagate_bounded_failure "$pitr_verify_status"
     [ "$pitr_verify_status" -eq 0 ] || {
         echo "compose: repository verification found corrupt or unreadable backup material" >&2
@@ -3772,13 +3830,8 @@ plan_pitr_restore() {
     }
     run_bounded 600 "$docker_bin" "$@" run --rm --no-deps -T pitr-repository \
         archive-list "$pitr_archive_id" > "$pitr_work_dir/listing.json"
-    capture_bounded_output 60 "$node_runner" "$script_dir/pitr-recovery.mjs" plan \
-        --opened-dir "$pitr_opened_stage" --info "$pitr_work_dir/info.json" \
-        --verify "$pitr_work_dir/verify.txt" --listing "$pitr_work_dir/listing.json" \
-        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --target "$pitr_target" \
-        --marks-dir "$pitr_mark_root" --project "$pitr_source_project" \
-        --backup-id "$backup_id" --tenant-id "$bootstrap_tenant_id" \
-        --postgres-image "$postgres_image" --product-image "$product_image"
+    run_pitr_restore_planner plan --set "$pitr_selected_set" \
+        --verify "$pitr_work_dir/verify.txt" --listing "$pitr_work_dir/listing.json"
     pitr_restore_plan=$bounded_output
     old_ifs=$IFS
     IFS='|'
@@ -3804,7 +3857,7 @@ run_pitr_restore() {
     # volume, credential change or restore marker.
     plan_pitr_restore "$@"
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" restored-marker \
-        --opened-dir "$pitr_opened_stage" \
+        --opened-dir "$pitr_opened_stage" --backup-label "$pitr_restore_set" \
         --restored-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --output "$pitr_restored_marker"
     recovery_secrets_dir=$pitr_opened_stage
     for pitr_entry in synveda_kms_key synveda_kms_key_ref \
@@ -3832,6 +3885,12 @@ run_pitr_restore() {
     run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
         up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" postgres
     wait_for_pitr_promotion "$@"
+    # A segment that cannot be fetched during replay ends a latest restore
+    # there and PostgreSQL promotes; only a named target makes PostgreSQL
+    # itself refuse that.
+    pitr_owner_query postgres "select coalesce(pg_last_wal_replay_lsn()::text, '0/0')" "$@"
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" replay-check \
+        --through "$pitr_restore_through" --replay "$bounded_output"
 
     # The physical copy carries the source roles and both databases. Rerun the
     # ordinary authority convergence, then prove lineage and forced RLS read-only
@@ -3939,9 +3998,7 @@ case "$action" in
         backup_status=0
         docker_mutation_uncertain=true
         docker_mutation_phase=compose-backup-writer-stop
-        run_bounded 230 "$docker_bin" "$@" \
-            stop --timeout 210 gateway worker keycloak-realm-convergence keycloak || \
-            backup_status=$?
+        stop_backup_writers "$@" || backup_status=$?
 
         if [ "$backup_status" -eq 0 ]; then
             docker_mutation_phase=compose-logical-backup
@@ -3997,29 +4054,79 @@ case "$action" in
         echo "database: $database_backup_dir"
         echo "recovery secrets: $recovery_secrets_dir"
         ;;
-    pitr-backup)
+    pitr-seal)
         [ ! -e "$pitr_custody_dir" ] && [ ! -L "$pitr_custody_dir" ] || {
-            echo "compose: backup id already exists; recovery sets are never overwritten" >&2
+            echo "compose: custody generation $custody_generation already exists; generations are never overwritten" >&2
             exit 73
         }
         prepare_asset_contract "$@"
         prove_assets_converged
         run_resolver_preflight
         run_runtime_smoke "$@"
+        prepare_default_recovery_root \
+            "$pitr_custody_root" pitr-custody "$default_pitr_custody_root"
+        capture_pitr_metadata "$@"
+        run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" seal-check \
+            --metadata "$pitr_work_dir/metadata" --secret-dir "$secret_dir" \
+            --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
+            --custody-root "$pitr_custody_root" --project "$project" \
+            --generation "$custody_generation"
         docker_mutation_uncertain=true
         docker_mutation_phase=compose-pitr-stanza
         run_pitr_pgbackrest stanza-create "$@"
         docker_mutation_phase=compose-pitr-check
         run_pitr_pgbackrest check "$@"
+        # Only the ceremony's own commits may fall between the generation's
+        # position and its first bound backup. A failure from here on leaves
+        # the writers stopped.
+        docker_mutation_phase=compose-pitr-writer-stop
+        stop_backup_writers "$@"
+        docker_mutation_phase=compose-pitr-ceremony
+        # The position holds a WAL record of its own, so ceremonies with no
+        # writes between them still order strictly.
+        create_pitr_restore_point synveda.ceremony "$@"
+        pitr_ceremony_lsn=$pitr_point_lsn
+        capture_pitr_metadata "$@"
         docker_mutation_phase=compose-pitr-base-backup
-        run_pitr_pgbackrest backup "$@"
+        take_pitr_base_backup "$@"
         docker_mutation_phase=compose-pitr-custody
-        seal_pitr_custody "$@"
+        seal_pitr_generation "$@"
+        docker_mutation_phase=compose-pitr-binding
+        bind_pitr_backup "$pitr_ceremony_lsn" "$@"
+        docker_mutation_phase=compose-pitr-writer-resume
+        resume_backup_writers "$@"
         docker_mutation_uncertain=false
         docker_mutation_phase=
-        echo "Compose S3 base backup and sealed custody generation $backup_id completed for $project"
-        echo "custody bundle: $pitr_custody_dir/custody.svrc"
-        echo "move the bundle to $custodian apart from the bucket; an independent restore must verify this generation"
+        prove_assets_converged
+        run_resolver_preflight
+        run_runtime_smoke "$@"
+        echo "custody generation $custody_generation sealed for $project at $pitr_ceremony_lsn; base backup $pitr_bound_label is bound to it"
+        echo "move $pitr_custody_dir/custody.svrc to $custodian apart from the bucket; binding.json stays for scheduled backups and marks, and every restore host needs it"
+        ;;
+    pitr-backup)
+        prepare_asset_contract "$@"
+        prove_assets_converged
+        run_resolver_preflight
+        run_runtime_smoke "$@"
+        # Refuses before any repository write when an escrowed entry changed
+        # outside a ceremony.
+        capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
+            generation-check --custody-root "$pitr_custody_root" --secret-dir "$secret_dir" \
+            --config "$pitr_config_file" --ca "$pitr_ca_enabled" --project "$project"
+        pitr_bound_generation=$bounded_output
+        docker_mutation_uncertain=true
+        docker_mutation_phase=compose-pitr-check
+        run_pitr_pgbackrest check "$@"
+        pitr_owner_query postgres "select pg_current_wal_lsn()::text" "$@"
+        pitr_backup_since=$bounded_output
+        capture_pitr_metadata "$@"
+        docker_mutation_phase=compose-pitr-base-backup
+        take_pitr_base_backup "$@"
+        docker_mutation_phase=compose-pitr-binding
+        bind_pitr_backup "$pitr_backup_since" "$@"
+        docker_mutation_uncertain=false
+        docker_mutation_phase=
+        echo "Compose S3 base backup $pitr_bound_label bound to custody generation $pitr_bound_generation for $project"
         ;;
     pitr-mark)
         prepare_asset_contract "$@"
@@ -4046,7 +4153,7 @@ case "$action" in
         prove_assets_converged
         run_resolver_preflight
         run_runtime_smoke "$@"
-        echo "KEK replacement completed for $project; take a new pitr-backup generation and keep the previous KEK with older generations"
+        echo "KEK replacement completed for $project; scheduled pitr-backup refuses until pitr-seal seals a generation for the new KEK; keep the previous KEK with older generations"
         ;;
     tenant)
         prepare_asset_contract "$@"
@@ -4098,7 +4205,7 @@ case "$action" in
         ;;
     pitr-restore)
         run_pitr_restore "$@"
-        echo "PITR restore passed for $project from $pitr_source_project/$backup_id at $pitr_target (backup $pitr_restore_set, WAL through $pitr_restore_through)"
+        echo "PITR restore passed for $project from $pitr_source_project/$custody_generation at $pitr_target (backup $pitr_restore_set, WAL through $pitr_restore_through)"
         echo "restored services remain private and running; reconcile identity and policy before admitting traffic"
         ;;
     restore-smoke)

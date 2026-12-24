@@ -573,12 +573,18 @@ OPS-5 / CPR-45 under Accepted ADR-0154 selects pgBackRest PITR for bundled
 Compose PostgreSQL 17, where one WAL stream covers both the product and
 Keycloak databases. The source lifecycle now has these pieces:
 
-- `pitr-backup` seals per-generation custody with a separate custodian key
-  (`synveda kms custody`, purpose `recovery.custody`).
-- `pitr-mark` records named restore points.
-- `pitr-restore` restores into a fresh project. Before any target change it
-  proves WAL contiguity, a clean verify report, and image, tenant and
-  repository binding. It runs with archiving off and leaves a guard that
+- `pitr-seal` seals a custody generation with a separate custodian key
+  (`synveda kms custody`, purpose `recovery.custody`) once per change to an
+  escrowed entry, while writers are stopped and a full backup is bound to it.
+- Scheduled `pitr-backup` runs without that key and binds each backup to the
+  current generation with KEK-keyed pgBackRest annotations; it refuses when
+  an escrowed entry has changed.
+- `pitr-mark` records named restore points once a bound backup exists.
+- `pitr-restore` restores into a fresh project. It selects the newest backup
+  bound to the generation that ends before the target. Before any target
+  change it proves the binding, WAL contiguity, a clean verify of that
+  backup, and image, tenant and repository binding; after promotion it
+  proves replay reached the planned WAL. It runs with archiving off and leaves a guard that
   blocks archiving into the source repository.
 - `kek-rewrap` replaces the KEK by compare-and-set with content-free audit.
 - `pitr-drill.sh` records drill result, duration and age.
@@ -610,7 +616,11 @@ creates the convergence container now has a 15-minute start period, and `down`
 or `reset` takes over a lock kept after a definite Docker failure; a
 2026-12-22 rerun then passed and removed its target. The `pitr` image now pins
 pgBackRest 2.60.2. Both local rehearsals passed on it, and a live drill
-restored a generation that 2.59.1 wrote. The pinned local S3 server enforced
+restored a generation that 2.59.1 wrote. A 2026-12-23 rehearsal of custody
+generations sealed a generation through Compose, bound a scheduled backup
+without the custodian key, and restored a mark from it through
+`pitr-drill.sh`; generations sealed before then cannot be restored and must
+be moved out of the custody root. The pinned local S3 server enforced
 compliance-mode object lock in a probe. The store was not off-host. The live
 gate needs an owner-selected bucket, custodian, RPO/RTO and isolated target,
 then the full public-API application restore. The OPS-5 brief has the exact
