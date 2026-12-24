@@ -757,7 +757,9 @@ function readGenerations(root, project) {
     .filter((entry) => entry.isDirectory() && IDENTIFIER.test(entry.name))
     .map((entry) => {
       const path = `${root}/${entry.name}/binding.json`;
-      if (!existsSync(path)) refuse(`custody generation ${entry.name} has no binding record`);
+      if (!existsSync(path)) {
+        refuse(`custody generation ${entry.name} has no binding record; move it out of the custody root`);
+      }
       const record = readJson(path, 16 * 1024);
       if (record?.format !== HEADER_FORMAT) {
         refuse(`custody generation ${entry.name} uses a retired format; move it out of the custody root`);

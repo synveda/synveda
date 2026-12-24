@@ -880,12 +880,16 @@ if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
     if [ "$action" = pitr-seal ]; then
         custodian=${SYNVEDA_RECOVERY_CUSTODIAN:-}
         case "$custodian" in
-            [A-Za-z0-9]*) ;;
-            *)
-                echo "compose: pitr-seal requires SYNVEDA_RECOVERY_CUSTODIAN naming the custody holder" >&2
-                exit 64
-                ;;
+            [A-Za-z0-9]*) custodian_valid=true ;;
+            *) custodian_valid=false ;;
         esac
+        case "$custodian" in
+            *[!A-Za-z0-9._@-]*) custodian_valid=false ;;
+        esac
+        [ "$custodian_valid" = true ] && [ "${#custodian}" -le 64 ] || {
+            echo "compose: pitr-seal requires SYNVEDA_RECOVERY_CUSTODIAN naming the custody holder: a letter or digit, then up to 63 letters, digits, '.', '_', '@' or '-'" >&2
+            exit 64
+        }
     fi
 fi
 if [ "$initial_asset_state" = absent ]; then
@@ -3482,50 +3486,29 @@ stage_recovery_directories() {
     export SYNVEDA_BACKUP_STAGING_DIR
 }
 
+# One rename publishes the complete set, so a reader never sees part of it.
 publish_recovery_directory() {
     publish_stage=$1
     publish_final=$2
     shift 2
-    if ! mkdir -m 700 -- "$publish_final" 2>/dev/null; then
-        echo "compose: recovery destination appeared before publication; refusing overwrite" >&2
-        return 73
-    fi
-    chmod 700 "$publish_final" || return 73
-    [ ! -L "$publish_final" ] && [ -d "$publish_final" ] && \
-        [ "$(mode_of "$publish_final")" = 700 ] && \
-        [ "$(owner_of "$publish_final")" = "$runtime_uid" ] && \
-        [ "$(group_of "$publish_final")" = "$runtime_gid" ] || {
-        echo "compose: reserved recovery destination metadata was refused" >&2
-        return 73
-    }
-    for publish_name in "$@"; do
-        publish_source=$publish_stage/$publish_name
-        publish_target=$publish_final/$publish_name
-        [ ! -L "$publish_source" ] && [ -f "$publish_source" ] && \
-            [ ! -e "$publish_target" ] && [ ! -L "$publish_target" ] || {
-            echo "compose: staged recovery inventory was refused during publication" >&2
-            return 73
-        }
-        mv -- "$publish_source" "$publish_target" || return 73
-    done
-    for publish_remaining in \
-        "$publish_stage"/.[!.]* "$publish_stage"/..?* "$publish_stage"/*; do
-        [ -e "$publish_remaining" ] || [ -L "$publish_remaining" ] || continue
-        echo "compose: staged recovery inventory was incomplete during publication" >&2
-        return 73
-    done
-    rmdir -- "$publish_stage" || return 73
+    publish_entries=$(IFS=,; printf '%s' "$*")
+    run_bounded 30 "$node_runner" "$script_dir/recovery-set.mjs" publish --stage "$publish_stage" \
+        --destination "$publish_final" --entries "$publish_entries" || return 73
 }
 
+# The experimental Apalis worker runs product work over the worker's database
+# connection, so it stops and resumes with the other writers.
 stop_backup_writers() {
-    run_bounded 230 "$docker_bin" "$@" \
-        stop --timeout 210 gateway worker keycloak-realm-convergence keycloak
+    set -- "$@" stop --timeout 210 gateway worker keycloak-realm-convergence keycloak
+    [ "$apalis_profile" = false ] || set -- "$@" apalis-worker
+    run_bounded 230 "$docker_bin" "$@"
 }
 
 resume_backup_writers() {
-    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
+    set -- "$@" up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
         --no-recreate keycloak keycloak-realm-convergence worker gateway
+    [ "$apalis_profile" = false ] || set -- "$@" apalis-worker
+    run_bounded "$lifecycle_timeout" "$docker_bin" "$@"
 }
 
 # `up --wait` naming only a one-shot returns while it still runs and refuses it
@@ -4057,6 +4040,7 @@ case "$action" in
     pitr-seal)
         [ ! -e "$pitr_custody_dir" ] && [ ! -L "$pitr_custody_dir" ] || {
             echo "compose: custody generation $custody_generation already exists; generations are never overwritten" >&2
+            echo "compose: if it has no bound backup yet, run make compose-pitr-backup once the project lock is free" >&2
             exit 73
         }
         prepare_asset_contract "$@"

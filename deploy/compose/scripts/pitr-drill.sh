@@ -47,6 +47,9 @@ runtime=${SYNVEDA_COMPOSE_RUNTIME:-development}
 target_project=synveda-$runtime-$suffix
 result_file=$result_root/$generation-$suffix.json
 [ ! -e "$result_file" ] || refuse "drill result $result_file already exists; choose a new suffix" 73
+target_runtime=$compose_dir/runtime/$target_project
+[ ! -e "$target_runtime/pitr-restored.json" ] || \
+    refuse "drill target $target_project already holds a restore; choose a new suffix" 73
 
 # The target uses its own default project layout, never the source inputs.
 unset SYNVEDA_SECRETS_DIR SYNVEDA_DATABASE_AUTHORITY_DIR SYNVEDA_KEYCLOAK_PUBLIC_GATE_DIR \
@@ -64,7 +67,6 @@ started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 started=$(date -u '+%s')
 "$script_dir/generate-secrets.sh" --if-missing >/dev/null
 "$script_dir/generate-issuer.sh" --if-missing >/dev/null
-target_runtime=$compose_dir/runtime/$target_project
 if [ ! -e "$target_runtime/pgbackrest.conf" ]; then
     install -m 0600 "$repository_config" "$target_runtime/pgbackrest.conf"
 fi

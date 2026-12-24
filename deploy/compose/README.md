@@ -683,7 +683,10 @@ Move `custody.svrc` off-host by the custodian's own route, never to the
 bucket. `binding.json` stays in the custody root: scheduled backups and marks
 read it, and a restore host needs every generation's `binding.json`. A seal
 that fails after the writer stop leaves them stopped and keeps the project
-lock; `down` takes the lock over and `up` resumes the project.
+lock. After a definite Docker failure, `down` reports that it takes the lock
+over and `up` then resumes the project; otherwise follow the retained-lock
+steps under
+[Logical backup and isolated restore](#logical-backup-and-isolated-restore).
 
 ### Scheduled base backups
 
@@ -828,7 +831,9 @@ database restore cannot prove present-day authorization.
 ### Recurring drill and retention
 
 `deploy/compose/scripts/pitr-drill.sh` restores one generation into a
-disposable `acceptance-drill-*` project, then removes only that project. It
+disposable `acceptance-drill-*` project, then removes only that project. A
+pass verifies the restored backup only; the weekly full-repository `verify`
+is not implemented yet. It refuses a target that already holds a restore. It
 writes a JSON result naming the restored backup label and, for a pass, the
 pass time, and a Prometheus textfile `pitr-drill.prom` into
 `SYNVEDA_PITR_DRILL_RESULT_ROOT`. The textfile has result, duration
@@ -880,7 +885,10 @@ rewraps every deployment and tenant key generation, retired ones included, by
 compare-and-set. It records `tenant.key.rewrapped` audit events with
 references and counts, refuses any row on a third KEK and resumes after
 interruption. Scheduled `pitr-backup` then refuses until `pitr-seal` seals a
-generation for the new KEK; run it next. Older generations open
+generation for the new KEK; run it next. Commits between the rewrap and the
+end of that seal's backup cannot be restored: the older generation cannot
+open the rewrapped keys, and no newer backup ends before them. Until the
+ceremony changes entries itself, keep that interval short. Older generations open
 only with the retiring KEK, and `pitr-restore` refuses a custody set whose
 reference the restored database does not name.
 

@@ -76,7 +76,8 @@ Custody generations, scheduled bound backups and restore under generations
 are implemented in source (see Implemented, 2026-12-23). Still to do:
 - the expiry step, its invariant checks and the retirement of a superseded
   repository path;
-- the weekly drill's full-repository `verify`;
+- the weekly drill's full-repository `verify`, as its own step outside the
+  timed restore;
 - ceremonies that change an escrowed entry inside the writer stop (today a
   change is made first, scheduled backups refuse, and `pitr-seal` seals it),
   and a new repository path when the cipher passphrase changes;
@@ -157,8 +158,9 @@ and full `verify`.
   later generation, and checks the binding, images and repository before
   `verify --set` on that backup. After promotion it requires replay to have
   reached the planned WAL.
-- `pitr-drill.sh` records the restored backup label and when the drill
-  passed (`synveda-pitr-drill-v2`).
+- `pitr-drill.sh` records the restored backup label and when the drill passed
+  (`synveda-pitr-drill-v2`), and refuses a target that already holds a
+  restore.
 - Generations sealed by the 2026-10-22 flow cannot be restored; a custody
   root that still holds one is refused by name.
 
