@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -12,7 +13,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 const PROJECT = /^(?:synveda-evaluation|synveda-(development|reference|local)(-acceptance-[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?)?)$/;
 const BACKUP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -418,6 +419,21 @@ function verify(values) {
   process.stdout.write(`logical recovery set valid for ${values.project} as ${values["backup-id"]}\n`);
 }
 
+function syncPaths(paths, label) {
+  try {
+    for (const path of paths) {
+      const descriptor = openSync(path, constants.O_RDONLY);
+      try {
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
+  } catch {
+    fail(`${label} could not be synced`, 73);
+  }
+}
+
 // Unlike mv, rename(2) never nests the stage in a destination that appeared;
 // at worst it replaces an empty one.
 function publish(values) {
@@ -426,6 +442,8 @@ function publish(values) {
   for (const entry of entries) {
     exactMetadata(lstatSync(`${values.stage}/${entry}`), "file", 0o600, `staged ${entry}`);
   }
+  // A seal binds a repository backup to this set next; it must survive power loss.
+  syncPaths([...entries.map((entry) => `${values.stage}/${entry}`), values.stage], "staged recovery set");
   const appeared = "recovery destination appeared before publication; refusing overwrite";
   if (lstatSync(safePath(values.destination, "recovery destination"), { throwIfNoEntry: false })) {
     fail(appeared, 73);
@@ -435,6 +453,7 @@ function publish(values) {
   } catch (error) {
     fail(["EEXIST", "ENOTDIR", "ENOTEMPTY"].includes(error.code) ? appeared : "recovery publication failed", 73);
   }
+  syncPaths([dirname(values.destination)], "published recovery set");
 }
 
 const { action, values } = argumentsFor(process.argv);

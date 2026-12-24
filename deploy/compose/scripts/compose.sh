@@ -1010,6 +1010,11 @@ compose_cleanup() {
                 else
                     echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
                 fi
+                case "$action:$docker_mutation_phase" in
+                    pitr-seal:compose-pitr-custody|pitr-seal:compose-pitr-binding)
+                        [ ! -d "${pitr_custody_dir:-}" ] || echo "compose: custody generation $custody_generation is published without a bound backup; once the writers are back up, run make compose-pitr-backup" >&2
+                        ;;
+                esac
                 if [ "$lifecycle_child_uncertain" != true ] && {
                     [ "$cleanup_status" = "$docker_failure_status" ] || \
                         [ "$docker_mutation_phase" = "kept-$project_lock_taken_over_phase" ]
@@ -3493,7 +3498,7 @@ publish_recovery_directory() {
     shift 2
     publish_entries=$(IFS=,; printf '%s' "$*")
     run_bounded 30 "$node_runner" "$script_dir/recovery-set.mjs" publish --stage "$publish_stage" \
-        --destination "$publish_final" --entries "$publish_entries" || return 73
+        --destination "$publish_final" --entries "$publish_entries"
 }
 
 # The experimental Apalis worker runs product work over the worker's database
@@ -4040,7 +4045,7 @@ case "$action" in
     pitr-seal)
         [ ! -e "$pitr_custody_dir" ] && [ ! -L "$pitr_custody_dir" ] || {
             echo "compose: custody generation $custody_generation already exists; generations are never overwritten" >&2
-            echo "compose: if it has no bound backup yet, run make compose-pitr-backup once the project lock is free" >&2
+            echo "compose: if it has no bound backup yet, bring the writers back up (a failed seal leaves them stopped), then run make compose-pitr-backup" >&2
             exit 73
         }
         prepare_asset_contract "$@"

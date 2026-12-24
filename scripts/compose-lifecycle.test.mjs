@@ -483,6 +483,7 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
+    [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
     fake-pitr-repository annotate "$SYNVEDA_FAKE_PITR_INFO" "$@"
     exit 0
     ;;
@@ -1315,6 +1316,25 @@ test("a PITR seal under experimental Apalis stops and resumes the Apalis worker 
     assert.match(calls, /<stop> <--timeout> <210> <gateway> <worker> <keycloak-realm-convergence> <keycloak> <apalis-worker>/);
     assert.match(calls, /<--no-recreate> <keycloak> <keycloak-realm-convergence> <worker> <gateway> <apalis-worker>/);
   } finally {
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a PITR seal whose binding fails names its published generation and the next step", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    preparePitrProject(state);
+    const inputs = pitrInputs(state);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    const sealed = run(state, "pitr-seal", {
+      ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1", SYNVEDA_FAKE_PITR_ANNOTATE_FAIL: "1",
+    });
+    assert.notEqual(sealed.status, 0, sealed.stderr);
+    assert.match(sealed.stderr, /custody generation gen-1 is published without a bound backup; once the writers are back up, run make compose-pitr-backup/);
+    assert.deepEqual(readdirSync(join(inputs.custody, "gen-1")).sort(), ["binding.json", "custody.svrc"]);
+  } finally {
+    rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });
   }
 });

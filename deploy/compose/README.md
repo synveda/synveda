@@ -687,6 +687,9 @@ lock. After a definite Docker failure, `down` reports that it takes the lock
 over and `up` then resumes the project; otherwise follow the retained-lock
 steps under
 [Logical backup and isolated restore](#logical-backup-and-isolated-restore).
+If the seal had published its generation, it says so: run `pitr-backup` as
+soon as the project is up. Until that backup completes, `latest` is refused
+and only marks recorded under the previous generation restore.
 
 ### Scheduled base backups
 
