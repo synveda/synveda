@@ -4,8 +4,10 @@
 // segment or fail its exit status for a corrupt one, so coverage is proven
 // here from the repository listing before any restore writes target state.
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, writeFileSync,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
@@ -731,6 +733,21 @@ function writeNew(path, text) {
   }
 }
 
+// Without the directory fsync a power loss can drop the new name.
+function writeDurable(path, text) {
+  try {
+    const file = openSync(path, "wx", 0o600);
+    writeFileSync(file, text);
+    fsyncSync(file);
+    closeSync(file);
+    const directory = openSync(dirname(path), "r");
+    fsyncSync(directory);
+    closeSync(directory);
+  } catch {
+    refuse("recovery output could not be created", 73);
+  }
+}
+
 function readJson(path, limit = 64 * 1024) {
   const text = readBounded(path, limit);
   let value;
@@ -861,7 +878,7 @@ function markRecord(args) {
     lsn: values.lsn, wal: values.wal, created_at: values["created-at"],
   };
   validateMark(mark, { source_project: values.project });
-  writeNew(values.output, serialize(mark));
+  writeDurable(values.output, serialize(mark));
   console.log(`restore mark ${values.name} recorded at ${values.lsn}`);
 }
 
@@ -956,7 +973,7 @@ function restoredMarker(args) {
   if (!UTC_SECOND.test(values["restored-at"])) refuse("restore time was refused");
   if (!LABEL.test(values["backup-label"])) refuse("backup label was refused");
   const { endpoint, bucket, path } = header.repository;
-  writeNew(values.output, serialize({
+  writeDurable(values.output, serialize({
     format: RESTORED_FORMAT,
     source_project: header.source_project,
     generation: header.generation,

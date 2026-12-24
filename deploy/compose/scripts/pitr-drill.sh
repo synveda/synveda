@@ -86,7 +86,7 @@ status=0
 "$lifecycle" pitr-restore || status=$?
 finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 duration=$(($(date -u '+%s') - started))
-# Expiry needs the restored backup's label; reset removes the marker naming it.
+# Expiry needs the restored backup's label.
 backup_label=$(sed -n 's/.*"backup_label":"\([0-9]\{8\}-[0-9]\{6\}F\)".*/\1/p' \
     "$target_runtime/pitr-restored.json" 2>/dev/null || true)
 backup_label_json=null
