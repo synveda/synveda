@@ -21,19 +21,20 @@ root=${OPS5_DRILL_ROOT:-$(mktemp -d /tmp/synveda-ops5-custody.XXXXXX)}
 [ ! -e "$root/.started" ] || { echo "drill root was already used" >&2; exit 73; }
 mkdir -p "$root" && chmod 700 "$root" && : > "$root/.started"
 report=${OPS5_DRILL_REPORT:-$root/report.json}
-id=$(basename "$root" | tr -cd 'a-z0-9' | tail -c 12)
+# Random, so no other run, even from a root of the same name, shares these names.
+id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 net=ops5-custody-$id
 s3=ops5-custody-s3-$id
 source_pg=ops5-custody-source-$id
 source_volume=ops5-custody-source-data-$id
+s3_volume=ops5-custody-s3-data-$id
 targets=""
-volumes="$source_volume"
+volumes="$source_volume $s3_volume"
 cleanup() {
     for container in $s3 $source_pg $targets; do docker rm -f "$container" >/dev/null 2>&1 || true; done
     for volume in $volumes; do docker volume rm "$volume" >/dev/null 2>&1 || true; done
     docker network rm "$net" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT HUP INT TERM
 
 log() { printf '%s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
 now() { date -u '+%s'; }
@@ -42,7 +43,9 @@ now() { date -u '+%s'; }
 hardened="--read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID --security-opt no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m"
 pgb_options="--config=/var/run/postgresql/pgbackrest.conf --stanza=synveda --repo1-type=s3 --repo1-cipher-type=aes-256-cbc --repo1-storage-verify-tls=y --log-level-file=off"
 
-mkdir -m 700 "$root/s3data" "$root/secrets" "$root/marks" "$root/custody" "$root/work"
+# The CLI image's own user reads the secrets mount.
+mkdir -m 700 "$root/marks" "$root/custody" "$root/work"
+mkdir -m 755 "$root/secrets"
 cd "$root"
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=ops5-custody-ca \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
@@ -69,9 +72,14 @@ for file in pgbackrest.conf expired.conf wrongpass.conf; do
     chmod 644 "$file"
 done
 
+# The network name reserves this run's resource names before cleanup may remove them.
 docker network create --internal "$net" >/dev/null
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 docker run --detach --name "$s3" --network "$net" --network-alias s3-ops5 \
-    -v "$root/s3data:/data" -v "$root/server.crt:/certs/server.crt:ro" \
+    -v "$s3_volume:/data" -v "$root/server.crt:/certs/server.crt:ro" \
     -v "$root/server.key:/certs/server.key:ro" -v "$root/s3.json:/certs/s3.json:ro" \
     --entrypoint weed "$s3_image" mini -dir=/data -master.telemetry=false -s3 \
     -s3.config=/certs/s3.json -s3.port.https=8334 -s3.cert.file=/certs/server.crt \

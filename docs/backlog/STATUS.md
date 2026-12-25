@@ -608,10 +608,14 @@ realm convergence passed 23 seconds after its health budget, and it could not
 remove its target while the restore kept the project lock. Every start that
 creates the convergence container now has a 15-minute start period, and `down`
 or `reset` takes over a lock kept after a definite Docker failure; a
-2026-12-22 rerun then passed and removed its target. The store was not off-host. The live gate needs an
-owner-selected bucket, custodian, RPO/RTO and isolated target, then the full
-public-API application restore. The OPS-5 brief has the exact commands and the
-unmet criterion. ADR-0122's CNPG route remains separately unqualified.
+2026-12-22 rerun then passed and removed its target. The `pitr` image now pins
+pgBackRest 2.60.2. Both local rehearsals passed on it, and a live drill
+restored a generation that 2.59.1 wrote. The pinned local S3 server enforced
+compliance-mode object lock in a probe. The store was not off-host. The live
+gate needs an owner-selected bucket, custodian, RPO/RTO and isolated target,
+then the full public-API application restore. The OPS-5 brief has the exact
+commands and the unmet criterion. ADR-0122's CNPG route remains separately
+unqualified.
 
 - [ ] [OPS-6: Upgrade and rollback discipline](OPS-6.md) — open
 
