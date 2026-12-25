@@ -1,0 +1,324 @@
+{
+  "classification": "local rehearsal of custody generations, scheduled bound backups and restore under generations. It is not a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, and one operator held the custodian key, the custody bundles and the restore host",
+  "date": "2026-12-23",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, Linux 6.12.118, 8 vCPUs, 14 GiB; Docker Engine 29.10.2, Compose 5.8.1, Node 22.24.0. The Compose actions and pitr-drill.sh ran as a non-root operator in the docker group; the joint rehearsal ran as root because it installs a configuration owned by uid 1000, and its CLI containers ran as the image's own user"
+  },
+  "source": "ops5-pgbackrest-2-60-2 at a91e5e63 with this change, copied into the guest. The joint rehearsal and the fresh-project Compose run used the final source. The earlier passes on an existing source are kept below; the first of them ran before a review pass restructured compose.sh staging, the restore-point helper and the order of the planner's selection checks",
+  "runs": [
+    {
+      "name": "scripts/ops5-joint-custody-drill.sh",
+      "command": "OPS5_PITR_IMAGE=synveda/postgres-pitr:ops5-local-drill OPS5_CLI_IMAGE=synveda/product:dev sh scripts/ops5-joint-custody-drill.sh",
+      "images": {
+        "pitr": {
+          "tag": "synveda/postgres-pitr:ops5-local-drill",
+          "id": "sha256:895331927ac78e90bc338c452aff4d50256a6230fff476276617ad3c68dc6fd1",
+          "built": "2026-12-23T23:30:26Z from the final source with deploy/compose/postgres/Dockerfile --target pitr (PostgreSQL 17.11, pgBackRest 2.60.2)"
+        },
+        "cli": {
+          "tag": "synveda/product:dev",
+          "built": "2026-12-21T23:13:20Z; this change touches no Rust crate"
+        }
+      },
+      "timeline_utc": {
+        "seal_and_bound_backup": "23:30:42",
+        "unbound_backup": "23:30:46",
+        "report": "23:32:51"
+      },
+      "report": {
+        "format": "synveda-ops5-custody-drill-v2",
+        "scope": "local two-point PITR custody and restore tooling; no gateway, Keycloak or public API",
+        "postgresql_image": "synveda/postgres-pitr:ops5-local-drill",
+        "cli_image": "synveda/product:dev",
+        "repository": "local seaweedfs over verified private-CA TLS on an isolated Docker network",
+        "custody": {
+          "generation": "gen-1",
+          "ceremony_lsn": "0/4000090",
+          "bundle_bytes": 2944,
+          "sealed": {
+            "header_sha256": "194861b0b46bf159b10684d4aa379927ebafb9818ebb9ac8dd7120a271d90cf6",
+            "entries": [
+              {
+                "name": "keycloak_convergence_admin_password",
+                "bytes": 65
+              },
+              {
+                "name": "keycloak_database_password",
+                "bytes": 65
+              },
+              {
+                "name": "pgbackrest_cipher_pass",
+                "bytes": 65
+              },
+              {
+                "name": "postgres_owner_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_gateway_database_url",
+                "bytes": 114
+              },
+              {
+                "name": "synveda_gateway_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_kms_key",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_kms_key_ref",
+                "bytes": 19
+              },
+              {
+                "name": "synveda_migrator_database_url",
+                "bytes": 115
+              },
+              {
+                "name": "synveda_migrator_password",
+                "bytes": 65
+              },
+              {
+                "name": "synveda_worker_database_url",
+                "bytes": 113
+              },
+              {
+                "name": "synveda_worker_password",
+                "bytes": 65
+              }
+            ]
+          },
+          "bound_backup": "20261223-233042F",
+          "unbound_backup_skipped": "20261223-233046F"
+        },
+        "points": {
+          "point-1": {
+            "tenants": 1,
+            "identity_rows": "1",
+            "audit_prefix_equal": true,
+            "recovery_verify": {
+              "tenant": "01a2a53e-1a80-70e2-84e6-172ba5421b44",
+              "audit_events": 4,
+              "audit_head_seq": 4,
+              "tenant_key_version": 2,
+              "tenant_key_generations": 2,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "after_new_append": {
+              "tenant": "01a2a53e-1a80-70e2-84e6-172ba5421b44",
+              "audit_events": 6,
+              "audit_head_seq": 6,
+              "tenant_key_version": 3,
+              "tenant_key_generations": 3,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "seconds_to_verified": 26,
+            "seconds_to_promoted": 24
+          },
+          "point-2": {
+            "tenants": 2,
+            "identity_rows": "1,2",
+            "audit_prefix_equal": true,
+            "recovery_verify": {
+              "tenant": "01a2a53e-1a80-70e2-84e6-172ba5421b44",
+              "audit_events": 6,
+              "audit_head_seq": 6,
+              "tenant_key_version": 3,
+              "tenant_key_generations": 3,
+              "deployment_key_generations": 0,
+              "kek_ref": "local:ops5-drill-1",
+              "key_opened": true
+            },
+            "seconds_to_verified": 27
+          },
+          "latest": {
+            "tenants": 2,
+            "identity_rows": "1,2,3",
+            "unarchived_identity_row_4_absent": true,
+            "seconds_to_verified": 25
+          }
+        },
+        "rpo": {
+          "archived_through": "00000001000000000000000A|2026-12-23T23:30:53Z",
+          "unarchived_write_at": "2026-12-23T23:30:54Z",
+          "definition": "loss window = commits after the last archived WAL segment at the loss instant; archive_timeout bounds it"
+        },
+        "rto_definition": "first restore command (custody open) to restored cluster promoted and recovery-verify passed; excludes fetching custody, application start and browser login",
+        "kek_replacement": {
+          "rewrap": {
+            "previous_kek_ref": "local:ops5-drill-1",
+            "kek_ref": "local:ops5-drill-2",
+            "deployment_generations": 0,
+            "deployment_rewrapped": 0,
+            "tenants": 2,
+            "tenant_generations": 4,
+            "tenant_rewrapped": 4,
+            "note": "retain the previous KEK with every backup taken before this replacement"
+          },
+          "verify_with_replacement": {
+            "tenant": "01a2a53e-1a80-70e2-84e6-172ba5421b44",
+            "audit_events": 7,
+            "audit_head_seq": 7,
+            "tenant_key_version": 3,
+            "tenant_key_generations": 3,
+            "deployment_key_generations": 0,
+            "kek_ref": "local:ops5-drill-2",
+            "key_opened": true
+          },
+          "retiring_kek_refused": "synveda: recovery verification found tenant key reference local:ops5-drill-2 but the configured KEK is local:ops5-drill-1; supply the custody set that holds it"
+        },
+        "short_replay_refused_after_promotion": {
+          "through_wal": "00000001000000000000000A",
+          "replayed_to": "0/9000000"
+        },
+        "faults_refused_before_target_state": [
+          "wrong-custodian-key",
+          "wrong-passphrase",
+          "expired-credential",
+          "untrusted-ca",
+          "unrecorded-target",
+          "tampered-binding",
+          "missing-wal",
+          "corrupt-object",
+          "interrupted-restore-reuse"
+        ],
+        "restored_targets_archived_to_source": 0
+      }
+    },
+    {
+      "name": "Compose run on a fresh source project",
+      "source_project": "synveda-development-acceptance-a4seal",
+      "source_ipv4_pool": "10.231.62.0/24",
+      "repository": "a new path /synveda/a4seal on the guest's SeaweedFS store over private-CA TLS; no stanza existed before the seal",
+      "generation": "gen-1",
+      "target_project": "synveda-development-acceptance-drill-20261223j",
+      "recovery_target": "name:point-f1",
+      "target_ipv4_pool": "10.231.63.0/24",
+      "images": {
+        "note": "Docker's containerd image store reports an index digest that changed as compose rebuilt from cache, so each image is identified by its build time",
+        "postgres": "synveda/postgres:17.11-dev built 2026-12-23T23:06:09Z by compose up from the final source (PostgreSQL 17.11, pgBackRest 2.60.2)",
+        "product": "synveda/product:dev built 2026-12-21T23:13:20Z; this change touches no Rust crate"
+      },
+      "timeline_utc": {
+        "acceptance": "23:36:07 to 23:49:25 (make compose-acceptance with SYNVEDA_PITR_ENABLED=true)",
+        "seal": "23:49:25 to 23:53:38 (253 s, including the converged-state proof, smoke before and after, stanza creation and writer restart)",
+        "scheduled_backup": "23:53:38 to 23:53:43",
+        "mark": "23:53:43 to 23:53:44",
+        "source_down": "23:54:04",
+        "drill": "23:54:04 to 23:58:50 (286 s, first command to browser login)"
+      },
+      "results": [
+        {
+          "step": "pitr-seal, the project's first",
+          "outcome": "passed: stanza created and WAL archiving checked; gen-1 at ceremony LSN 0/9001D88 with writers stopped; full backup 20261223-234942F bound to it; custody.svrc (2979 bytes) and binding.json published under a new custody root, mode 0600; writers restarted and the public smoke passed"
+        },
+        {
+          "step": "pitr-backup without SYNVEDA_RECOVERY_CUSTODY_KEY_FILE or SYNVEDA_RECOVERY_CUSTODIAN",
+          "outcome": "passed: entry digest matched gen-1; backup 20261223-235340F bound to gen-1"
+        },
+        {
+          "step": "pitr-mark",
+          "outcome": "passed: point-f1 at 0/11000090, WAL archived through 000000010000000000000011"
+        },
+        {
+          "step": "pitr-drill.sh restore to name:point-f1",
+          "outcome": "passed: selected 20261223-235340F, the newest gen-1 backup ending before the mark, over the seal's own backup; binding MAC, images and repository before verify of that set, WAL listing, restore, replay check, authority bootstraps, compatibility check and browser acceptance"
+        },
+        {
+          "step": "drill record and metrics",
+          "outcome": "written: format synveda-pitr-drill-v2, backup_label 20261223-235340F, passed_at 2026-12-23T23:58:50Z, cleanup_status 0, synveda_pitr_drill_target_removed 1"
+        },
+        {
+          "step": "cleanup",
+          "outcome": "no container or volume of the target remained; both hosts blocks were removed"
+        }
+      ]
+    },
+    {
+      "name": "Earlier Compose passes on an existing source",
+      "source_project": "synveda-development-acceptance-a2pitr",
+      "generation": "gen-2",
+      "repository": "the store and repository of ops5-pitr-drill-pass.json; its generation gen-1, sealed in the retired format, was moved out of the custody root first",
+      "first_pass": {
+        "target_project": "synveda-development-acceptance-drill-20261223g",
+        "recovery_target": "name:point-g2",
+        "ipv4_pool": "10.231.59.0/24",
+        "timeline_utc": {
+          "seal": "22:31:36 to 22:35:41 (245 s, including the converged-state proof, smoke before and after, and writer restart)",
+          "scheduled_backup": "22:35:41 to 22:35:46",
+          "mark": "22:35:46 to 22:35:48",
+          "source_down": "22:36:07",
+          "drill": "22:36:07 to 22:40:52 (285 s, first command to browser login)"
+        },
+        "source": "before the review pass"
+      },
+      "second_pass": {
+        "target_project": "synveda-development-acceptance-drill-20261223i",
+        "recovery_target": "name:point-g2b",
+        "ipv4_pool": "10.231.61.0/24",
+        "timeline_utc": {
+          "scheduled_backup": "23:11:52 to 23:12:00",
+          "mark": "23:12:00 to 23:12:02",
+          "drill": "23:16:17 to 23:21:12 (295 s, first command to browser login)"
+        },
+        "source": "the final source"
+      },
+      "results": [
+        {
+          "step": "first pass: pitr-seal",
+          "outcome": "passed: gen-2 header built at ceremony LSN 0/120000C8 with writers stopped; full backup 20261223-223152F bound to it; custody.svrc (2980 bytes) and binding.json published, mode 0600; writers restarted and the public smoke passed"
+        },
+        {
+          "step": "first pass: pitr-backup without SYNVEDA_RECOVERY_CUSTODY_KEY_FILE or SYNVEDA_RECOVERY_CUSTODIAN",
+          "outcome": "passed: entry digest matched gen-2; backup 20261223-223543F bound to gen-2"
+        },
+        {
+          "step": "first pass: pitr-mark and pitr-drill.sh to name:point-g2",
+          "outcome": "passed in 285 s: selected the scheduled backup 20261223-223543F, the newest gen-2 backup ending before the mark; the target was removed"
+        },
+        {
+          "step": "second pass: pitr-backup without the custodian key",
+          "outcome": "passed: backup 20261223-231154F bound to gen-2"
+        },
+        {
+          "step": "second pass: pitr-mark",
+          "outcome": "passed: point-g2b at 0/1F000090, WAL archived through 00000001000000000000001F"
+        },
+        {
+          "step": "second pass: pitr-drill.sh on pool 10.231.60.0/24",
+          "outcome": "refused in 1 s before any mutation: the pool overlapped the guest's S3 network; the record shows a failed drill with no backup"
+        },
+        {
+          "step": "second pass: pitr-drill.sh restore to name:point-g2b",
+          "outcome": "passed in 295 s: selected 20261223-231154F; binding MAC and images before verify of that set, WAL listing, restore, replay check, authority bootstraps, compatibility check and browser acceptance"
+        },
+        {
+          "step": "drill records and metrics",
+          "outcome": "written for both passes: format synveda-pitr-drill-v2 with backup_label and passed_at, cleanup_status 0, synveda_pitr_drill_target_removed 1"
+        },
+        {
+          "step": "cleanup",
+          "outcome": "no container or volume of either target remained; every hosts block was removed"
+        }
+      ]
+    }
+  ],
+  "defects_found_and_fixed": [
+    "The joint rehearsal created the generation's directory before the seal-header step, which refuses an existing generation; it is now created after the header is built, and a generation directory without binding.json is refused by name",
+    "A corrupt WAL segment reaches PostgreSQL as an empty file and recovery stops without promoting, so it cannot exercise the replay check; the rehearsal now removes a segment after planning, and the restore promoted short and was refused"
+  ],
+  "not_proven": [
+    "a ceremony that changes an escrowed entry inside the writer stop",
+    "a generation sealed after kek-rewrap on a live project, and a new repository path after a cipher passphrase change",
+    "the weekly drill's full-repository verify, window expiry, object lock and an off-host store"
+  ]
+}

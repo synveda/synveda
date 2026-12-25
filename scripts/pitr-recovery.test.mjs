@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -9,19 +9,34 @@ import { parsePgbackrestConfig } from "../deploy/compose/scripts/check-pgbackres
 import {
   CUSTODY_ENTRIES,
   MARK_FORMAT,
+  RESTORED_FORMAT,
   Refused,
-  buildHeader,
+  bindingAnnotations,
+  bindingFacts,
+  bindingMac,
+  buildGenerationHeader,
+  entryDigest,
+  generationName,
   listedSegments,
+  newBackup,
   parseInfo,
   parseMetadata,
   plan,
+  requireBinding,
   requireContiguous,
+  requireCurrentGeneration,
+  requireMarkable,
+  requireNewGeneration,
+  requireStagedConfig,
+  requireOwnRepository,
+  requireReplayReached,
   requireRepositoryAvailable,
   requireSameRepository,
   requireVerified,
   segment,
+  selectBackup,
   serialize,
-  validateHeader,
+  validateGenerationHeader,
   validateOpenedEntries,
   walForLsn,
 } from "../deploy/compose/scripts/pitr-recovery.mjs";
@@ -60,14 +75,10 @@ const METADATA = [
   "databases=keycloak,synveda", "kek_refs=local:ops5", "deployment_key_generations=1",
   "tenant_key_generations=2", "",
 ].join("\n");
-const VALUES = {
-  project: "synveda-development-acceptance-source",
-  backupId: "gen-1",
-  tenantId: "019b53c0-7c00-7000-8000-000000000045",
-  postgresImage: "synveda/postgres:17.11-pitr-dev",
-  productImage: "synveda/product:dev",
-  custodian: "ops-escrow-1",
-};
+const PROJECT = "synveda-development-acceptance-source";
+const TENANT = "019b53c0-7c00-7000-8000-000000000045";
+const IMAGES = { postgres: "synveda/postgres:17.11-pitr-dev", product: "synveda/product:dev" };
+const OPTIONS = parsePgbackrestConfig(CONFIG, false);
 
 function listing(numbers, timeline = "00000001") {
   return JSON.stringify(Object.fromEntries([
@@ -79,15 +90,101 @@ function listing(numbers, timeline = "00000001") {
   ]));
 }
 
-function header() {
-  return buildHeader({
-    info: parseInfo(INFO),
+function entries(overrides = {}) {
+  const hex = (character) => `${character.repeat(64)}\n`;
+  const values = {
+    keycloak_convergence_admin_password: hex("1"), keycloak_database_password: hex("2"),
+    pgbackrest_cipher_pass: `${CIPHER}\n`, postgres_owner_password: hex("3"),
+    synveda_gateway_password: hex("4"), synveda_kms_key: hex("5"), synveda_kms_key_ref: "local:ops5\n",
+    synveda_migrator_password: hex("6"), synveda_worker_password: hex("7"),
+  };
+  for (const [url, role, password] of [
+    ["synveda_migrator_database_url", "synveda_migrator", "6"],
+    ["synveda_gateway_database_url", "synveda_gateway", "4"],
+    ["synveda_worker_database_url", "synveda_worker", "7"],
+  ]) values[url] = `postgres://${role}:${password.repeat(64)}@postgres:5432/synveda\n`;
+  const merged = { ...values, ...overrides };
+  return Object.fromEntries(CUSTODY_ENTRIES.map((name) => [name, merged[name]]));
+}
+
+function generation({ name = "gen-1", ceremonyLsn = "0/3000100", values = entries(), info = INFO } = {}) {
+  const header = buildGenerationHeader({
+    info: parseInfo(info),
     metadata: parseMetadata(METADATA),
-    options: parsePgbackrestConfig(CONFIG, false),
+    options: OPTIONS,
     caPresent: false,
-    values: VALUES,
-    createdAt: "2026-10-22T18:16:10Z",
+    createdAt: "2026-10-22T18:15:00Z",
+    ceremonyLsn,
+    entries: values,
+    values: { project: PROJECT, generation: name, tenantId: TENANT, custodian: "ops-escrow-1" },
   });
+  return { header, name: generationName(header) };
+}
+
+const GEN_2_ENTRIES = entries({ keycloak_database_password: `${"8".repeat(64)}\n` });
+const GEN_1 = generation();
+const GEN_2 = generation({ name: "gen-2", ceremonyLsn: "0/9000050", values: GEN_2_ENTRIES });
+const REPOSITORY = GEN_2.header.repository;
+
+function backup({ label, segmentNumber, annotation }) {
+  const wal = `0000000100000000000000${segmentNumber.toString(16).toUpperCase().padStart(2, "0")}`;
+  const high = segmentNumber.toString(16).toUpperCase();
+  return {
+    archive: { start: wal, stop: wal },
+    backrest: { format: 5, version: "2.60.2" },
+    database: { id: 1, "repo-key": 1 },
+    error: false,
+    info: { delta: 1, repository: { delta: 1, size: 1 }, size: 1 },
+    label,
+    lsn: { start: `0/${high}000028`, stop: `0/${high}000120` },
+    prior: null,
+    reference: null,
+    timestamp: { start: 1792692960 + segmentNumber, stop: 1792692965 + segmentNumber },
+    type: "full",
+    ...(annotation ? { annotation } : {}),
+  };
+}
+
+const summary = (entry) => ({
+  label: entry.label, start_wal: entry.archive.start, stop_wal: entry.archive.stop,
+  start_lsn: entry.lsn.start, stop_lsn: entry.lsn.stop,
+});
+
+/** The annotations the scheduled backup writes, as `info` returns them. */
+function bound(entry, owner, { kek = entries().synveda_kms_key, images = IMAGES } = {}) {
+  const facts = bindingFacts({
+    generation: owner.name, metadata: parseMetadata(METADATA),
+    productImage: images.product, postgresImage: images.postgres,
+  });
+  const annotation = Object.fromEntries(bindingAnnotations(facts, summary(entry), kek)
+    .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+  return { ...entry, annotation };
+}
+
+function infoText(backups, max = "00000001000000000000000B") {
+  const stanza = JSON.parse(INFO)[0];
+  stanza.backup = backups;
+  stanza.archive[0].max = max;
+  return JSON.stringify([stanza]).replace(/"system-id":\d+/, `"system-id":${SYSTEM_ID}`);
+}
+
+// B1 and B3 belong to gen-1, B2 never got its binding, and B4 belongs to
+// gen-2, whose ceremony began at 0/9000050.
+const B1 = bound(backup({ label: "20261022-181600F", segmentNumber: 4 }), GEN_1);
+const B2 = backup({ label: "20261022-181700F", segmentNumber: 6 });
+const B3 = bound(backup({ label: "20261022-181800F", segmentNumber: 8 }), GEN_1);
+const B4 = bound(backup({ label: "20261022-181900F", segmentNumber: 10 }), GEN_2);
+const HISTORY = parseInfo(infoText([B1, B2, B3, B4]));
+
+function mark(name, lsn) {
+  return {
+    format: MARK_FORMAT, source_project: PROJECT, name, lsn,
+    wal: walForLsn("00000001", lsn), created_at: "2026-10-22T18:20:00Z",
+  };
+}
+
+function verified(label) {
+  return VERIFIED.replace("20261022-181600F", label);
 }
 
 function refusal(fn, pattern) {
@@ -123,12 +220,13 @@ test("repository failures map to content-free operator diagnostics", () => {
 });
 
 test("a verify report is clean only when every counter is zero, whatever its exit status", () => {
-  assert.doesNotThrow(() => requireVerified(VERIFIED));
+  assert.doesNotThrow(() => requireVerified(VERIFIED, "20261022-181600F"));
+  refusal(() => requireVerified(VERIFIED, "20261023-020000F"), /did not validate the backup set/);
   const corrupt = VERIFIED.replace("status: ok", "status: error")
     .replace("total valid WAL: 7\n    missing: 0, checksum invalid: 0, size invalid: 0, other: 0", "total valid WAL: 6\n    missing: 0, checksum invalid: 0, size invalid: 0, other: 1");
-  refusal(() => requireVerified(corrupt), /corrupt or unreadable/);
-  refusal(() => requireVerified(VERIFIED.replace("other: 0\n  backup", "other: 1\n  backup")), /corrupt/);
-  refusal(() => requireVerified(""), /corrupt/);
+  refusal(() => requireVerified(corrupt, "20261022-181600F"), /corrupt or unreadable/);
+  refusal(() => requireVerified(VERIFIED.replace("other: 0\n  backup", "other: 1\n  backup"), "20261022-181600F"), /corrupt/);
+  refusal(() => requireVerified("", "20261022-181600F"), /corrupt/);
 });
 
 test("WAL arithmetic matches PostgreSQL file naming across a high-word boundary", () => {
@@ -146,138 +244,273 @@ test("a missing archived segment is refused by name before restore", () => {
   refusal(() => listedSegments(JSON.stringify({ [`0000000100000000/000000010000000000000001-${"a".repeat(40)}.gz`]: { type: "file", size: 0 } })), /empty/);
 });
 
-test("the custody header binds repository, backup, images and database identity", () => {
-  const bound = header();
-  assert.equal(bound.backup.label, "20261022-181600F");
-  assert.equal(bound.database.system_identifier, SYSTEM_ID);
-  assert.deepEqual(bound.entries, CUSTODY_ENTRIES);
-  assert.equal(bound.repository.bucket, "recovery-bucket");
-  assert.doesNotMatch(serialize(bound), /private-key-sentinel|c{48}|access-id/);
-  const expected = { ...VALUES };
-  assert.doesNotThrow(() => validateHeader(JSON.parse(serialize(bound)), expected));
-  refusal(() => validateHeader(bound, { ...expected, postgresImage: "postgres:17" }), /PostgreSQL image differs/);
-  refusal(() => validateHeader(bound, { ...expected, productImage: "synveda/product:other" }), /product image differs/);
-  refusal(() => validateHeader(bound, { ...expected, tenantId: "019b53c0-7c00-7000-8000-000000000046" }), /another bootstrap tenant/);
-  refusal(() => validateHeader({ ...bound, extra: 1 }, expected), /shape was refused/);
-  const otherCluster = METADATA.replace(SYSTEM_ID, "7699557602753359915");
-  refusal(() => buildHeader({
-    info: parseInfo(INFO), metadata: parseMetadata(otherCluster), options: parsePgbackrestConfig(CONFIG, false),
-    caPresent: false, values: VALUES, createdAt: "2026-10-22T18:16:10Z",
-  }), /system identifiers differ/);
+test("known-answer vectors pin the keyed digest and binding MAC construction", () => {
+  const kek = `${"0123456789abcdef".repeat(4)}\n`;
+  const values = Object.fromEntries(CUSTODY_ENTRIES.map((name, index) =>
+    [name, name === "synveda_kms_key" ? kek : `value-${index}\n`]));
+  assert.equal(entryDigest(values), "69371aba3da171df8a5acac8d27e075f9155454ae8090d56179daa3206b7a21b");
+  const facts = {
+    generation: "a".repeat(64), product_image: "synveda/product:0.4.13",
+    postgres_image: "synveda/postgres-pitr:17.11", server_version_num: "170011", pgvector: "0.8.7",
+    schema_head: "12", migration_ledger_sha256: "d".repeat(64), deployment_key_generations: "1",
+    tenant_key_generations: "2",
+  };
+  const summary = {
+    label: "20261022-181600F", start_lsn: "0/4000028", stop_lsn: "0/4000120",
+    start_wal: "000000010000000000000004", stop_wal: "000000010000000000000004",
+  };
+  assert.equal(bindingMac(facts, summary, kek), "0acd67a4a907c94f17c1ef681b9d63d68ad2cf99bebc7a9acee0dcd971e03a97");
+  refusal(() => bindingMac({ ...facts, pgvector: "" }, summary, kek), /binding fact was refused/);
+  refusal(() => bindingMac({ ...facts, pgvector: "0.8 7" }, summary, kek), /binding fact was refused/);
+});
+
+test("a generation header binds repository, cluster identity and a keyed entry digest", () => {
+  const { header } = GEN_1;
+  assert.equal(header.generation, "gen-1");
+  assert.equal(header.ceremony_lsn, "0/3000100");
+  assert.equal(header.database.system_identifier, SYSTEM_ID);
+  assert.deepEqual(header.entries, CUSTODY_ENTRIES);
+  assert.equal(header.repository.bucket, "recovery-bucket");
+  assert.doesNotMatch(serialize(header), /private-key-sentinel|c{48}|access-id|5{64}/);
+  assert.match(GEN_1.name, /^[0-9a-f]{64}$/);
+  assert.doesNotThrow(() => validateGenerationHeader(JSON.parse(serialize(header)), { project: PROJECT, tenantId: TENANT }));
+  refusal(() => validateGenerationHeader(header, { tenantId: "019b53c0-7c00-7000-8000-000000000046" }), /another bootstrap tenant/);
+  refusal(() => validateGenerationHeader(header, { generation: "gen-2" }), /names another generation/);
+  refusal(() => validateGenerationHeader({ ...header, extra: 1 }), /shape was refused/);
+  refusal(() => validateGenerationHeader({ ...header, format: "synveda-pitr-custody-v1" }), /format was refused/);
+  for (const name of CUSTODY_ENTRIES) {
+    const changed = entries({ [name]: name === "synveda_kms_key" ? `${"9".repeat(64)}\n` : "changed\n" });
+    assert.notEqual(entryDigest(changed), header.entry_digest, `${name} must change the digest`);
+  }
+  refusal(() => generation({ values: entries({ synveda_kms_key_ref: "local:other\n" }) }), /exactly the escrowed KEK reference/);
+  const otherCluster = INFO.replace(`"system-id":${SYSTEM_ID}`, '"system-id":7699557602753359915');
+  refusal(() => generation({ info: otherCluster }), /another PostgreSQL cluster/);
   refusal(() => parseMetadata(METADATA.replace("16MB", "64MB")), /16 MiB/);
 });
 
-test("restore planning proves coverage for latest and recorded named targets", () => {
-  const bound = header();
-  const input = { header: bound, info: parseInfo(INFO), verifyReport: VERIFIED };
-  assert.deepEqual(plan({ ...input, listing: listing([1, 2, 3, 4, 5, 6, 7]), target: "latest" }),
-    { set: "20261022-181600F", type: "default", target: "", through_wal: "000000010000000000000007" });
-  refusal(() => plan({ ...input, listing: listing([1, 2, 3, 4, 5, 7]), target: "latest" }), /segment 000000010000000000000006 is missing/);
-  const mark = {
-    format: MARK_FORMAT, source_project: VALUES.project, name: "point-1", lsn: "0/5000090",
-    wal: "000000010000000000000005", created_at: "2026-10-22T18:16:05Z",
+test("scheduled backups and new seals follow the newest generation and its entries", () => {
+  const moved = { ...REPOSITORY, path: "/synveda-moved" };
+  assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, REPOSITORY), GEN_2);
+  assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, { ...REPOSITORY, private_ca: true }), GEN_2);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], entries(), REPOSITORY), /changed after custody generation gen-2 was sealed; seal a new generation/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, moved), /repository changed after custody generation gen-2 was sealed; seal a new generation/);
+  refusal(() => requireCurrentGeneration([], entries(), REPOSITORY), /run pitr-seal first/);
+  const twin = generation({ name: "gen-3", ceremonyLsn: "0/9000050" });
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2, twin], entries(), REPOSITORY), /share one ceremony position/);
+  assert.doesNotThrow(() => requireNewGeneration([], GEN_1.header));
+  assert.doesNotThrow(() => requireNewGeneration([GEN_1], GEN_2.header));
+  const unchanged = generation({ name: "gen-2", ceremonyLsn: "0/9000050" }).header;
+  refusal(() => requireNewGeneration([GEN_1], unchanged), /entries and repository are unchanged since custody generation gen-1/);
+  assert.doesNotThrow(() => requireNewGeneration([GEN_1], { ...unchanged, repository: moved }));
+  refusal(() => requireNewGeneration([GEN_1, GEN_2], generation({ name: "gen-2" }).header), /never overwritten/);
+  refusal(() => requireNewGeneration([GEN_2], generation({ name: "gen-3", ceremonyLsn: "0/8000000" }).header), /precedes the newest/);
+});
+
+test("a binding verifies only with its own facts, backup and KEK", () => {
+  const kek = entries().synveda_kms_key;
+  assert.equal(requireBinding(B1, summary(B1), kek).generation, GEN_1.name);
+  assert.equal(requireBinding(B1, summary(B1), kek).postgres_image, IMAGES.postgres);
+  refusal(() => requireBinding(B1, summary(B3), kek), /backup binding failed its check/);
+  refusal(() => requireBinding(B1, summary(B1), `${"9".repeat(64)}\n`), /backup binding failed its check/);
+  refusal(() => requireBinding(B2, summary(B2), kek), /backup binding failed its check/);
+  for (const key of Object.keys(B1.annotation)) {
+    const value = B1.annotation[key];
+    const tampered = { ...B1, annotation: { ...B1.annotation, [key]: `${value.slice(0, -1)}${value.endsWith("0") ? "1" : "0"}` } };
+    refusal(() => requireBinding(tampered, summary(B1), kek), /backup binding failed its check/);
+    const { [key]: _removed, ...rest } = B1.annotation;
+    refusal(() => requireBinding({ ...B1, annotation: rest }, summary(B1), kek), /backup binding failed its check/);
+  }
+});
+
+test("the new backup is the single unbound full backup since the recorded position", () => {
+  assert.equal(newBackup(parseInfo(infoText([B1, B2])), "0/5000000").label, B2.label);
+  refusal(() => newBackup(parseInfo(infoText([B1])), "0/5000000"), /could not be identified/);
+  refusal(() => newBackup(parseInfo(infoText([B1, B2, B3])), "0/5000000"), /could not be identified/);
+  refusal(() => newBackup(parseInfo(infoText([B1, B3])), "0/7000000"), /could not be identified/);
+});
+
+test("a mark needs the newest generation's entries and a backup bound to it", () => {
+  const markable = { generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, repository: REPOSITORY, info: HISTORY };
+  assert.equal(requireMarkable(markable), GEN_2);
+  refusal(() => requireMarkable({ ...markable, entries: entries() }), /seal a new generation/);
+  refusal(
+    () => requireMarkable({ ...markable, info: parseInfo(infoText([B1, B2, B3])) }),
+    /no backup is bound to custody generation gen-2 yet/,
+  );
+});
+
+test("restore selects the newest bound backup before the target and respects later generations", () => {
+  const select = (owner, target, recorded, generations = [GEN_1, GEN_2], info = HISTORY) =>
+    selectBackup({ header: owner.header, name: owner.name, info, target, mark: recorded, generations });
+  assert.equal(select(GEN_2, "latest").summary.label, B4.label);
+  refusal(() => select(GEN_1, "latest"), /later custody generation exists/);
+  refusal(() => select(GEN_1, "latest", undefined, [GEN_1]), /later custody generation exists/);
+  assert.equal(select(GEN_1, "latest", undefined, [GEN_1], parseInfo(infoText([B1, B2, B3]))).summary.label, B3.label);
+  assert.equal(select(GEN_1, "name:skip-unbound", mark("skip-unbound", "0/7000090")).summary.label, B1.label);
+  assert.equal(select(GEN_1, "name:before-gen-2", mark("before-gen-2", "0/8800000")).summary.label, B3.label);
+  refusal(() => select(GEN_1, "name:after-gen-2", mark("after-gen-2", "0/9500000")), /at or past a later generation's ceremony/);
+  refusal(() => select(GEN_1, "name:after-b4", mark("after-b4", "0/B000090"), [GEN_1]), /at or past a later generation's ceremony/);
+  refusal(() => select(GEN_2, "name:after-gen-2", mark("after-gen-2", "0/9500000")), /no backup bound to this custody generation ends before/);
+  assert.equal(select(GEN_2, "name:late", mark("late", "0/B000090")).summary.label, B4.label);
+  refusal(() => select(GEN_1, "name:early", mark("early", "0/3800000")), /ends before the restore mark/);
+  refusal(() => select(GEN_1, "name:other", mark("early", "0/3800000")), /recorded mark/);
+  refusal(() => select(GEN_1, "time:2026-10-22"), /latest or name/);
+  refusal(() => select(GEN_1, "name:foreign", { ...mark("foreign", "0/7000090"), source_project: "synveda-reference" }), /another source/);
+  const otherCluster = parseInfo(infoText([B1]).replace(`"system-id":${SYSTEM_ID}`, '"system-id":7699557602753359915'));
+  refusal(() => select(GEN_1, "latest", undefined, [GEN_1], otherCluster), /another PostgreSQL cluster/);
+  // Only a generation annotation marks a boundary, not an operator's own note.
+  const noted = backup({ label: "20261022-182000F", segmentNumber: 12, annotation: { "operator-note": "pre-upgrade" } });
+  const notedInfo = parseInfo(infoText([B1, B2, B3, noted], "00000001000000000000000C"));
+  assert.equal(select(GEN_1, "latest", undefined, [GEN_1], notedInfo).summary.label, B3.label);
+});
+
+test("seals, backups and marks need PostgreSQL to run with the project's pgBackRest files", () => {
+  const config = "a".repeat(64);
+  const ca = "b".repeat(64);
+  const report = (configDigest, caDigest) =>
+    `${configDigest}  /var/run/postgresql/pgbackrest.conf\n${caDigest}  /var/run/postgresql/pgbackrest-ca.pem\n`;
+  assert.doesNotThrow(() => requireStagedConfig({ config }, report(config, "absent")));
+  assert.doesNotThrow(() => requireStagedConfig({ config, ca }, report(config, ca)));
+  for (const [expected, staged] of [
+    [{ config }, report("c".repeat(64), "absent")],
+    [{ config, ca }, report(config, "c".repeat(64))],
+    [{ config, ca }, report(config, "absent")],
+    [{ config }, report(config, ca)],
+    [{ config }, `${config}  /var/run/postgresql/pgbackrest.conf`],
+  ]) {
+    refusal(() => requireStagedConfig(expected, staged), /run make compose-up first/);
+  }
+});
+
+test("restore planning checks the binding, images, verified set and WAL coverage", () => {
+  const kek = entries().synveda_kms_key;
+  const info = parseInfo(infoText([B1, B2, B3]));
+  const input = {
+    header: GEN_1.header, name: GEN_1.name, kek, info, set: B3.label, verifyReport: verified(B3.label),
+    generations: [GEN_1], images: IMAGES,
   };
-  assert.deepEqual(plan({ ...input, listing: listing([4, 5]), target: "name:point-1", mark }),
-    { set: "20261022-181600F", type: "name", target: "point-1", through_wal: "000000010000000000000005" });
-  refusal(() => plan({ ...input, listing: listing([4]), target: "name:point-1", mark }), /missing/);
-  refusal(() => plan({ ...input, listing: listing([4, 5]), target: "name:point-1", mark: { ...mark, lsn: "0/4000020", wal: "000000010000000000000004" } }), /precedes the end of the base backup/);
-  refusal(() => plan({ ...input, listing: listing([4, 5]), target: "name:other", mark }), /recorded mark/);
-  refusal(() => plan({ ...input, listing: listing([4, 5]), target: "time:2026-10-22" }), /latest or name/);
-  const moved = parseInfo(INFO.replace('"stop":"0/4000120"', '"stop":"0/4000200"'));
-  refusal(() => plan({ ...input, info: moved, listing: listing([4, 5, 6, 7]), target: "latest" }), /changed in the repository/);
+  assert.deepEqual(plan({ ...input, listing: listing([8, 9, 10, 11]), target: "latest" }),
+    { set: B3.label, type: "default", target: "", through_wal: "00000001000000000000000B" });
+  refusal(() => plan({ ...input, listing: listing([8, 9, 11]), target: "latest" }), /segment 00000001000000000000000A is missing/);
+  const recorded = mark("point-1", "0/7000090");
+  assert.deepEqual(plan({ ...input, set: B1.label, verifyReport: verified(B1.label), listing: listing([4, 5, 6, 7]), target: "name:point-1", mark: recorded }),
+    { set: B1.label, type: "name", target: "point-1", through_wal: "000000010000000000000007" });
+  refusal(() => plan({ ...input, listing: listing([8, 9, 10, 11]), target: "latest", set: B1.label }), /not the one selection chose/);
+  refusal(() => plan({ ...input, listing: listing([8, 9, 10, 11]), target: "latest", verifyReport: verified(B1.label) }), /did not validate the backup set/);
+  refusal(() => plan({ ...input, listing: listing([8, 9, 10, 11]), target: "latest", images: { ...IMAGES, postgres: "postgres:17" } }), /PostgreSQL image differs/);
+  refusal(() => plan({ ...input, listing: listing([8, 9, 10, 11]), target: "latest", images: { ...IMAGES, product: "synveda/product:other" } }), /restore first, then upgrade/);
+  const forged = parseInfo(infoText([B1, B2, { ...B3, annotation: { ...B3.annotation, "synveda-product-image": "synveda/product:other" } }]));
+  refusal(() => plan({ ...input, info: forged, listing: listing([8, 9, 10, 11]), target: "latest", images: { ...IMAGES, product: "synveda/product:other" } }), /backup binding failed its check/);
+});
+
+test("replay must reach the last WAL segment the plan needs", () => {
+  assert.doesNotThrow(() => requireReplayReached("000000010000000000000007", "0/7000090"));
+  assert.doesNotThrow(() => requireReplayReached("000000010000000000000007", "0/8000000"));
+  refusal(() => requireReplayReached("000000010000000000000007", "0/6FFFFF8"), /replayed WAL only to 0\/6FFFFF8/);
 });
 
 function openedDirectory(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "synveda-pitr-opened-"));
   chmodSync(dir, 0o700);
-  const hex = (character) => `${character.repeat(64)}\n`;
-  const values = {
-    keycloak_convergence_admin_password: hex("1"), keycloak_database_password: hex("2"),
-    pgbackrest_cipher_pass: `${CIPHER}\n`, postgres_owner_password: hex("3"),
-    synveda_gateway_password: hex("4"), synveda_kms_key: hex("5"), synveda_kms_key_ref: "local:ops5\n",
-    synveda_migrator_password: hex("6"), synveda_worker_password: hex("7"),
-  };
-  for (const [url, role, password] of [
-    ["synveda_migrator_database_url", "synveda_migrator", "6"],
-    ["synveda_gateway_database_url", "synveda_gateway", "4"],
-    ["synveda_worker_database_url", "synveda_worker", "7"],
-  ]) values[url] = `postgres://${role}:${password.repeat(64)}@postgres:5432/synveda\n`;
-  for (const [name, value] of Object.entries({ ...values, ...overrides })) {
+  for (const [name, value] of Object.entries({ ...entries(), ...overrides })) {
     writeFileSync(join(dir, name), value, { mode: 0o600 });
     chmodSync(join(dir, name), 0o600);
   }
-  writeFileSync(join(dir, "header.json"), serialize(header()), { mode: 0o600 });
+  writeFileSync(join(dir, "header.json"), serialize(GEN_1.header), { mode: 0o600 });
   return dir;
 }
 
-test("opened custody entries must be the exact consistent credential set", () => {
-  const bound = header();
+test("opened custody entries must be the exact consistent credential set of their generation", () => {
   for (const [overrides, pattern] of [
     [{}, null],
     [{ extra_secret: "x\n" }, /inventory was refused/],
     [{ synveda_gateway_database_url: `postgres://synveda_gateway:${"9".repeat(64)}@postgres:5432/synveda\n` }, /does not match its role credential/],
-    [{ synveda_kms_key_ref: "local:another\n" }, /KEK reference is not one/],
+    [{ synveda_kms_key_ref: "local:another\n" }, /KEK reference is not the one/],
     [{ synveda_kms_key: "not-a-key\n" }, /synveda_kms_key was refused/],
+    [{ keycloak_database_password: `${"8".repeat(64)}\n` }, /do not match their generation header/],
   ]) {
     const dir = openedDirectory(overrides);
     try {
-      if (pattern) refusal(() => validateOpenedEntries(dir, bound), pattern);
-      else assert.equal(validateOpenedEntries(dir, bound).synveda_kms_key_ref, "local:ops5\n");
+      if (pattern) refusal(() => validateOpenedEntries(dir, GEN_1.header), pattern);
+      else assert.equal(validateOpenedEntries(dir, GEN_1.header).synveda_kms_key_ref, "local:ops5\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  const dir = openedDirectory();
-  try {
-    const mixed = { ...bound, database: { ...bound.database, kek_refs: ["local:old", "local:ops5"] } };
-    refusal(() => validateOpenedEntries(dir, mixed), /more than one KEK reference/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("a target repository configuration must name the escrowed repository and passphrase", () => {
-  const bound = header();
-  const options = parsePgbackrestConfig(CONFIG, false);
-  assert.doesNotThrow(() => requireSameRepository(bound, options, false, `${CIPHER}\n`));
+  const { header } = GEN_1;
+  assert.doesNotThrow(() => requireSameRepository(header, OPTIONS, false, `${CIPHER}\n`));
   const viaCa = parsePgbackrestConfig(CONFIG.replace(
     "repo1-storage-verify-tls=y\n",
     "repo1-storage-verify-tls=y\nrepo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem\n",
   ), true);
-  assert.doesNotThrow(() => requireSameRepository(bound, viaCa, true, `${CIPHER}\n`));
-  refusal(() => requireSameRepository(bound, parsePgbackrestConfig(CONFIG.replace("recovery-bucket", "other-bucket"), false), false, `${CIPHER}\n`), /different repository/);
-  refusal(() => requireSameRepository(bound, options, false, `${"d".repeat(48)}\n`), /passphrase differs/);
+  assert.doesNotThrow(() => requireSameRepository(header, viaCa, true, `${CIPHER}\n`));
+  refusal(() => requireSameRepository(header, parsePgbackrestConfig(CONFIG.replace("recovery-bucket", "other-bucket"), false), false, `${CIPHER}\n`), /different repository/);
+  refusal(() => requireSameRepository(header, OPTIONS, false, `${"d".repeat(48)}\n`), /passphrase differs/);
 });
 
-test("the planning command refuses without echoing repository secrets", () => {
-  const dir = openedDirectory();
+test("a restored project keeps its marker across the custody format change", () => {
+  const repository = { endpoint: "s3.example.test", bucket: "recovery-bucket", path: "/synveda/source" };
+  const own = parsePgbackrestConfig(CONFIG.replace("repo1-path=/synveda/source", "repo1-path=/synveda/target"), false);
+  const v1 = {
+    format: "synveda-pitr-restored-v1", source_project: PROJECT, backup_id: "gen-1", repository,
+    restored_at: "2026-10-22T18:30:00Z",
+  };
+  const v2 = {
+    format: RESTORED_FORMAT, source_project: PROJECT, generation: "gen-1", backup_label: B1.label, repository,
+    restored_at: "2026-10-22T18:30:00Z",
+  };
+  for (const marker of [v1, v2]) {
+    assert.doesNotThrow(() => requireOwnRepository(marker, own));
+    refusal(() => requireOwnRepository(marker, OPTIONS), /give it its own repository path/);
+  }
+  refusal(() => requireOwnRepository({ ...v2, format: "synveda-pitr-restored-v9" }, own), /restore marker format was refused/);
+});
+
+function custodyRoot(generations) {
+  const root = mkdtempSync(join(tmpdir(), "synveda-pitr-custody-"));
+  chmodSync(root, 0o700);
+  for (const { header } of generations) {
+    mkdirSync(join(root, header.generation), { mode: 0o700 });
+    writeFileSync(join(root, header.generation, "binding.json"), serialize(header), { mode: 0o600 });
+  }
+  return root;
+}
+
+test("the planning commands refuse retired generations and never echo repository secrets", () => {
+  const opened = openedDirectory();
+  const custody = custodyRoot([GEN_1]);
   const work = mkdtempSync(join(tmpdir(), "synveda-pitr-cli-"));
   try {
     const files = {
-      config: CONFIG.replace("recovery-bucket", "other-bucket"), info: INFO, verify: VERIFIED,
-      listing: listing([4, 5, 6, 7]),
+      config: CONFIG.replace("recovery-bucket", "other-bucket"), info: infoText([B1, B2, B3]),
+      verify: verified(B3.label), listing: listing([8, 9, 10, 11]),
     };
     for (const [name, value] of Object.entries(files)) writeFileSync(join(work, name), value, { mode: 0o600 });
-    const result = spawnSync(process.execPath, [
-      TOOL, "plan", "--opened-dir", dir, "--info", join(work, "info"), "--verify", join(work, "verify"),
+    const planWith = () => spawnSync(process.execPath, [
+      TOOL, "plan", "--opened-dir", opened, "--custody-root", custody, "--info", join(work, "info"),
+      "--target", "latest", "--marks-dir", work, "--project", PROJECT, "--generation", "gen-1",
+      "--tenant-id", TENANT, "--set", B3.label, "--verify", join(work, "verify"),
       "--listing", join(work, "listing"), "--config", join(work, "config"), "--ca", "false",
-      "--target", "latest", "--marks-dir", work, "--project", VALUES.project, "--backup-id", VALUES.backupId,
-      "--tenant-id", VALUES.tenantId, "--postgres-image", VALUES.postgresImage, "--product-image", VALUES.productImage,
+      "--postgres-image", IMAGES.postgres, "--product-image", IMAGES.product,
     ], { encoding: "utf8" });
-    assert.equal(result.status, 78, result.stderr);
-    assert.match(result.stderr, /names a different repository/);
-    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /private-key-sentinel|c{48}|access-id/);
+    const refused = planWith();
+    assert.equal(refused.status, 78, refused.stderr);
+    assert.match(refused.stderr, /names a different repository/);
+    assert.doesNotMatch(`${refused.stdout}${refused.stderr}`, /private-key-sentinel|c{48}|access-id/);
     writeFileSync(join(work, "config"), CONFIG);
-    const accepted = spawnSync(process.execPath, [
-      TOOL, "plan", "--opened-dir", dir, "--info", join(work, "info"), "--verify", join(work, "verify"),
-      "--listing", join(work, "listing"), "--config", join(work, "config"), "--ca", "false",
-      "--target", "latest", "--marks-dir", work, "--project", VALUES.project, "--backup-id", VALUES.backupId,
-      "--tenant-id", VALUES.tenantId, "--postgres-image", VALUES.postgresImage, "--product-image", VALUES.productImage,
-    ], { encoding: "utf8" });
+    const accepted = planWith();
     assert.equal(accepted.status, 0, accepted.stderr);
-    assert.equal(accepted.stdout, "20261022-181600F|default||000000010000000000000007\n");
+    assert.equal(accepted.stdout, `${B3.label}|default||00000001000000000000000B\n`);
+
+    mkdirSync(join(custody, "gen-0"), { mode: 0o700 });
+    writeFileSync(join(custody, "gen-0", "binding.json"), `${JSON.stringify({ format: "synveda-pitr-custody-v1" })}\n`, { mode: 0o600 });
+    const retired = planWith();
+    assert.equal(retired.status, 78, retired.stderr);
+    assert.match(retired.stderr, /custody generation gen-0 uses a retired format; move it out of the custody root/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(work, { recursive: true, force: true });
+    for (const dir of [opened, custody, work]) rmSync(dir, { recursive: true, force: true });
   }
 });

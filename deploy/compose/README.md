@@ -651,29 +651,66 @@ work. Set `SYNVEDA_PITR_ENABLED=true` on every lifecycle call for the project.
 Development builds the `pitr` image target. Reference mode requires an
 operator-supplied digest-bound image built from that target.
 
-### Back up and seal custody
+### Seal a custody generation
 
 ```sh
 export SYNVEDA_PITR_ENABLED=true
 export SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key
 export SYNVEDA_RECOVERY_CUSTODIAN=ops-escrow-1
-export SYNVEDA_BACKUP_ID=gen-20261022
+export SYNVEDA_CUSTODY_GENERATION=gen-20261022
 make compose-up
-make compose-pitr-backup
+make compose-pitr-seal
 ```
 
-`pitr-backup` creates or checks the stanza, checks WAL archiving and takes a
-full base backup without automatic expiry. The backup requests an immediate
-checkpoint, so expect a short I/O burst rather than a wait of up to
-`checkpoint_timeout`. It then reads the repository and
-cluster identifiers, seals `custody.svrc` with the custodian key, reopens it to
-prove the seal, and publishes `custody.svrc` and the clear `binding.json` under
-`deploy/compose/backups/secrets/<project>/<backup-id>`. Use
-`SYNVEDA_RECOVERY_SECRETS_ROOT` for another mode-0700 root. A generation ID is
-never reused. The custodian key must be absolute, mode 0600 and outside the
-repository, the project inputs and the recovery roots. Move the bundle
-off-host by the custodian's own route, never to the bucket. A KEK replacement
-needs a new generation (see below).
+A custody generation escrows the project's KEK and reference, the repository
+cipher passphrase and the database and convergence credentials. Seal one
+when PITR starts and again after any of those entries or the repository
+locator changes; `pitr-seal` refuses when neither has changed since the
+newest generation. It checks that first, then creates or checks the stanza and WAL archiving, and stops the
+gateway, worker and Keycloak. With writers stopped it writes a PostgreSQL
+restore point that becomes the generation's ceremony position and takes a full
+base backup without automatic expiry. It then seals the identifiers-only
+header and the entries into `custody.svrc` with the custodian key, reopens it
+to prove the seal, and publishes `custody.svrc` and the clear `binding.json`
+under `deploy/compose/backups/secrets/<project>/<generation>`, or
+`SYNVEDA_RECOVERY_SECRETS_ROOT`. Finally it binds the backup to the generation
+(below) and restarts the writers. The backup requests an immediate checkpoint,
+so expect a short I/O burst; the writer outage lasts as long as the backup.
+
+A generation name is never reused. The custodian key must be absolute, mode
+0600 and outside the repository, the project inputs and the recovery roots.
+Move `custody.svrc` off-host by the custodian's own route, never to the
+bucket. `binding.json` stays in the custody root: scheduled backups and marks
+read it, and a restore host needs every generation's `binding.json`. A seal
+that fails after the writer stop leaves them stopped and keeps the project
+lock. After a definite Docker failure, `down` reports that it takes the lock
+over and `up` then resumes the project; otherwise follow the retained-lock
+steps under
+[Logical backup and isolated restore](#logical-backup-and-isolated-restore).
+If the seal had published its generation, it says so: run `pitr-backup` as
+soon as the project is up; an extra bound backup is harmless. Until a bound
+backup completes, `latest` is refused and only marks recorded under the
+previous generation restore.
+
+### Scheduled base backups
+
+```sh
+SYNVEDA_PITR_ENABLED=true make compose-pitr-backup
+```
+
+`pitr-backup` runs without the custodian key; schedule it daily with the
+host's scheduler. It recomputes a digest of the escrowed entries keyed from
+the KEK and refuses, before any repository write, when they or the
+repository locator differ from the newest generation's; alert on that and
+seal a new generation. `pitr-seal`, `pitr-backup` and `pitr-mark` also refuse
+while PostgreSQL runs with a pgBackRest configuration or repository CA other
+than the project's, so run `make compose-up` after changing either. Otherwise it
+checks WAL archiving, takes a full base backup and binds it. A binding is a
+set of pgBackRest annotations on the backup: the generation's name, the
+product and PostgreSQL images, server and pgvector versions, migration head
+and ledger digest, key generation counts and a MAC over them, the backup label
+and its LSN and WAL range under a second KEK-derived key. A backup whose
+binding did not complete stays unbound, and restore never selects it.
 
 Record named recovery points while the source runs:
 
@@ -681,8 +718,11 @@ Record named recovery points while the source runs:
 SYNVEDA_PITR_MARK=before-change make compose-pitr-mark
 ```
 
-`pitr-mark` creates a PostgreSQL restore point, switches WAL and waits up to
-120 seconds until the archive holds that segment. It then records the mark's
+`pitr-mark` refuses while the escrowed entries or the repository locator
+differ from the newest generation's, and until a backup bound to that
+generation exists. It then
+creates a PostgreSQL restore point, switches WAL and waits up to 120 seconds
+until the archive holds that segment. It then records the mark's
 LSN and segment under `deploy/compose/backups/marks/<project>`, or
 `SYNVEDA_PITR_MARK_ROOT`. A mark name is never reused. If the wait expires,
 check `pg_stat_archiver` and use a new name.
@@ -704,7 +744,7 @@ read-only object-store credential is preferred. Then:
 export SYNVEDA_PITR_ENABLED=true
 export SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key
 export SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-development-acceptance-local
-export SYNVEDA_BACKUP_ID=gen-20261022
+export SYNVEDA_CUSTODY_GENERATION=gen-20261022
 export SYNVEDA_PITR_TARGET=name:before-change   # or latest
 export SYNVEDA_COMPOSE_PROJECT_SUFFIX=acceptance-restore1
 export SYNVEDA_COMPOSE_IPV4_POOL=10.231.46.0/24
@@ -715,18 +755,25 @@ make compose-pitr-restore
 Before it changes any target state, the command:
 
 1. proves the target project is absent and opens the custody bundle;
-2. requires the selected product and PostgreSQL images to match those that
-   took the backup (restore first, then upgrade);
-3. reads repository `info`, `verify` and the WAL listing;
-4. requires a clean verify report, the recorded backup set and system
-   identifier, and every WAL segment from the base backup to the target.
+2. reads repository `info` and selects the newest backup bound to the
+   generation that ends before the target. It refuses `latest` when a later
+   generation exists, and a mark at or past a later generation's ceremony
+   position; such targets need the later generation's entries;
+3. requires the binding's MAC to verify under the escrowed KEK and its product
+   and PostgreSQL images to match the selected ones (restore first, then
+   upgrade);
+4. runs `verify` on the selected backup only and reads the WAL listing;
+5. requires a clean verify report, the generation's system identifier and
+   repository, and every WAL segment from the selected backup to the target.
    pgBackRest neither reports a missing middle segment nor fails its exit
    status for a corrupt object, and a restore to `latest` would otherwise stop
    silently at a gap.
 
 It then installs the escrowed credentials into the target, restores into the
 empty volume with `archive-mode=off`, starts PostgreSQL with archiving off and
-waits for promotion. Next it reruns the database authority convergence and the
+waits for promotion. Replay must have reached the last segment the plan
+needed: a segment that cannot be fetched during replay would otherwise end a
+`latest` restore early, and PostgreSQL would promote there. Next it reruns the database authority convergence and the
 read-only `migration-check` (schema lineage, authority and forced RLS). It runs
 the tenant audit/key verifier, which requires every key generation to name and
 open under the escrowed KEK, and the wrong-key refusal. Finally it starts the
@@ -749,6 +796,11 @@ credentials or content:
 | expired or revoked credential | `repository credentials were refused; renew …` |
 | untrusted CA | `repository TLS certificate was not trusted …` |
 | wrong custodian key or replaced header | `recovery custody bundle did not open under this custodian key` |
+| changed or forged backup annotations | `backup binding failed its check …` |
+| no bound backup before the target | `no backup bound to this custody generation ends before the restore mark` |
+| target needs a later generation | `a later custody generation exists …` or `… at or past a later generation's ceremony …` |
+| a generation sealed before custody generations | `custody generation … uses a retired format; move it out of the custody root` |
+| replay ended before the planned WAL | `restored PostgreSQL replayed WAL only to …` |
 | different image, tenant or repository | names the mismatched binding |
 | KEK reference not held by the custody set | `recovery verification found tenant key reference …` |
 
@@ -771,7 +823,7 @@ It finds the reviewed ingestion-retry fixture in server state and composes
 fresh context that must select it. It then proposes a new Knowledge item that
 must wait for review; the reviewer approves it, the author applies it, and the
 audit chain must record the change and still verify. Restore to a point after
-the source's `make compose-acceptance`, and run the source's `pitr-backup`,
+the source's `make compose-acceptance`, and run the source's `pitr-seal`,
 `pitr-mark` and `down` with that run's `SYNVEDA_COMPOSE_PROFILES`. Each run
 leaves one synthetic Knowledge item and one ended Session on the target.
 
@@ -787,8 +839,11 @@ database restore cannot prove present-day authorization.
 ### Recurring drill and retention
 
 `deploy/compose/scripts/pitr-drill.sh` restores one generation into a
-disposable `acceptance-drill-*` project, then removes only that project. It
-writes a JSON result and a Prometheus textfile `pitr-drill.prom` into
+disposable `acceptance-drill-*` project, then removes only that project. A
+pass verifies the restored backup only; the weekly full-repository `verify`
+is not implemented yet. It refuses a target that already holds a restore. It
+writes a JSON result naming the restored backup label and, for a pass, the
+pass time, and a Prometheus textfile `pitr-drill.prom` into
 `SYNVEDA_PITR_DRILL_RESULT_ROOT`. The textfile has result, duration
 (first command to browser login), generation age, last-success time and
 whether the target was removed, which `reset` decides. A failed `down` or
@@ -797,7 +852,7 @@ remove is also named there, and the drill exits non-zero.
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
-SYNVEDA_BACKUP_ID=gen-20261022 \
+SYNVEDA_CUSTODY_GENERATION=gen-20261022 \
 SYNVEDA_PITR_DRILL_SUFFIX=acceptance-drill-20261023 \
 SYNVEDA_PITR_DRILL_IPV4_POOL=10.231.47.0/24 \
 SYNVEDA_PITR_DRILL_RESULT_ROOT=/var/lib/synveda-drills \
@@ -811,9 +866,8 @@ entry that sets a new suffix per run. Alert when the textfile reports failure
 or a target left in place, or when no drill has passed within the owner's
 interval. The first small-team offer's accepted cadence is weekly; no
 staleness alert threshold is set yet. Base backups never expire automatically. Run an explicit `pgbackrest expire`
-only after a newer generation has passed a drill, and never expire the newest
-verified generation. Scheduled daily backups with window expiry after each
-passing drill are decided in
+only after a newer backup has passed a drill, and never expire the newest
+verified backup. Window expiry after each passing drill is decided in
 [ADR-0154 amendment 1](../../docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md)
 but not yet implemented.
 
@@ -838,7 +892,11 @@ role. Then it recreates both services and repeats the smoke. The command
 rewraps every deployment and tenant key generation, retired ones included, by
 compare-and-set. It records `tenant.key.rewrapped` audit events with
 references and counts, refuses any row on a third KEK and resumes after
-interruption. Then take a new `pitr-backup` generation. Older generations open
+interruption. Scheduled `pitr-backup` then refuses until `pitr-seal` seals a
+generation for the new KEK; run it next. Commits between the rewrap and the
+end of that seal's backup cannot be restored: the older generation cannot
+open the rewrapped keys, and no newer backup ends before them. Until the
+ceremony changes entries itself, keep that interval short. Older generations open
 only with the retiring KEK, and `pitr-restore` refuses a custody set whose
 reference the restored database does not name.
 

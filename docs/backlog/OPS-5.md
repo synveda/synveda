@@ -72,13 +72,15 @@ What these values require of the current mechanism:
 
 The drill cadence and custodian key rows above also changed on 2026-12-21.
 [ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
-Implementation is the next OPS-5 step:
-- a scheduled `pitr-backup` mode without the custodian key;
-- seal ceremonies that keep product and identity writers stopped until the
-  bound backup completes;
-- a `pitr-drill.sh` record that names the restored backup and when it passed;
+Custody generations, scheduled bound backups and restore under generations
+are implemented in source (see Implemented, 2026-12-23). Still to do:
 - the expiry step, its invariant checks and the retirement of a superseded
   repository path;
+- the weekly drill's full-repository `verify`, as its own step outside the
+  timed restore;
+- ceremonies that change an escrowed entry inside the writer stop (today a
+  change is made first, scheduled backups refuse, and `pitr-seal` seals it),
+  and a new repository path when the cipher passphrase changes;
 - a local object-lock rehearsal.
 
 Incident ownership remains open.
@@ -104,6 +106,9 @@ Prometheus data. External OIDC providers and directories remain external
 recovery dependencies with their own owners.
 
 ### Implemented (2026-10-22, source)
+
+Custody generations (2026-12-23, below) replaced this list's per-backup seal
+and full `verify`.
 
 - `pitr-backup` takes the encrypted full backup without automatic expiry. It
   then seals a per-generation `custody.svrc` under a separate custodian key
@@ -132,6 +137,32 @@ recovery dependencies with their own owners.
   generation age and last success.
 - A latent fault in the existing `pitr-backup` was fixed: pgBackRest defaulted
   to a nonexistent `postgres` role in the bundled cluster.
+
+### Implemented (2026-12-23, source)
+
+- `pitr-seal` seals a custody generation once per change to an escrowed
+  entry or the repository locator; before it stops writers it refuses when
+  neither changed. With the gateway, worker and Keycloak stopped, it records a restore point as the
+  generation's position and takes a full backup. It then seals the header
+  (identifiers, position and a KEK-keyed entry digest) and the entries,
+  reopens the bundle, publishes `custody.svrc` and `binding.json`, binds the
+  backup and resumes the writers. A failure after the stop keeps writers
+  stopped and the project lock held.
+- Scheduled `pitr-backup` needs no custodian key. It refuses before any
+  repository write when the entry digest or the repository locator differs
+  from the newest generation's, then binds each backup with pgBackRest annotations and a MAC
+  under a second KEK-derived key.
+- `pitr-mark` refuses until a backup bound to the newest generation exists.
+- `pitr-restore` takes `SYNVEDA_CUSTODY_GENERATION`. It selects the newest
+  bound backup that ends before the target, refuses a target that needs a
+  later generation, and checks the binding, images and repository before
+  `verify --set` on that backup. After promotion it requires replay to have
+  reached the planned WAL.
+- `pitr-drill.sh` records the restored backup label and when the drill passed
+  (`synveda-pitr-drill-v2`), and refuses a target that already holds a
+  restore.
+- Generations sealed by the 2026-10-22 flow cannot be restored; a custody
+  root that still holds one is refused by name.
 
 ### Evidence
 
@@ -259,6 +290,23 @@ recovery dependencies with their own owners.
   Version listing paginated past 1000 entries under one prefix. Unlike S3,
   the server accepted an upload without `Content-MD5` or a checksum header,
   so the rehearsal cannot show that pgBackRest sends one.
+- Custody generations (2026-12-23, the same microVM; see the
+  [record](../../demos/evidence/ops5-custody-generations-rehearsal.json)).
+  Planner tests pin known-answer vectors for the entry digest and binding MAC,
+  which an independent implementation reproduced, and fake-Docker lifecycle
+  tests cover the ceremony, scheduled backups, marks and selection with their
+  refusals. The two-point rehearsal sealed `gen-1` with writers stopped,
+  bound one backup and left a second unbound. It restored all three targets
+  from the bound backup in 25 to 27 seconds and refused nine faults,
+  including a forged annotation. A segment removed after planning ended a
+  `latest` replay at `0/9000000` short of the planned WAL, and the restore was
+  refused after promotion. Through Compose on a fresh source project,
+  `pitr-seal` created the stanza and sealed `gen-1` in 253 seconds, a
+  scheduled `pitr-backup` without the custodian key bound a second backup,
+  and `pitr-drill.sh` restored a mark from that newer backup in 286 seconds
+  and removed its target. Earlier passes on an existing source sealed `gen-2`
+  and restored two more marks. That source's first generation, sealed in the
+  earlier format, cannot be restored and was moved out of its custody root.
 
 ### Limits of this evidence
 
@@ -342,14 +390,14 @@ export SYNVEDA_PITR_ENABLED=true SYNVEDA_RECOVERY_CUSTODIAN=<custodian>
 export SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key
 export SYNVEDA_COMPOSE_PROFILES=demo,browser-acceptance
 make compose-acceptance                            # source with product state
-SYNVEDA_BACKUP_ID=gen-1 make compose-pitr-backup
+SYNVEDA_CUSTODY_GENERATION=gen-1 make compose-pitr-seal
 # write product state 1 through the public API, then
 SYNVEDA_PITR_MARK=point-1 make compose-pitr-mark
 # write product state 2, then
 SYNVEDA_PITR_MARK=point-2 make compose-pitr-mark
 make compose-down                                  # source storage unavailable from here
 # on the isolated target, once per point (fresh suffix and /24 each time):
-SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA_BACKUP_ID=gen-1 \
+SYNVEDA_PITR_TARGET=name:point-1 SYNVEDA_RESTORE_SOURCE_PROJECT=<source> SYNVEDA_CUSTODY_GENERATION=gen-1 \
   SYNVEDA_CONFIRM_RESTORE=<source>:gen-1:<target> make compose-pitr-restore
 make compose-restore-acceptance                    # same target selectors
 ```

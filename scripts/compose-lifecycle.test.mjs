@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -175,6 +176,78 @@ const manifest = {
   keycloak: { bytes: keycloak.length, sha256: digest(keycloak) },
 };
 writePrivate("manifest.json", JSON.stringify(manifest) + "\\n");
+`,
+  );
+  // A repository whose backups, annotations and archived WAL follow the
+  // lifecycle's own calls, so restore checks the binding the lifecycle wrote.
+  executable(
+    join(bin, "fake-pitr-repository"),
+    `#!${process.execPath}
+const { readFileSync, writeFileSync } = require("node:fs");
+const [command, path, ...rest] = process.argv.slice(2);
+const text = readFileSync(path, "utf8");
+const systemId = /"system-id":(\\d+)/.exec(text)[1];
+const [stanza] = JSON.parse(text.replace(\`"system-id":\${systemId}\`, '"system-id":"exact"'));
+const hex = (value) => value.toString(16).toUpperCase();
+const wal = (number) => \`00000001\${hex(Math.floor(number / 256)).padStart(8, "0")}\${hex(number % 256).padStart(8, "0")}\`;
+const lsn = (number, offset) => \`\${hex(Math.floor(number / 256))}/\${hex(number % 256)}\${offset}\`;
+const number = (name) => Number.parseInt(name.slice(8, 16), 16) * 256 + Number.parseInt(name.slice(16), 16);
+const next = Math.max(number(stanza.archive[0].max), ...stanza.backup.map((entry) => number(entry.archive.stop))) + 1;
+const save = () => writeFileSync(path, JSON.stringify([stanza]).replace('"system-id":"exact"', \`"system-id":\${systemId}\`));
+switch (command) {
+  case "position":
+    stanza.archive[0].max = wal(next);
+    save();
+    process.stdout.write(\`\${lsn(next, "000090")}|\${wal(next)}\\n\`);
+    break;
+  case "current":
+    process.stdout.write(\`\${lsn(next, "000028")}\\n\`);
+    break;
+  case "archived":
+    process.stdout.write(\`\${stanza.archive[0].max}\\n\`);
+    break;
+  case "backup": {
+    const at = next + 1;
+    const time = 1792692960 + 60 * stanza.backup.length;
+    stanza.backup.push({
+      archive: { start: wal(at), stop: wal(at) }, backrest: { format: 5, version: "2.60.2" },
+      database: { id: 1, "repo-key": 1 }, error: false,
+      info: { delta: 1, repository: { delta: 1, size: 1 }, size: 1 },
+      label: \`20261022-18\${String(16 + stanza.backup.length).padStart(2, "0")}00F\`,
+      lsn: { start: lsn(at, "000028"), stop: lsn(at, "000120") }, prior: null, reference: null,
+      timestamp: { start: time, stop: time + 5 }, type: "full",
+    });
+    stanza.archive[0].max = wal(at);
+    save();
+    break;
+  }
+  case "annotate": {
+    const label = rest.find((argument) => argument.startsWith("--set=")).slice(6);
+    const entry = stanza.backup.find((candidate) => candidate.label === label);
+    if (!entry) process.exit(56);
+    entry.annotation ??= {};
+    for (const argument of rest.filter((value) => value.startsWith("--annotation="))) {
+      const pair = argument.slice(13);
+      entry.annotation[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
+    }
+    save();
+    break;
+  }
+  case "verify": {
+    const lines = ["stanza: synveda", "status: ok", "  archiveId: 17-1, total WAL checked: 7, total valid WAL: 7",
+      "    missing: 0, checksum invalid: 0, size invalid: 0, other: 0"];
+    for (const entry of stanza.backup.filter((candidate) => candidate.label === rest[0])) {
+      lines.push(
+        \`  backup: \${entry.label}, status: valid, total files checked: 968, total valid files: 968\`,
+        "    missing: 0, checksum invalid: 0, size invalid: 0, other: 0",
+      );
+    }
+    process.stdout.write(\`\${lines.join("\\n")}\\n\`);
+    break;
+  }
+  default:
+    process.exit(64);
+}
 `,
   );
   const fakeDocker = join(bin, "docker");
@@ -406,8 +479,21 @@ case " $* " in
     cat "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
     ;;
+  *" exec -T -u postgres postgres pgbackrest "*" backup "*)
+    fake-pitr-repository backup "$SYNVEDA_FAKE_PITR_INFO"
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres sh -c "*" /var/run/postgresql/pgbackrest.conf /var/run/postgresql/pgbackrest-ca.pem "*)
+    exec ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); for (const path of process.argv.slice(1)) process.stdout.write((fs.existsSync(path) ? require("node:crypto").createHash("sha256").update(fs.readFileSync(path)).digest("hex") : "absent") + "  " + path + "\\n")' "$SYNVEDA_FAKE_PITR_STAGED_CONFIG" "$SYNVEDA_FAKE_PITR_STAGED_CA"
+    ;;
+  *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
+    [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
+    fake-pitr-repository annotate "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    exit 0
+    ;;
   *" -T pitr-repository verify "*)
-    cat "$SYNVEDA_FAKE_PITR_VERIFY"
+    for verified_set in "$@"; do :; done
+    fake-pitr-repository verify "$SYNVEDA_FAKE_PITR_INFO" "$verified_set"
     exit "\${SYNVEDA_FAKE_PITR_VERIFY_STATUS:-0}"
     ;;
   *" -T pitr-repository archive-list "*)
@@ -427,7 +513,15 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_create_restore_point"*)
-    printf '0/5000090|000000010000000000000005\n'
+    fake-pitr-repository position "$SYNVEDA_FAKE_PITR_INFO"
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres psql "*"pg_current_wal_lsn()"*)
+    fake-pitr-repository current "$SYNVEDA_FAKE_PITR_INFO"
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres psql "*"pg_last_wal_replay_lsn()"*)
+    printf '%s\n' "\${SYNVEDA_FAKE_REPLAY_LSN:-FF/FF000000}"
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_switch_wal()"*)
@@ -435,7 +529,7 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_stat_archiver"*)
-    printf '%s\n' "\${SYNVEDA_FAKE_ARCHIVED_WAL:-000000010000000000000006}"
+    fake-pitr-repository archived "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
     ;;
   *" -T recovery-custody-seal "*)
@@ -964,19 +1058,24 @@ pg1-path=/var/lib/postgresql/data
 `;
 const PITR_SYSTEM_ID = "7699557602753359914";
 const PITR_INFO = `[{"archive":[{"database":{"id":1,"repo-key":1},"id":"17-1","max":"000000010000000000000007","min":"000000010000000000000001"}],"backup":[{"archive":{"start":"000000010000000000000004","stop":"000000010000000000000004"},"backrest":{"format":5,"version":"2.59.1"},"database":{"id":1,"repo-key":1},"error":false,"info":{"delta":1,"repository":{"delta":1,"size":1},"size":1},"label":"20261022-181600F","lsn":{"start":"0/4000028","stop":"0/4000120"},"prior":null,"reference":null,"timestamp":{"start":1792692960,"stop":1792692965},"type":"full"}],"cipher":"aes-256-cbc","db":[{"id":1,"repo-key":1,"system-id":${PITR_SYSTEM_ID},"version":"17"}],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":0,"message":"ok"}}],"status":{"code":0,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"ok"}}]`;
-const PITR_VERIFY = `stanza: synveda
-status: ok
-  archiveId: 17-1, total WAL checked: 7, total valid WAL: 7
-    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
-  backup: 20261022-181600F, status: valid, total files checked: 9, total valid files: 9
-    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
-`;
 
 function pitrListing(numbers) {
   return JSON.stringify(Object.fromEntries(numbers.map((number) => [
     `0000000100000000/0000000100000000${number.toString(16).toUpperCase().padStart(8, "0")}-${"a".repeat(40)}.gz`,
     { type: "file", size: 16512, time: 1 },
   ])));
+}
+
+/** Gives a prepared PITR project a private repository CA, returning its path. */
+function enablePitrCa(runtime) {
+  const ca = join(runtime, "pgbackrest-ca.pem");
+  writeFileSync(ca, generateTestTlsChain({ commonName: "s3.example.test", sanHosts: ["s3.example.test"] }).certificateChain, { mode: 0o600 });
+  chmodSync(ca, 0o600);
+  writeFileSync(join(runtime, "pgbackrest.conf"), PITR_CONFIG.replace(
+    "repo1-storage-verify-tls=y\n",
+    "repo1-storage-verify-tls=y\nrepo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem\n",
+  ));
+  return ca;
 }
 
 function preparePitrProject(state, { generate = true } = {}) {
@@ -995,7 +1094,7 @@ function preparePitrProject(state, { generate = true } = {}) {
   return config;
 }
 
-function pitrInputs(source, listing = [1, 2, 3, 4, 5, 6, 7]) {
+function pitrInputs(source, listing = Array.from({ length: 32 }, (_, index) => index + 1)) {
   const root = join(source.scratch, "pitr-inputs");
   privateDirectoryForLifecycleTest(root);
   const custody = join(source.scratch, "pitr-custody");
@@ -1008,7 +1107,6 @@ function pitrInputs(source, listing = [1, 2, 3, 4, 5, 6, 7]) {
   const kekRef = readFileSync(join(source.secrets, "synveda_kms_key_ref"), "utf8").trim();
   const files = {
     info: PITR_INFO,
-    verify: PITR_VERIFY,
     listing: pitrListing(listing),
     metadata: [
       `system_identifier=${PITR_SYSTEM_ID}`, "server_version_num=170011", "wal_segment_size=16MB",
@@ -1031,79 +1129,167 @@ function pitrInputs(source, listing = [1, 2, 3, 4, 5, 6, 7]) {
       SYNVEDA_RECOVERY_CUSTODY_KEY_FILE: key,
       SYNVEDA_RECOVERY_CUSTODIAN: "ops-escrow-1",
       SYNVEDA_FAKE_PITR_INFO: join(root, "info"),
-      SYNVEDA_FAKE_PITR_VERIFY: join(root, "verify"),
       SYNVEDA_FAKE_PITR_LISTING: join(root, "listing"),
       SYNVEDA_FAKE_PITR_METADATA: join(root, "metadata"),
+      SYNVEDA_FAKE_PITR_STAGED_CONFIG: join(source.runtime, "pgbackrest.conf"),
+      SYNVEDA_FAKE_PITR_STAGED_CA: join(source.runtime, "pgbackrest-ca.pem"),
     },
   };
 }
 
-test("opt-in S3 archiving seals a bound custody generation before any mark root exists and never prints its secrets", () => {
+function pitrState(inputs) {
+  const text = readFileSync(inputs.environment.SYNVEDA_FAKE_PITR_INFO, "utf8");
+  return JSON.parse(text.replace(/"system-id":(\d+)/, '"system-id":"$1"'))[0];
+}
+
+function writePitrState(path, stanza) {
+  writeFileSync(path, JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'), { mode: 0o600 });
+  return path;
+}
+
+function generationName(custody, generation) {
+  return createHash("sha256").update(readFileSync(join(custody, generation, "binding.json"))).digest("hex");
+}
+
+test("a custody generation is sealed in a writer-stopped ceremony that binds its first backup", () => {
   const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
   try {
     const config = preparePitrProject(state);
     const inputs = pitrInputs(state);
     const up = run(state, "up", { SYNVEDA_PITR_ENABLED: "true" });
     assert.equal(up.status, 0, up.stderr);
     const kms = readFileSync(join(state.secrets, "synveda_kms_key"), "utf8").trim();
+    const unsealed = run(state, "pitr-backup", inputs.environment);
+    assert.equal(unsealed.status, 78, unsealed.stderr);
+    assert.match(unsealed.stderr, /no custody generation is sealed for this project; run pitr-seal first/);
+
     writeFileSync(state.log, "");
     rmSync(inputs.marks, { recursive: true });
-    const backup = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-1" });
-    assert.equal(backup.status, 0, backup.stderr);
+    const sealed = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" });
+    assert.equal(sealed.status, 0, sealed.stderr);
+    assert.match(sealed.stdout, /custody generation gen-1 sealed .* at 0\/8000090; base backup 20261022-181700F is bound to it/);
     const calls = readFileSync(state.log, "utf8");
     assert.match(calls, /compose\.postgres\.pitr\.dev\.yaml/);
     assert.match(calls, /compose\.postgres\.pitr\.yaml/);
     assert.match(calls, /compose\.recovery-custody\.yaml/);
     assert.match(calls, /<--pg1-user=synveda_owner> .*<stanza-create>/);
-    const create = calls.indexOf("<stanza-create>");
-    const full = calls.indexOf("<--start-fast> <--no-expire-auto> <--type=full> <backup>", create);
-    const seal = calls.indexOf("<recovery-custody-seal>", full);
-    const reopen = calls.indexOf("<recovery-custody-open>", seal);
-    assert.ok(create >= 0 && full > create && seal > full && reopen > seal, calls);
+    const order = [
+      "<stanza-create>",
+      "<check>",
+      "<stop> <--timeout> <210> <gateway> <worker> <keycloak-realm-convergence> <keycloak>",
+      "pg_create_restore_point('synveda.ceremony')",
+      "<--start-fast> <--no-expire-auto> <--type=full> <backup>",
+      "<recovery-custody-seal>",
+      "<recovery-custody-open>",
+      "<--repo=1> <--set=20261022-181700F> <--annotation=synveda-generation=",
+      "<--no-recreate> <keycloak> <keycloak-realm-convergence> <worker> <gateway>",
+    ].map((marker) => calls.indexOf(marker));
+    assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), calls);
+    assert.doesNotMatch(calls, /<--pg1-path=[^>]*>[^\n]*<annotate>/);
     const generation = join(inputs.custody, "gen-1");
     assert.deepEqual(readdirSync(generation).sort(), ["binding.json", "custody.svrc"]);
     const binding = JSON.parse(readFileSync(join(generation, "binding.json"), "utf8"));
-    assert.equal(binding.backup.label, "20261022-181600F");
+    assert.equal(binding.format, "synveda-pitr-custody-v2");
+    assert.equal(binding.generation, "gen-1");
+    assert.equal(binding.ceremony_lsn, "0/8000090");
     assert.equal(binding.database.system_identifier, PITR_SYSTEM_ID);
     assert.equal(binding.custodian, "ops-escrow-1");
+    const bound = pitrState(inputs).backup.at(-1);
+    assert.equal(bound.label, "20261022-181700F");
+    assert.equal(bound.annotation["synveda-generation"], generationName(inputs.custody, "gen-1"));
+    assert.match(bound.annotation["synveda-binding-mac"], /^[0-9a-f]{64}$/);
     assert.doesNotMatch(
-      `${backup.stdout}${backup.stderr}${calls}${JSON.stringify(binding)}`,
+      `${sealed.stdout}${sealed.stderr}${calls}${JSON.stringify(binding)}`,
       new RegExp(`private-key-sentinel|${PITR_CIPHER}|${kms}`),
     );
     assert.deepEqual(
-      readdirSync(state.scratch).filter((name) => name.startsWith("synveda-pitr-")),
+      readdirSync(state.scratch).filter((name) => name.startsWith("synveda-pitr")),
       [],
       "plaintext custody stages must not survive the lifecycle",
     );
 
-    const repeated = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-1" });
+    const repeated = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" });
     assert.equal(repeated.status, 73, repeated.stderr);
     assert.match(repeated.stderr, /never overwritten/);
-
+    writeFileSync(state.log, "");
+    const unchanged = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
+    assert.equal(unchanged.status, 78, unchanged.stderr);
+    assert.match(unchanged.stderr, /escrowed entries and repository are unchanged since custody generation gen-1/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>|<backup>/, "a refused seal never stops writers");
     for (const [name, extra, pattern] of [
+      ["generation", { SYNVEDA_CUSTODY_GENERATION: "" }, /SYNVEDA_CUSTODY_GENERATION/],
       ["custodian", { SYNVEDA_RECOVERY_CUSTODIAN: "" }, /SYNVEDA_RECOVERY_CUSTODIAN/],
+      ["spaced custodian", { SYNVEDA_RECOVERY_CUSTODIAN: "ops team" }, /SYNVEDA_RECOVERY_CUSTODIAN/],
+      ["long custodian", { SYNVEDA_RECOVERY_CUSTODIAN: "o".repeat(65) }, /SYNVEDA_RECOVERY_CUSTODIAN/],
       ["key", { SYNVEDA_RECOVERY_CUSTODY_KEY_FILE: "" }, /SYNVEDA_RECOVERY_CUSTODY_KEY_FILE/],
       ["in-repository key", { SYNVEDA_RECOVERY_CUSTODY_KEY_FILE: join(ROOT, "custody.key") }, /outside the repository/],
     ]) {
-      const refused = run(state, "pitr-backup", { ...inputs.environment, ...extra, SYNVEDA_BACKUP_ID: `gen-${name.length}` });
+      writeFileSync(state.log, "");
+      const refused = run(state, "pitr-seal", { SYNVEDA_CUSTODY_GENERATION: "gen-3", ...inputs.environment, ...extra });
       assert.notEqual(refused.status, 0, name);
       assert.match(refused.stderr, pattern, name);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>/, name);
     }
+
+    // Scheduled backups never hold the custodian key.
+    writeFileSync(state.log, "");
+    const scheduled = runWithoutEnvironment(
+      state, "pitr-backup", ["SYNVEDA_RECOVERY_CUSTODY_KEY_FILE", "SYNVEDA_RECOVERY_CUSTODIAN"], inputs.environment,
+    );
+    assert.equal(scheduled.status, 0, scheduled.stderr);
+    assert.match(scheduled.stdout, /base backup 20261022-181800F bound to custody generation gen-1/);
+    const scheduledCalls = readFileSync(state.log, "utf8");
+    assert.doesNotMatch(scheduledCalls, /compose\.recovery-custody\.yaml|recovery-custody-|<stop>|<stanza-create>/);
+    assert.ok(scheduledCalls.indexOf("<backup>") < scheduledCalls.indexOf("<annotate>"), scheduledCalls);
+    const backups = pitrState(inputs).backup;
+    assert.deepEqual(
+      backups.map((entry) => entry.annotation?.["synveda-generation"] ?? null),
+      [null, generationName(inputs.custody, "gen-1"), generationName(inputs.custody, "gen-1")],
+    );
+    assert.notEqual(backups[1].annotation["synveda-binding-mac"], backups[2].annotation["synveda-binding-mac"]);
+
+    writeFileSync(join(state.secrets, "keycloak_convergence_admin_password"), `${"a".repeat(64)}\n`, { mode: 0o600 });
+    writeFileSync(state.log, "");
+    const drifted = run(state, "pitr-backup", inputs.environment);
+    assert.equal(drifted.status, 78, drifted.stderr);
+    assert.match(drifted.stderr, /escrowed entries changed after custody generation gen-1 was sealed; seal a new generation with pitr-seal/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/);
+
+    // A ceremony that fails after the writer stop keeps writers stopped and
+    // the lock held, publishes nothing, and leaves teardown to take over.
+    writeFileSync(state.log, "");
+    const interrupted = run(state, "pitr-seal", {
+      ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2", SYNVEDA_FAKE_CUSTODY_OPEN_FAIL: "1",
+    });
+    assert.equal(interrupted.status, 59, interrupted.stderr);
+    assert.match(interrupted.stderr, /down or reset takes the lock over/);
+    const interruptedCalls = readFileSync(state.log, "utf8");
+    assert.match(interruptedCalls, /<stop> <--timeout> <210> <gateway>/);
+    assert.doesNotMatch(interruptedCalls, /<--no-recreate> <keycloak>/);
+    assert.ok(!existsSync(join(inputs.custody, "gen-2")));
+    rmSync(lock, { force: true });
+
     writeFileSync(config, PITR_CONFIG.replace("repo1-storage-verify-tls=y", "repo1-storage-verify-tls=n"));
-    const insecure = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-9" });
+    const insecure = run(state, "pitr-backup", inputs.environment);
     assert.equal(insecure.status, 78, insecure.stderr);
     assert.match(insecure.stderr, /pgBackRest S3 configuration was refused/);
   } finally {
+    rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });
   }
 });
 
-test("a restore mark needs its root, waits for its WAL and is never overwritten", () => {
+test("a restore mark needs a backup bound to the newest generation, its root and archived WAL", () => {
   const state = fixture();
   try {
-    preparePitrProject(state);
+    const config = preparePitrProject(state);
     const inputs = pitrInputs(state);
     assert.equal(run(state, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
+    const unsealed = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-0" });
+    assert.equal(unsealed.status, 78, unsealed.stderr);
+    assert.match(unsealed.stderr, /run pitr-seal first/);
+    assert.equal(run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" }).status, 0);
     rmSync(inputs.marks, { recursive: true });
     const unrooted = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-1" });
     assert.equal(unrooted.status, 73, unrooted.stderr);
@@ -1114,44 +1300,150 @@ test("a restore mark needs its root, waits for its WAL and is never overwritten"
     const mark = JSON.parse(readFileSync(join(inputs.marks, "point-1.json"), "utf8"));
     assert.deepEqual(
       { name: mark.name, lsn: mark.lsn, wal: mark.wal },
-      { name: "point-1", lsn: "0/5000090", wal: "000000010000000000000005" },
+      { name: "point-1", lsn: "0/B000090", wal: "00000001000000000000000B" },
     );
     const again = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-1" });
     assert.equal(again.status, 73, again.stderr);
     const invalid = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "Point;drop" });
     assert.equal(invalid.status, 64, invalid.stderr);
+    const stanza = pitrState(inputs);
+    for (const entry of stanza.backup) delete entry.annotation;
+    const unbound = run(state, "pitr-mark", {
+      ...inputs.environment,
+      SYNVEDA_PITR_MARK: "point-2",
+      SYNVEDA_FAKE_PITR_INFO: writePitrState(join(state.scratch, "unbound-info"), stanza),
+    });
+    assert.equal(unbound.status, 78, unbound.stderr);
+    assert.match(unbound.stderr, /no backup is bound to custody generation gen-1 yet; run pitr-backup before marking/);
+
+    // PostgreSQL keeps the configuration staged when it started until up
+    // recreates it, and a repository change needs a new generation.
+    const ca = enablePitrCa(state.runtime);
+    const stagedCa = join(state.scratch, "staged-pgbackrest-ca.pem");
+    writeFileSync(stagedCa, "CA staged before rotation\n");
+    writeFileSync(state.log, "");
+    const staleCa = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_FAKE_PITR_STAGED_CA: stagedCa });
+    assert.notEqual(staleCa.status, 0, staleCa.stderr);
+    assert.match(staleCa.stderr, /pgBackRest configuration or CA other than the project's; run make compose-up first/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/);
+    rmSync(ca);
+    writeFileSync(config, PITR_CONFIG);
+    const staged = join(state.scratch, "staged-pgbackrest.conf");
+    copyFileSync(config, staged);
+    writeFileSync(config, PITR_CONFIG.replace("repo1-path=/synveda/test-project", "repo1-path=/synveda/test-project-moved"));
+    const actions = [
+      ["pitr-backup", {}],
+      ["pitr-mark", { SYNVEDA_PITR_MARK: "point-3" }],
+      ["pitr-seal", { SYNVEDA_CUSTODY_GENERATION: "gen-2" }],
+    ];
+    for (const [action, extra] of actions) {
+      writeFileSync(state.log, "");
+      const stale = run(state, action, { ...inputs.environment, ...extra, SYNVEDA_FAKE_PITR_STAGED_CONFIG: staged });
+      assert.notEqual(stale.status, 0, `${action}: ${stale.stderr}`);
+      assert.match(stale.stderr, /pgBackRest configuration or CA other than the project's; run make compose-up first/, action);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>|<stop>/, action);
+    }
+    for (const [action, extra] of actions.slice(0, 2)) {
+      writeFileSync(state.log, "");
+      const moved = run(state, action, { ...inputs.environment, ...extra });
+      assert.notEqual(moved.status, 0, `${action}: ${moved.stderr}`);
+      assert.match(moved.stderr, /repository changed after custody generation gen-1 was sealed; seal a new generation/, action);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/, action);
+    }
+    const resealed = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
+    assert.equal(resealed.status, 0, resealed.stderr);
   } finally {
     rmSync(state.scratch, { recursive: true, force: true });
   }
 });
 
-test("PITR restore proves custody and WAL coverage before installing credentials or a volume", () => {
+test("a PITR seal under experimental Apalis stops and resumes the Apalis worker with the other writers", () => {
+  const state = fixture();
+  try {
+    preparePitrProject(state);
+    const inputs = pitrInputs(state);
+    const apalis = { ...inputs.environment, SYNVEDA_COMPOSE_PROFILES: "apalis" };
+    assert.equal(run(state, "up", apalis).status, 0);
+    writeFileSync(state.log, "");
+    const sealed = run(state, "pitr-seal", { ...apalis, SYNVEDA_CUSTODY_GENERATION: "gen-1" });
+    assert.equal(sealed.status, 0, sealed.stderr);
+    const calls = readFileSync(state.log, "utf8");
+    assert.match(calls, /<stop> <--timeout> <210> <gateway> <worker> <keycloak-realm-convergence> <keycloak> <apalis-worker>/);
+    assert.match(calls, /<--no-recreate> <keycloak> <keycloak-realm-convergence> <worker> <gateway> <apalis-worker>/);
+  } finally {
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a PITR seal whose binding fails names its published generation and the next step", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    preparePitrProject(state);
+    const inputs = pitrInputs(state);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    writeFileSync(state.log, "");
+    const sealed = run(state, "pitr-seal", {
+      ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1", SYNVEDA_FAKE_PITR_ANNOTATE_FAIL: "1",
+    });
+    assert.notEqual(sealed.status, 0, sealed.stderr);
+    assert.match(sealed.stderr, /custody generation gen-1 is published, but binding its backup may not have finished; free the lock/);
+    assert.deepEqual(readdirSync(join(inputs.custody, "gen-1")).sort(), ["binding.json", "custody.svrc"]);
+    const calls = readFileSync(state.log, "utf8");
+    assert.match(calls, /<stop> <--timeout> <210> <gateway>/);
+    assert.doesNotMatch(calls, /<--no-recreate> <keycloak>/, "writers stay stopped");
+    assert.ok(existsSync(lock), "the seal keeps the project lock");
+
+    const down = run(state, "down", inputs.environment);
+    assert.equal(down.status, 0, down.stderr);
+    assert.match(down.stderr, /took over the lock PID [0-9]+ kept after a definite Docker failure \(compose-pitr-binding\)/);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    const bound = run(state, "pitr-backup", inputs.environment);
+    assert.equal(bound.status, 0, bound.stderr);
+    assert.match(bound.stdout, /bound to custody generation gen-1/);
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("PITR restore selects a bound backup and proves custody and WAL coverage before installing credentials or a volume", () => {
   const source = fixture();
   const target = fixture();
   try {
     preparePitrProject(source);
     const inputs = pitrInputs(source);
     assert.equal(run(source, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
-    assert.equal(run(source, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-1" }).status, 0);
+    assert.equal(run(source, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" }).status, 0);
     assert.equal(run(source, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-1" }).status, 0);
+    // A backup after the mark cannot serve it; the seal's backup must.
+    assert.equal(run(source, "pitr-backup", inputs.environment).status, 0);
     preparePitrProject(target);
     const restore = {
       ...inputs.environment,
       SYNVEDA_COMPOSE_PROFILES: "demo,browser-acceptance",
       SYNVEDA_RESTORE_SOURCE_PROJECT: source.project,
-      SYNVEDA_BACKUP_ID: "gen-1",
+      SYNVEDA_CUSTODY_GENERATION: "gen-1",
       SYNVEDA_PITR_TARGET: "name:point-1",
       SYNVEDA_CONFIRM_RESTORE: `${source.project}:gen-1:${target.project}`,
+    };
+    const stateWith = (name, change) => {
+      const stanza = pitrState(inputs);
+      change(stanza);
+      return writePitrState(join(target.scratch, name), stanza);
     };
     const targetKms = readFileSync(join(target.secrets, "synveda_kms_key"), "utf8");
     for (const [label, extra, pattern] of [
       ["confirmation", { SYNVEDA_CONFIRM_RESTORE: "wrong" }, /SYNVEDA_CONFIRM_RESTORE/],
+      ["generation", { SYNVEDA_CUSTODY_GENERATION: "" }, /SYNVEDA_CUSTODY_GENERATION/],
       ["target", { SYNVEDA_PITR_TARGET: "time:yesterday" }, /latest or name/],
       ["mark root", { SYNVEDA_PITR_MARK_ROOT: join(target.scratch, "no-marks") }, /pitr-mark root is unavailable/],
       ["same project", { SYNVEDA_RESTORE_SOURCE_PROJECT: target.project, SYNVEDA_CONFIRM_RESTORE: `${target.project}:gen-1:${target.project}` }, /must differ/],
       ["disabled", { SYNVEDA_PITR_ENABLED: "false" }, /requires SYNVEDA_PITR_ENABLED=true/],
-      ["missing WAL", { SYNVEDA_FAKE_PITR_LISTING: (() => { const path = join(target.scratch, "gap"); writeFileSync(path, pitrListing([1, 2, 3, 4])); return path; })() }, /segment 000000010000000000000005 is missing/],
-      ["repository", { SYNVEDA_FAKE_PITR_INFO: (() => { const path = join(target.scratch, "denied"); writeFileSync(path, PITR_INFO.replace('"code":0,"message":"ok"}}]', '"code":99,"message":"[ProtocolError] HTTP request failed with 403 (Forbidden)"}}]')); return path; })() }, /renew the expired or revoked/],
+      ["missing WAL", { SYNVEDA_FAKE_PITR_LISTING: (() => { const path = join(target.scratch, "gap"); writeFileSync(path, pitrListing(Array.from({ length: 10 }, (_, index) => index + 1))); return path; })() }, /segment 00000001000000000000000B is missing/],
+      ["repository", { SYNVEDA_FAKE_PITR_INFO: stateWith("denied", (stanza) => { stanza.repo[0].status = { code: 99, message: "[ProtocolError] HTTP request failed with 403 (Forbidden)" }; }) }, /renew the expired or revoked/],
+      ["tampered binding", { SYNVEDA_FAKE_PITR_INFO: stateWith("tampered", (stanza) => { stanza.backup[1].annotation["synveda-schema-head"] = "13"; }) }, /backup binding failed its check/],
+      ["later generation", { SYNVEDA_FAKE_PITR_INFO: stateWith("later", (stanza) => { stanza.backup[2].annotation["synveda-generation"] = "f".repeat(64); }), SYNVEDA_PITR_TARGET: "latest" }, /later custody generation exists/],
       ["custody", { SYNVEDA_FAKE_CUSTODY_OPEN_FAIL: "1" }, /did not open under this custodian key/],
       ["corrupt", { SYNVEDA_FAKE_PITR_VERIFY_STATUS: "95" }, /corrupt or unreadable/],
     ]) {
@@ -1161,6 +1453,7 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       assert.match(refused.stderr, pattern, label);
       const calls = readFileSync(target.log, "utf8");
       assert.doesNotMatch(calls, /database-pitr-restore/, label);
+      if (label === "tampered binding") assert.doesNotMatch(calls, /pitr-repository verify/, label);
       assert.equal(readFileSync(join(target.secrets, "synveda_kms_key"), "utf8"), targetKms, label);
       assert.ok(!existsSync(join(target.runtime, "pitr-restored.json")), label);
       assert.doesNotMatch(`${refused.stdout}${refused.stderr}${calls}`, new RegExp(`private-key-sentinel|${PITR_CIPHER}`), label);
@@ -1178,6 +1471,7 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       preparePitrProject(failedTarget);
       const failedRestore = {
         ...restore,
+        SYNVEDA_PITR_TARGET: "latest",
         SYNVEDA_CONFIRM_RESTORE: `${source.project}:gen-1:${failedTarget.project}`,
       };
       const failed = run(failedTarget, "pitr-restore", {
@@ -1186,6 +1480,7 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       });
       assert.equal(failed.status, 58, failed.stderr);
       assert.match(failed.stderr, /down or reset takes the lock over/);
+      assert.match(readFileSync(failedTarget.log, "utf8"), /<database-pitr-restore> <restore> <20261022-181800F> <default>/);
       const down = run(failedTarget, "down", failedRestore);
       assert.equal(down.status, 0, down.stderr);
       assert.match(down.stderr, /took over the lock PID [0-9]+ kept after a definite Docker failure \(compose-pitr-restore\)/);
@@ -1200,9 +1495,33 @@ test("PITR restore proves custody and WAL coverage before installing credentials
       rmSync(failedTarget.scratch, { recursive: true, force: true });
     }
 
+    // Replay that stops short of the planned WAL fails after promotion.
+    const shortTarget = fixture();
+    const shortLock = join(
+      "/tmp",
+      `.synveda-compose-locks-${process.getuid?.() ?? 0}`,
+      `${shortTarget.project}.lock`,
+    );
+    try {
+      preparePitrProject(shortTarget);
+      const short = run(shortTarget, "pitr-restore", {
+        ...restore,
+        SYNVEDA_CONFIRM_RESTORE: `${source.project}:gen-1:${shortTarget.project}`,
+        SYNVEDA_FAKE_REPLAY_LSN: "0/A000200",
+      });
+      assert.equal(short.status, 78, short.stderr);
+      assert.match(short.stderr, /replayed WAL only to 0\/A000200/);
+      assert.ok(existsSync(join(shortTarget.runtime, "pitr-restored.json")));
+      assert.doesNotMatch(readFileSync(shortTarget.log, "utf8"), /recovery-verify/);
+    } finally {
+      rmSync(shortLock, { force: true });
+      rmSync(shortTarget.scratch, { recursive: true, force: true });
+    }
+
     writeFileSync(target.log, "");
     const restored = run(target, "pitr-restore", restore);
     assert.equal(restored.status, 0, restored.stderr);
+    assert.match(restored.stdout, /from .*\/gen-1 at name:point-1 \(backup 20261022-181700F, WAL through 00000001000000000000000B\)/);
     for (const name of ["synveda_kms_key", "postgres_owner_password", "synveda_gateway_database_url"]) {
       assert.equal(
         readFileSync(join(target.secrets, name), "utf8"),
@@ -1214,10 +1533,11 @@ test("PITR restore proves custody and WAL coverage before installing credentials
     const order = [
       "<recovery-custody-open>",
       "<pitr-repository> <info>",
-      "<pitr-repository> <verify>",
+      "<pitr-repository> <verify> <20261022-181700F>",
       "<pitr-repository> <archive-list> <17-1>",
-      "<database-pitr-restore> <restore> <20261022-181600F> <name> <point-1>",
+      "<database-pitr-restore> <restore> <20261022-181700F> <name> <point-1>",
       "<--wait-timeout> <3600> <postgres>",
+      "pg_last_wal_replay_lsn()",
       "<run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <database-bootstrap>",
       "<run> <--rm> <--no-deps> <--no-TTY> <--pull> <never> <keycloak-database-bootstrap>",
       "<never> <migrate> <migration-check>",
@@ -1230,9 +1550,13 @@ test("PITR restore proves custody and WAL coverage before installing credentials
     assert.doesNotMatch(calls, /<up>[^\n]*<--wait>[^\n]*<(?:keycloak-)?database-bootstrap>/);
     assert.match(calls, /compose\.postgres\.pitr\.restore\.yaml/);
     assert.doesNotMatch(`${restored.stdout}${restored.stderr}${calls}`, new RegExp(`private-key-sentinel|${PITR_CIPHER}`));
-    assert.ok(existsSync(join(target.runtime, "pitr-restored.json")));
+    const marker = JSON.parse(readFileSync(join(target.runtime, "pitr-restored.json"), "utf8"));
+    assert.deepEqual(
+      { format: marker.format, generation: marker.generation, backup_label: marker.backup_label },
+      { format: "synveda-pitr-restored-v2", generation: "gen-1", backup_label: "20261022-181700F" },
+    );
 
-    const archived = run(target, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "gen-2" });
+    const archived = run(target, "pitr-backup", inputs.environment);
     assert.equal(archived.status, 78, archived.stderr);
     assert.match(archived.stderr, /give it its own repository path/);
     for (const action of ["up", "smoke", "restart-gateway", "backup"]) {
@@ -1450,22 +1774,25 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     };
     const sources = (service) => (service.secrets ?? []).map((secret) => secret.source).sort();
 
-    const backup = render(source, "pitr-backup", { ...inputs.environment, SYNVEDA_BACKUP_ID: "render-1" });
+    const seal = render(source, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "render-1" });
     for (const name of ["recovery-custody-seal", "recovery-custody-open"]) {
-      const utility = backup.services[name];
+      const utility = seal.services[name];
       assert.equal(utility.network_mode, "none", name);
       assert.equal(utility.networks, undefined, name);
       assert.deepEqual(sources(utility), ["recovery_custody_key"], name);
       assert.equal(utility.read_only, true, name);
     }
-    assert.equal(backup.services["pitr-repository"], undefined);
+    assert.equal(seal.services["pitr-repository"], undefined);
+    const backup = render(source, "pitr-backup", inputs.environment);
+    assert.equal(backup.services["recovery-custody-seal"], undefined);
+    assert.equal(backup.services["recovery-custody-open"], undefined);
 
     preparePitrProject(target);
     const restore = {
       ...inputs.environment,
       SYNVEDA_COMPOSE_PROFILES: "demo,browser-acceptance",
       SYNVEDA_RESTORE_SOURCE_PROJECT: source.project,
-      SYNVEDA_BACKUP_ID: "render-1",
+      SYNVEDA_CUSTODY_GENERATION: "render-1",
       SYNVEDA_PITR_TARGET: "latest",
       SYNVEDA_PITR_MARK_ROOT: join(target.scratch, "no-marks"),
       SYNVEDA_CONFIRM_RESTORE: `${source.project}:render-1:${target.project}`,
@@ -1495,13 +1822,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     }
 
     preparePitrProject(caTarget);
-    const ca = join(caTarget.runtime, "pgbackrest-ca.pem");
-    writeFileSync(ca, generateTestTlsChain({ commonName: "s3.example.test", sanHosts: ["s3.example.test"] }).certificateChain, { mode: 0o600 });
-    chmodSync(ca, 0o600);
-    writeFileSync(join(caTarget.runtime, "pgbackrest.conf"), PITR_CONFIG.replace(
-      "repo1-storage-verify-tls=y\n",
-      "repo1-storage-verify-tls=y\nrepo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem\n",
-    ));
+    enablePitrCa(caTarget.runtime);
     const withCa = render(caTarget, "pitr-restore", {
       ...restore,
       SYNVEDA_CONFIRM_RESTORE: `${source.project}:render-1:${caTarget.project}`,

@@ -44,7 +44,7 @@ hardened="--read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --ca
 pgb_options="--config=/var/run/postgresql/pgbackrest.conf --stanza=synveda --repo1-type=s3 --repo1-cipher-type=aes-256-cbc --repo1-storage-verify-tls=y --log-level-file=off"
 
 # The CLI image's own user reads the secrets mount.
-mkdir -m 700 "$root/marks" "$root/custody" "$root/work"
+mkdir -m 700 "$root/marks" "$root/custody" "$root/work" "$root/project-secrets"
 mkdir -m 755 "$root/secrets"
 cd "$root"
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=ops5-custody-ca \
@@ -157,42 +157,85 @@ psql_in "$source_pg" keycloak 'create table identity_marks (id integer primary k
 docker exec -u postgres "$source_pg" psql -X -q -U synveda_owner -d keycloak -c 'alter table identity_marks owner to keycloak' >/dev/null
 log "product schema, tenant A and identity database written"
 
-for step in stanza-create check "--start-fast --no-expire-auto --type=full backup"; do
+source_pgbackrest() {
     # shellcheck disable=SC2086
-    docker exec -u postgres "$source_pg" pgbackrest $pgb_options --pg1-path=/var/lib/postgresql/data \
-        --pg1-user=synveda_owner $step \
-        > work/pgbackrest-step.log 2>&1 || { cat work/pgbackrest-step.log >&2; exit 69; }
-done
-log "encrypted full base backup taken"
+    docker exec -u postgres "$source_pg" pgbackrest $pgb_options "$@" > work/pgbackrest-step.log 2>&1 || {
+        cat work/pgbackrest-step.log >&2; exit 69; }
+}
+source_info() {
+    # shellcheck disable=SC2086
+    docker exec -u postgres "$source_pg" pgbackrest $pgb_options --log-level-console=off --output=json info > "$1"
+}
+source_backup() {
+    source_pgbackrest --pg1-path=/var/lib/postgresql/data --pg1-user=synveda_owner \
+        --start-fast --no-expire-auto --type=full backup
+    source_info work/info.json
+}
+# set, then --annotation options
+annotate_source() {
+    annotate_set=$1; shift
+    source_pgbackrest --repo=1 --set="$annotate_set" "$@" annotate
+}
+project=synveda-reference-acceptance-drillsrc
 
+# The source project's own escrowed entry files, as the lifecycle keeps them.
+install -m 600 secrets/kms_key project-secrets/synveda_kms_key
+install -m 600 secrets/kms_key_ref project-secrets/synveda_kms_key_ref
+openssl rand -hex 32 > project-secrets/keycloak_convergence_admin_password
+install -m 600 secrets/keycloak_password project-secrets/keycloak_database_password
+printf '%s\n' "$owner_password" > project-secrets/postgres_owner_password
+for role in migrator gateway worker; do
+    install -m 600 "secrets/${role}_password" "project-secrets/synveda_${role}_password"
+    install -m 600 "secrets/${role}_url" "project-secrets/synveda_${role}_database_url"
+done
+chmod 600 project-secrets/*
+cp pgbackrest.conf work/source.conf && chmod 600 work/source.conf
 metadata_sql=$(awk '/^pitr_metadata_sql="/{f=1; sub(/^pitr_metadata_sql="/, "")} f{if ($0 ~ /"$/) {sub(/"$/, ""); print; exit} print}' \
     "$repo_root/deploy/compose/scripts/compose.sh")
-docker exec -u postgres "$source_pg" pgbackrest $pgb_options --log-level-console=off --output=json info > work/info.json
-psql_in "$source_pg" synveda "$metadata_sql" > work/metadata
-mkdir -m 700 header entries
-cp pgbackrest.conf work/source.conf && chmod 600 work/source.conf
-node "$planner" binding --info work/info.json --metadata work/metadata --config work/source.conf --ca true \
-    --project synveda-reference-acceptance-drillsrc --backup-id gen-1 --tenant-id "$tenant_a" \
-    --postgres-image "$pitr_image" --product-image "$cli_image" --custodian ops5-drill-custodian \
-    --created-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --output header/header.json >/dev/null
-install -m 600 secrets/kms_key entries/synveda_kms_key
-install -m 600 secrets/kms_key_ref entries/synveda_kms_key_ref
-openssl rand -hex 32 > entries/keycloak_convergence_admin_password
-install -m 600 secrets/keycloak_password entries/keycloak_database_password
-printf '%s\n' "$owner_password" > entries/postgres_owner_password
-for role in migrator gateway worker; do
-    install -m 600 "secrets/${role}_password" "entries/synveda_${role}_password"
-    install -m 600 "secrets/${role}_url" "entries/synveda_${role}_database_url"
+
+# The seal ceremony: a position of its own, then the first full backup, then
+# the generation sealed with that position and the backup bound to it.
+for step in stanza-create check; do
+    source_pgbackrest --pg1-path=/var/lib/postgresql/data --pg1-user=synveda_owner "$step"
 done
-printf '%s\n' "$cipher" > entries/pgbackrest_cipher_pass
-chmod 600 entries/*
-seal_started=$(now)
+ceremony_lsn=$(psql_in "$source_pg" postgres "select pg_create_restore_point('synveda.ceremony')::text")
+psql_in "$source_pg" synveda "$metadata_sql" > work/metadata
+source_backup
+log "encrypted full base backup taken"
+mkdir -m 700 header entries
+node "$planner" seal-header --info work/info.json --metadata work/metadata --config work/source.conf --ca true \
+    --secret-dir project-secrets --custody-root custody --project "$project" --generation gen-1 \
+    --tenant-id "$tenant_a" --custodian ops5-drill-custodian --created-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+    --ceremony-lsn "$ceremony_lsn" --output header/header.json >/dev/null
+node "$planner" stage-secrets --secret-dir project-secrets --config work/source.conf --ca true \
+    --output-dir entries >/dev/null
+mkdir -m 700 custody/gen-1
 docker run --rm --user "$(id -u):$(id -g)" -e SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/key -v "$root/secrets/custodian_key:/key:ro" \
-    -v "$root/header:/header:ro" -v "$root/entries:/entries:ro" -v "$root/custody:/output" \
+    -v "$root/header:/header:ro" -v "$root/entries:/entries:ro" -v "$root/custody/gen-1:/output" \
     --entrypoint /usr/local/bin/synveda "$cli_image" kms custody seal --header /header/header.json \
     --input-dir /entries --output /output/custody.svrc > work/seal.json
+install -m 600 header/header.json custody/gen-1/binding.json
 rm -f entries/*
-log "custody bundle sealed ($(wc -c < custody/custody.svrc) bytes); plaintext entries removed"
+log "custody generation gen-1 sealed at $ceremony_lsn ($(wc -c < custody/gen-1/custody.svrc) bytes); plaintext entries removed"
+bind_backup() {
+    binding=$(node "$planner" backup-binding --custody-root custody --info work/info.json --since-lsn "$1" \
+        --metadata work/metadata --secret-dir project-secrets --config work/source.conf --ca true \
+        --project "$project" --postgres-image "$pitr_image" --product-image "$cli_image")
+    # shellcheck disable=SC2086
+    annotate_source $binding
+}
+bind_backup "$ceremony_lsn"
+bound_label=${binding%% *}
+bound_annotations=${binding#* }
+# A backup whose binding never completed stays in the repository unbound.
+source_backup
+unbound_label=$(node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0]; process.stdout.write(s.backup.at(-1).label)' work/info.json)
+# Annotations are encrypted but not authenticated; keep a real info with one changed.
+annotate_source "$bound_label" --annotation=synveda-schema-head=9999
+source_info work/tampered-info.json
+# shellcheck disable=SC2086
+annotate_source "$bound_label" $bound_annotations
+log "backup $bound_label bound to gen-1; backup $unbound_label left unbound"
 
 wait_archived() {
     attempt=0
@@ -211,7 +254,10 @@ mark() {
     mark_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     psql_in "$source_pg" postgres 'select pg_switch_wal()' >/dev/null
     wait_archived "${mark_row#*|}"
-    node "$planner" mark --project synveda-reference-acceptance-drillsrc --name "$1" --lsn "${mark_row%%|*}" \
+    source_info work/mark-info.json
+    node "$planner" mark-check --custody-root custody --secret-dir project-secrets --config work/source.conf \
+        --ca true --project "$project" --info work/mark-info.json
+    node "$planner" mark --project "$project" --name "$1" --lsn "${mark_row%%|*}" \
         --wal "${mark_row#*|}" --created-at "$mark_at" --output "marks/$1.json" >/dev/null
 }
 audit_digest() { psql_in "$1" synveda "select count(*) || ':' || encode(sha256(string_agg(row_to_json(a)::text, chr(10) order by seq)::bytea), 'hex') from (select * from audit_log where tenant_id = '$tenant_a' and seq <= $2) a"; }
@@ -248,21 +294,48 @@ repository() {
 open_custody() {
     rm -rf "$root/opened" && mkdir -m 700 "$root/opened"
     docker run --rm --user "$(id -u):$(id -g)" -e SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/key \
-        -v "$root/secrets/$1:/key:ro" -v "$root/custody:/bundle:ro" -v "$root/opened:/opened" \
+        -v "$root/secrets/$1:/key:ro" -v "$root/custody/gen-1:/bundle:ro" -v "$root/opened:/opened" \
         --entrypoint /usr/local/bin/synveda "$cli_image" kms custody open --input /bundle/custody.svrc --output-dir /opened >/dev/null
 }
-plan_restore() {
-    node "$planner" plan --opened-dir opened --info "work/$1-info.json" --verify "work/$1-verify.txt" \
-        --listing "work/$1-listing.json" --config work/source.conf --ca true --target "$2" --marks-dir marks \
-        --project synveda-reference-acceptance-drillsrc --backup-id gen-1 --tenant-id "$tenant_a" \
-        --postgres-image "$pitr_image" --product-image "$cli_image"
+generation_inputs() {
+    printf '%s\n' --opened-dir opened --custody-root custody --info "work/$1-info.json" --target "$2" \
+        --marks-dir marks --project "$project" --generation gen-1 --tenant-id "$tenant_a" \
+        --config work/source.conf --ca true --postgres-image "$pitr_image" --product-image "$cli_image"
 }
+replay_lsn() {
+    psql_in "$1" postgres "select coalesce(pg_last_wal_replay_lsn()::text, '0/0')"
+}
+plan_restore() {
+    # shellcheck disable=SC2046
+    node "$planner" plan $(generation_inputs "$1" "$2") --set "$selected" --verify "work/$1-verify.txt" \
+        --listing "work/$1-listing.json"
+}
+# label, configuration, target
 read_repository() {
     repository "$2" ca.crt info > "work/$1-info.json"
     archive_id=$(node "$planner" repository-check --info "work/$1-info.json")
-    repository "$2" ca.crt verify > "work/$1-verify.txt" 2> "work/$1-verify.err" || \
+    # shellcheck disable=SC2046
+    selected=$(node "$planner" select $(generation_inputs "$1" "$3"))
+    repository "$2" ca.crt verify "$selected" > "work/$1-verify.txt" 2> "work/$1-verify.err" || \
         echo "verify exit $?" >> "work/$1-verify.txt"
     repository "$2" ca.crt archive-list "$archive_id" > "work/$1-listing.json"
+}
+# set|type|target|through; a latest plan leaves the target field empty.
+split_plan() {
+    old_ifs=$IFS; IFS='|'
+    # shellcheck disable=SC2086
+    set -- $1
+    IFS=$old_ifs
+    plan_set=$1; plan_type=$2; plan_target=$3; plan_through=$4
+}
+restore_volume() {
+    volume=$1; set_label=$2; shift 2
+    docker volume create "$volume" >/dev/null
+    # shellcheck disable=SC2086
+    docker run --rm --network "$net" $hardened --tmpfs /var/run/postgresql:rw,nosuid,nodev,mode=3775,size=16m \
+        -v "$volume:/var/lib/postgresql/data" -v "$root/runtime-pgbackrest.conf:/run/secrets/pgbackrest_conf:ro" \
+        -v "$root/ca.crt:/run/secrets/pgbackrest_ca:ro" --entrypoint /usr/local/bin/synveda-pgbackrest-repository \
+        "$pitr_image" restore "$set_label" "$@" >/dev/null 2>&1
 }
 restore_target() {
     target_label=$1; recovery_target=$2
@@ -270,26 +343,21 @@ restore_target() {
     targets="$targets $target"; volumes="$volumes $volume"
     started=$(now)
     open_custody custodian_key
-    read_repository "$target_label" pgbackrest.conf
+    read_repository "$target_label" pgbackrest.conf "$recovery_target"
     decided=$(plan_restore "$target_label" "$recovery_target")
-    set -- $(printf '%s' "$decided" | tr '|' ' ')
-    docker volume create "$volume" >/dev/null
-    if [ "$2" = name ]; then
-        # shellcheck disable=SC2086
-        docker run --rm --network "$net" $hardened --tmpfs /var/run/postgresql:rw,nosuid,nodev,mode=3775,size=16m \
-            -v "$volume:/var/lib/postgresql/data" -v "$root/runtime-pgbackrest.conf:/run/secrets/pgbackrest_conf:ro" \
-            -v "$root/ca.crt:/run/secrets/pgbackrest_ca:ro" --entrypoint /usr/local/bin/synveda-pgbackrest-repository \
-            "$pitr_image" restore "$1" name "$3" >/dev/null 2>&1
+    split_plan "$decided"
+    [ "$plan_set" = "$bound_label" ] || {
+        echo "$recovery_target selected $plan_set, not the bound backup $bound_label" >&2; exit 1; }
+    if [ "$plan_type" = name ]; then
+        restore_volume "$volume" "$plan_set" name "$plan_target"
     else
-        # shellcheck disable=SC2086
-        docker run --rm --network "$net" $hardened --tmpfs /var/run/postgresql:rw,nosuid,nodev,mode=3775,size=16m \
-            -v "$volume:/var/lib/postgresql/data" -v "$root/runtime-pgbackrest.conf:/run/secrets/pgbackrest_conf:ro" \
-            -v "$root/ca.crt:/run/secrets/pgbackrest_ca:ro" --entrypoint /usr/local/bin/synveda-pgbackrest-repository \
-            "$pitr_image" restore "$1" default >/dev/null 2>&1
+        restore_volume "$volume" "$plan_set" default
     fi
     start_cluster "$target" "$volume" -c archive_mode=off
     wait_primary "$target"
     promoted=$(now)
+    replayed=$(replay_lsn "$target")
+    node "$planner" replay-check --through "$plan_through" --replay "$replayed"
     cli migrator kms_key kms_key_ref db migrate --check >/dev/null
     verified=$(cli gateway kms_key kms_key_ref db recovery-verify --tenant "$tenant_a")
     cli gateway wrong_kms_key kms_key_ref db recovery-verify --tenant "$tenant_a" --expect-key-refusal >/dev/null
@@ -319,6 +387,7 @@ docker rm -f "$target" >/dev/null
 log "point-2 restored: 2 tenants, identity rows 1,2"
 
 restore_target latest latest
+latest_set=$plan_set; latest_through=$plan_through
 tenants_l=$(psql_in "$target" synveda 'select count(*) from tenants')
 identity_l=$(psql_in "$target" keycloak "select string_agg(id::text, ',' order by id) from identity_marks")
 [ "$tenants_l" = 2 ] && [ "$identity_l" = "1,2,3" ] || {
@@ -355,6 +424,9 @@ expect_refusal expired-credential 'renew the expired or revoked' node "$planner"
 repository pgbackrest.conf other.crt info > work/untrusted-info.json
 expect_refusal untrusted-ca 'TLS certificate was not trusted' node "$planner" repository-check --info work/untrusted-info.json
 expect_refusal unrecorded-target 'is not recorded' plan_restore latest name:never-marked
+cp work/latest-verify.txt work/tampered-verify.txt
+cp work/latest-listing.json work/tampered-listing.json
+expect_refusal tampered-binding 'backup binding failed its check' plan_restore tampered latest
 
 segment_path=$(node -e '
 const l = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -362,16 +434,41 @@ const m = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
 const names = Object.keys(l).filter((k) => /\/[0-9A-F]{24}-/.test(k)).sort();
 const after = names.filter((k) => k.split("/")[1].slice(0, 24) > m.wal);
 process.stdout.write(after[0]);' work/latest-listing.json marks/point-1.json)
-printf 'fs.rm /buckets/synveda-drill/synveda/custody-drill/archive/synveda/%s/%s\n' "$archive_id" "$segment_path" | \
-    docker exec -i "$s3" weed shell -master=localhost:9333 -filer=localhost:8888 >/dev/null
-read_repository gap pgbackrest.conf
+overwrite_object() {
+    docker exec "$s3" sh -c "printf corrupt > /tmp/corrupt && curl -s -o /dev/null -X PUT --data-binary @/tmp/corrupt http://localhost:8888/buckets/synveda-drill/synveda/custody-drill/archive/synveda/$archive_id/$1"
+}
+remove_object() {
+    printf 'fs.rm /buckets/synveda-drill/synveda/custody-drill/archive/synveda/%s/%s\n' "$archive_id" "$1" | \
+        docker exec -i "$s3" weed shell -master=localhost:9333 -filer=localhost:8888 >/dev/null
+}
+# A segment that vanishes after the latest plan ends a latest replay early and
+# PostgreSQL promotes; only the replay check refuses that. (A corrupt segment
+# instead reaches PostgreSQL empty, and recovery stops without promoting.)
+remove_object "$segment_path"
+short=ops5-custody-short-$id; targets="$targets $short"; volumes="$volumes $short-data"
+restore_volume "$short-data" "$latest_set" default
+start_cluster "$short" "$short-data" -c archive_mode=off
+wait_primary "$short"
+short_replayed=$(replay_lsn "$short")
+short_through=$latest_through
+if node "$planner" replay-check --through "$short_through" --replay "$short_replayed" 2> work/short-replay.err; then
+    echo "replay that stopped at $short_replayed passed a plan through $short_through" >&2; exit 1
+fi
+grep -q 'replayed WAL only to' work/short-replay.err || { cat work/short-replay.err >&2; exit 1; }
+docker rm -f "$short" >/dev/null
+log "replay short of $short_through (stopped at $short_replayed) refused after promotion"
+read_repository gap pgbackrest.conf latest
 expect_refusal missing-wal 'archived WAL is incomplete' plan_restore gap latest
 plan_restore gap name:point-1 > work/gap-point1.txt
+# verify --set covers the selected backup's own WAL.
 corrupt_path=$(node -e '
 const l = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-process.stdout.write(Object.keys(l).filter((k) => /\/[0-9A-F]{24}-/.test(k)).sort()[0]);' work/gap-listing.json)
-docker exec "$s3" sh -c "printf corrupt > /tmp/corrupt && curl -s -o /dev/null -X PUT --data-binary @/tmp/corrupt http://localhost:8888/buckets/synveda-drill/synveda/custody-drill/archive/synveda/$archive_id/$corrupt_path"
-read_repository corrupt pgbackrest.conf
+const [stanza] = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+const start = stanza.backup.find((entry) => entry.label === process.argv[3]).archive.start;
+process.stdout.write(Object.keys(l).find((k) => k.split("/").pop().startsWith(`${start}-`)));' \
+    work/gap-listing.json work/gap-info.json "$bound_label")
+overwrite_object "$corrupt_path"
+read_repository corrupt pgbackrest.conf name:point-1
 expect_refusal corrupt-object 'corrupt or unreadable' plan_restore corrupt name:point-1
 
 interrupted=ops5-custody-interrupted-data-$id
@@ -380,8 +477,7 @@ docker volume create "$interrupted" >/dev/null
 docker run --detach --name "ops5-custody-interrupt-$id" --network "$net" \
     --tmpfs /var/run/postgresql:rw,nosuid,nodev,mode=3775,size=16m -v "$interrupted:/var/lib/postgresql/data" \
     -v "$root/pgbackrest.conf:/run/secrets/pgbackrest_conf:ro" -v "$root/ca.crt:/run/secrets/pgbackrest_ca:ro" \
-    --entrypoint /usr/local/bin/synveda-pgbackrest-repository "$pitr_image" restore \
-    "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("opened/header.json","utf8")).backup.label)')" default >/dev/null
+    --entrypoint /usr/local/bin/synveda-pgbackrest-repository "$pitr_image" restore "$bound_label" default >/dev/null
 targets="$targets ops5-custody-interrupt-$id"
 sleep 3
 docker kill "ops5-custody-interrupt-$id" >/dev/null 2>&1 || true
@@ -400,7 +496,9 @@ process.stdout.write(String(Object.keys(l).filter((k) => /^00000002/.test(k.spli
 printf '%s' "$point1_verify" > work/point1-verify.json
 printf '%s' "$point1_append" > work/point1-append.json
 printf '%s' "$point2_verify" > work/point2-verify.json
-D_PITR_IMAGE=$pitr_image D_CLI_IMAGE=$cli_image D_BUNDLE_BYTES=$(wc -c < custody/custody.svrc) \
+D_PITR_IMAGE=$pitr_image D_CLI_IMAGE=$cli_image D_BUNDLE_BYTES=$(wc -c < custody/gen-1/custody.svrc) \
+D_CEREMONY=$ceremony_lsn D_BOUND=$bound_label D_UNBOUND=$unbound_label \
+D_SHORT_THROUGH=$short_through D_SHORT_REPLAYED=$short_replayed \
 D_RTO1=$point1_rto D_DB1=$point1_db D_RTO2=$point2_rto D_RTOL=$latest_rto \
 D_ARCHIVED=$archived_through D_LOST=$lost_write_at D_FAULTS=${faults%,} \
 node -e '
@@ -409,12 +507,15 @@ const fs = require("fs");
 const json = (path) => JSON.parse(fs.readFileSync(path, "utf8"));
 const value = (name) => process.env[name];
 const result = {
-  format: "synveda-ops5-custody-drill-v1",
+  format: "synveda-ops5-custody-drill-v2",
   scope: "local two-point PITR custody and restore tooling; no gateway, Keycloak or public API",
   postgresql_image: value("D_PITR_IMAGE"),
   cli_image: value("D_CLI_IMAGE"),
   repository: "local seaweedfs over verified private-CA TLS on an isolated Docker network",
-  custody: { bundle_bytes: Number(value("D_BUNDLE_BYTES")), sealed: json(seal) },
+  custody: {
+    generation: "gen-1", ceremony_lsn: value("D_CEREMONY"), bundle_bytes: Number(value("D_BUNDLE_BYTES")), sealed: json(seal),
+    bound_backup: value("D_BOUND"), unbound_backup_skipped: value("D_UNBOUND"),
+  },
   points: {
     "point-1": { tenants: 1, identity_rows: "1", audit_prefix_equal: true, recovery_verify: json(verify1), after_new_append: json(append1), seconds_to_verified: Number(value("D_RTO1")), seconds_to_promoted: Number(value("D_DB1")) },
     "point-2": { tenants: 2, identity_rows: "1,2", audit_prefix_equal: true, recovery_verify: json(verify2), seconds_to_verified: Number(value("D_RTO2")) },
@@ -423,6 +524,7 @@ const result = {
   rpo: { archived_through: value("D_ARCHIVED"), unarchived_write_at: value("D_LOST"), definition: "loss window = commits after the last archived WAL segment at the loss instant; archive_timeout bounds it" },
   rto_definition: "first restore command (custody open) to restored cluster promoted and recovery-verify passed; excludes fetching custody, application start and browser login",
   kek_replacement: { rewrap: json(rewrap), verify_with_replacement: json(rewrapVerify), retiring_kek_refused: fs.readFileSync(stale, "utf8").trim() },
+  short_replay_refused_after_promotion: { through_wal: value("D_SHORT_THROUGH"), replayed_to: value("D_SHORT_REPLAYED") },
   faults_refused_before_target_state: value("D_FAULTS").split(",").map((name) => name.replaceAll(String.fromCharCode(34), "")),
   restored_targets_archived_to_source: 0,
 };

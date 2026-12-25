@@ -4,14 +4,16 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 const PROJECT = /^(?:synveda-evaluation|synveda-(development|reference|local)(-acceptance-[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?)?)$/;
 const BACKUP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -29,7 +31,7 @@ function fail(message, status = 78) {
 
 function argumentsFor(argv) {
   const action = argv[2];
-  if (!new Set(["snapshot-secrets", "verify"]).has(action)) fail("invalid action", 64);
+  if (!new Set(["publish", "snapshot-secrets", "verify"]).has(action)) fail("invalid action", 64);
   const values = {};
   for (let index = 3; index < argv.length; index += 2) {
     const name = argv[index];
@@ -41,15 +43,17 @@ function argumentsFor(argv) {
     if (values[key] !== undefined) fail("duplicate argument", 64);
     values[key] = value;
   }
-  const expected = action === "snapshot-secrets"
-    ? [
-        "backup-id", "database-manifest", "key-file", "key-ref-file",
-        "keycloak-convergence-password-file", "output-dir", "project",
-      ]
-    : [
-        "backup-id", "database-dir", "postgres-image", "project", "secrets-dir",
-        "tenant-id",
-      ];
+  const expected = {
+    publish: ["destination", "entries", "stage"],
+    "snapshot-secrets": [
+      "backup-id", "database-manifest", "key-file", "key-ref-file",
+      "keycloak-convergence-password-file", "output-dir", "project",
+    ],
+    verify: [
+      "backup-id", "database-dir", "postgres-image", "project", "secrets-dir",
+      "tenant-id",
+    ],
+  }[action];
   if (
     Object.keys(values).length !== expected.length ||
     expected.some((name) => values[name] === undefined)
@@ -415,6 +419,44 @@ function verify(values) {
   process.stdout.write(`logical recovery set valid for ${values.project} as ${values["backup-id"]}\n`);
 }
 
+function syncPaths(paths, label) {
+  try {
+    for (const path of paths) {
+      const descriptor = openSync(path, constants.O_RDONLY);
+      try {
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
+  } catch {
+    fail(`${label} could not be synced`, 73);
+  }
+}
+
+// Unlike mv, rename(2) never nests the stage in a destination that appeared;
+// at worst it replaces an empty one.
+function publish(values) {
+  const entries = values.entries.split(",");
+  directory(values.stage, entries, "staged recovery");
+  for (const entry of entries) {
+    exactMetadata(lstatSync(`${values.stage}/${entry}`), "file", 0o600, `staged ${entry}`);
+  }
+  // A seal binds a repository backup to this set next; it must survive power loss.
+  syncPaths([...entries.map((entry) => `${values.stage}/${entry}`), values.stage], "staged recovery set");
+  const appeared = "recovery destination appeared before publication; refusing overwrite";
+  if (lstatSync(safePath(values.destination, "recovery destination"), { throwIfNoEntry: false })) {
+    fail(appeared, 73);
+  }
+  try {
+    renameSync(values.stage, values.destination);
+  } catch (error) {
+    fail(["EEXIST", "ENOTDIR", "ENOTEMPTY"].includes(error.code) ? appeared : "recovery publication failed", 73);
+  }
+  syncPaths([dirname(values.destination)], "published recovery set");
+}
+
 const { action, values } = argumentsFor(process.argv);
-if (action === "snapshot-secrets") snapshotSecrets(values);
+if (action === "publish") publish(values);
+else if (action === "snapshot-secrets") snapshotSecrets(values);
 else verify(values);
