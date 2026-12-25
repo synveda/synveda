@@ -27,6 +27,7 @@ import {
   requireCurrentGeneration,
   requireMarkable,
   requireNewGeneration,
+  requireStagedConfig,
   requireOwnRepository,
   requireReplayReached,
   requireRepositoryAvailable,
@@ -357,6 +358,28 @@ test("restore selects the newest bound backup before the target and respects lat
   refusal(() => select(GEN_1, "name:foreign", { ...mark("foreign", "0/7000090"), source_project: "synveda-reference" }), /another source/);
   const otherCluster = parseInfo(infoText([B1]).replace(`"system-id":${SYSTEM_ID}`, '"system-id":7699557602753359915'));
   refusal(() => select(GEN_1, "latest", undefined, [GEN_1], otherCluster), /another PostgreSQL cluster/);
+  // Only a generation annotation marks a boundary, not an operator's own note.
+  const noted = backup({ label: "20261022-182000F", segmentNumber: 12, annotation: { "operator-note": "pre-upgrade" } });
+  const notedInfo = parseInfo(infoText([B1, B2, B3, noted], "00000001000000000000000C"));
+  assert.equal(select(GEN_1, "latest", undefined, [GEN_1], notedInfo).summary.label, B3.label);
+});
+
+test("seals, backups and marks need PostgreSQL to run with the project's pgBackRest files", () => {
+  const config = "a".repeat(64);
+  const ca = "b".repeat(64);
+  const report = (configDigest, caDigest) =>
+    `${configDigest}  /var/run/postgresql/pgbackrest.conf\n${caDigest}  /var/run/postgresql/pgbackrest-ca.pem\n`;
+  assert.doesNotThrow(() => requireStagedConfig({ config }, report(config, "absent")));
+  assert.doesNotThrow(() => requireStagedConfig({ config, ca }, report(config, ca)));
+  for (const [expected, staged] of [
+    [{ config }, report("c".repeat(64), "absent")],
+    [{ config, ca }, report(config, "c".repeat(64))],
+    [{ config, ca }, report(config, "absent")],
+    [{ config }, report(config, ca)],
+    [{ config }, `${config}  /var/run/postgresql/pgbackrest.conf`],
+  ]) {
+    refusal(() => requireStagedConfig(expected, staged), /run make compose-up first/);
+  }
 });
 
 test("restore planning checks the binding, images, verified set and WAL coverage", () => {

@@ -534,7 +534,7 @@ export function requireBinding(entry, backup, kek) {
   return facts;
 }
 
-const isUnbound = (entry) =>
+const isUnannotated = (entry) =>
   entry.annotation === undefined || entry.annotation === null ||
   (typeof entry.annotation === "object" && Object.keys(entry.annotation).length === 0);
 
@@ -544,7 +544,7 @@ export function newBackup(info, sinceLsn) {
   const added = fullBackups(info)
     .map((entry) => ({ entry, summary: summarize(entry) }))
     .filter(({ summary }) => lsnValue(summary.start_lsn) >= since);
-  if (added.length !== 1 || !isUnbound(added[0].entry)) {
+  if (added.length !== 1 || !isUnannotated(added[0].entry)) {
     refuse("the base backup this run took could not be identified");
   }
   return added[0].summary;
@@ -637,7 +637,7 @@ export function selectBackup({ header, name, info, target, mark, generations }) 
   const boundaries = [
     ...generations.filter((other) => other.name !== name).map((other) => lsnValue(other.header.ceremony_lsn)),
     ...fullBackups(info)
-      .filter((entry) => !isUnbound(entry) && boundGeneration(entry) !== name)
+      .filter((entry) => ![undefined, name].includes(boundGeneration(entry)))
       .map((entry) => lsnValue(summarize(entry).start_lsn)),
   ].filter((position) => position > ceremony);
   let limit;
@@ -841,12 +841,22 @@ function sealCheck(args) {
   });
 }
 
-function stagedConfigCheck(args) {
-  const values = argumentsFor(args, ["config", "staged-sha256"]);
-  const digest = createHash("sha256").update(readFileSync(values.config)).digest("hex");
-  if (digest !== values["staged-sha256"]) {
-    refuse("PostgreSQL runs with a pgBackRest configuration other than the project's; run make compose-up first");
+/**
+ * Requires PostgreSQL's staged configuration and CA, as the container lists
+ * their digests, to match the project's; a CA the project lacks stays absent.
+ */
+export function requireStagedConfig({ config, ca = "absent" }, stagedReport) {
+  const staged = stagedReport.trim().split("\n").map((line) => line.split(/\s+/)[0]);
+  if (JSON.stringify(staged) !== JSON.stringify([config, ca])) {
+    refuse("PostgreSQL runs with a pgBackRest configuration or CA other than the project's; run make compose-up first");
   }
+}
+
+function stagedConfigCheck(args) {
+  const values = argumentsFor(args, ["config", "ca", "ca-file", "staged"]);
+  const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  const ca = values.ca === "true" ? digest(values["ca-file"]) : undefined;
+  requireStagedConfig({ config: digest(values.config), ca }, values.staged);
 }
 
 function generationCheck(args) {

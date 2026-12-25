@@ -703,8 +703,8 @@ host's scheduler. It recomputes a digest of the escrowed entries keyed from
 the KEK and refuses, before any repository write, when they or the
 repository locator differ from the newest generation's; alert on that and
 seal a new generation. `pitr-seal`, `pitr-backup` and `pitr-mark` also refuse
-while PostgreSQL runs with a pgBackRest configuration other than the
-project's, so run `make compose-up` after changing it. Otherwise it
+while PostgreSQL runs with a pgBackRest configuration or repository CA other
+than the project's, so run `make compose-up` after changing either. Otherwise it
 checks WAL archiving, takes a full base backup and binds it. A binding is a
 set of pgBackRest annotations on the backup: the generation's name, the
 product and PostgreSQL images, server and pgvector versions, migration head

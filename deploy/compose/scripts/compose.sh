@@ -3600,12 +3600,14 @@ pitr_stage() {
     require_private_directory "$pitr_stage_path" "pitr-$1"
 }
 
-# pgBackRest runs with the copy staged when PostgreSQL started, not the host file.
+# pgBackRest runs with the copies staged when PostgreSQL started, not the host files.
 require_staged_pitr_config() {
-    capture_bounded_output 30 "$docker_bin" "$@" exec -T -u postgres postgres \
-        sha256sum /var/run/postgresql/pgbackrest.conf
+    capture_bounded_output 30 "$docker_bin" "$@" exec -T -u postgres postgres sh -c \
+        'for path do sha256sum "$path" 2>/dev/null || echo "absent  $path"; done' sh \
+        /var/run/postgresql/pgbackrest.conf /var/run/postgresql/pgbackrest-ca.pem
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" staged-config-check \
-        --config "$pitr_config_file" --staged-sha256 "${bounded_output%% *}"
+        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --ca-file "$pitr_ca_file" \
+        --staged "$bounded_output"
 }
 
 pitr_owner_query() {

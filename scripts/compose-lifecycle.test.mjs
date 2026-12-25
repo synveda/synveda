@@ -483,8 +483,8 @@ case " $* " in
     fake-pitr-repository backup "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
     ;;
-  *" exec -T -u postgres postgres sha256sum /var/run/postgresql/pgbackrest.conf "*)
-    exec ${JSON.stringify(process.execPath)} -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex") + "  /var/run/postgresql/pgbackrest.conf\\n")' "$SYNVEDA_FAKE_PITR_STAGED_CONFIG"
+  *" exec -T -u postgres postgres sh -c "*" /var/run/postgresql/pgbackrest.conf /var/run/postgresql/pgbackrest-ca.pem "*)
+    exec ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); for (const path of process.argv.slice(1)) process.stdout.write((fs.existsSync(path) ? require("node:crypto").createHash("sha256").update(fs.readFileSync(path)).digest("hex") : "absent") + "  " + path + "\\n")' "$SYNVEDA_FAKE_PITR_STAGED_CONFIG" "$SYNVEDA_FAKE_PITR_STAGED_CA"
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
     [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
@@ -1066,6 +1066,18 @@ function pitrListing(numbers) {
   ])));
 }
 
+/** Gives a prepared PITR project a private repository CA, returning its path. */
+function enablePitrCa(runtime) {
+  const ca = join(runtime, "pgbackrest-ca.pem");
+  writeFileSync(ca, generateTestTlsChain({ commonName: "s3.example.test", sanHosts: ["s3.example.test"] }).certificateChain, { mode: 0o600 });
+  chmodSync(ca, 0o600);
+  writeFileSync(join(runtime, "pgbackrest.conf"), PITR_CONFIG.replace(
+    "repo1-storage-verify-tls=y\n",
+    "repo1-storage-verify-tls=y\nrepo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem\n",
+  ));
+  return ca;
+}
+
 function preparePitrProject(state, { generate = true } = {}) {
   if (generate) {
     const generated = spawnSync(SECRET_GENERATOR, ["--if-missing"], {
@@ -1120,6 +1132,7 @@ function pitrInputs(source, listing = Array.from({ length: 32 }, (_, index) => i
       SYNVEDA_FAKE_PITR_LISTING: join(root, "listing"),
       SYNVEDA_FAKE_PITR_METADATA: join(root, "metadata"),
       SYNVEDA_FAKE_PITR_STAGED_CONFIG: join(source.runtime, "pgbackrest.conf"),
+      SYNVEDA_FAKE_PITR_STAGED_CA: join(source.runtime, "pgbackrest-ca.pem"),
     },
   };
 }
@@ -1305,6 +1318,16 @@ test("a restore mark needs a backup bound to the newest generation, its root and
 
     // PostgreSQL keeps the configuration staged when it started until up
     // recreates it, and a repository change needs a new generation.
+    const ca = enablePitrCa(state.runtime);
+    const stagedCa = join(state.scratch, "staged-pgbackrest-ca.pem");
+    writeFileSync(stagedCa, "CA staged before rotation\n");
+    writeFileSync(state.log, "");
+    const staleCa = run(state, "pitr-backup", { ...inputs.environment, SYNVEDA_FAKE_PITR_STAGED_CA: stagedCa });
+    assert.notEqual(staleCa.status, 0, staleCa.stderr);
+    assert.match(staleCa.stderr, /pgBackRest configuration or CA other than the project's; run make compose-up first/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/);
+    rmSync(ca);
+    writeFileSync(config, PITR_CONFIG);
     const staged = join(state.scratch, "staged-pgbackrest.conf");
     copyFileSync(config, staged);
     writeFileSync(config, PITR_CONFIG.replace("repo1-path=/synveda/test-project", "repo1-path=/synveda/test-project-moved"));
@@ -1317,7 +1340,7 @@ test("a restore mark needs a backup bound to the newest generation, its root and
       writeFileSync(state.log, "");
       const stale = run(state, action, { ...inputs.environment, ...extra, SYNVEDA_FAKE_PITR_STAGED_CONFIG: staged });
       assert.notEqual(stale.status, 0, `${action}: ${stale.stderr}`);
-      assert.match(stale.stderr, /pgBackRest configuration other than the project's; run make compose-up first/, action);
+      assert.match(stale.stderr, /pgBackRest configuration or CA other than the project's; run make compose-up first/, action);
       assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>|<stop>/, action);
     }
     for (const [action, extra] of actions.slice(0, 2)) {
@@ -1799,13 +1822,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     }
 
     preparePitrProject(caTarget);
-    const ca = join(caTarget.runtime, "pgbackrest-ca.pem");
-    writeFileSync(ca, generateTestTlsChain({ commonName: "s3.example.test", sanHosts: ["s3.example.test"] }).certificateChain, { mode: 0o600 });
-    chmodSync(ca, 0o600);
-    writeFileSync(join(caTarget.runtime, "pgbackrest.conf"), PITR_CONFIG.replace(
-      "repo1-storage-verify-tls=y\n",
-      "repo1-storage-verify-tls=y\nrepo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem\n",
-    ));
+    enablePitrCa(caTarget.runtime);
     const withCa = render(caTarget, "pitr-restore", {
       ...restore,
       SYNVEDA_CONFIRM_RESTORE: `${source.project}:render-1:${caTarget.project}`,
