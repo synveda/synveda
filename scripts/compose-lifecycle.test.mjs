@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -481,6 +482,9 @@ case " $* " in
   *" exec -T -u postgres postgres pgbackrest "*" backup "*)
     fake-pitr-repository backup "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
+    ;;
+  *" exec -T -u postgres postgres sha256sum /var/run/postgresql/pgbackrest.conf "*)
+    exec ${JSON.stringify(process.execPath)} -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex") + "  /var/run/postgresql/pgbackrest.conf\\n")' "$SYNVEDA_FAKE_PITR_STAGED_CONFIG"
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
     [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
@@ -1115,6 +1119,7 @@ function pitrInputs(source, listing = Array.from({ length: 32 }, (_, index) => i
       SYNVEDA_FAKE_PITR_INFO: join(root, "info"),
       SYNVEDA_FAKE_PITR_LISTING: join(root, "listing"),
       SYNVEDA_FAKE_PITR_METADATA: join(root, "metadata"),
+      SYNVEDA_FAKE_PITR_STAGED_CONFIG: join(source.runtime, "pgbackrest.conf"),
     },
   };
 }
@@ -1197,7 +1202,7 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
     writeFileSync(state.log, "");
     const unchanged = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
     assert.equal(unchanged.status, 78, unchanged.stderr);
-    assert.match(unchanged.stderr, /escrowed entries are unchanged since custody generation gen-1/);
+    assert.match(unchanged.stderr, /escrowed entries and repository are unchanged since custody generation gen-1/);
     assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>|<backup>/, "a refused seal never stops writers");
     for (const [name, extra, pattern] of [
       ["generation", { SYNVEDA_CUSTODY_GENERATION: "" }, /SYNVEDA_CUSTODY_GENERATION/],
@@ -1265,7 +1270,7 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
 test("a restore mark needs a backup bound to the newest generation, its root and archived WAL", () => {
   const state = fixture();
   try {
-    preparePitrProject(state);
+    const config = preparePitrProject(state);
     const inputs = pitrInputs(state);
     assert.equal(run(state, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
     const unsealed = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "point-0" });
@@ -1297,6 +1302,33 @@ test("a restore mark needs a backup bound to the newest generation, its root and
     });
     assert.equal(unbound.status, 78, unbound.stderr);
     assert.match(unbound.stderr, /no backup is bound to custody generation gen-1 yet; run pitr-backup before marking/);
+
+    // PostgreSQL keeps the configuration staged when it started until up
+    // recreates it, and a repository change needs a new generation.
+    const staged = join(state.scratch, "staged-pgbackrest.conf");
+    copyFileSync(config, staged);
+    writeFileSync(config, PITR_CONFIG.replace("repo1-path=/synveda/test-project", "repo1-path=/synveda/test-project-moved"));
+    const actions = [
+      ["pitr-backup", {}],
+      ["pitr-mark", { SYNVEDA_PITR_MARK: "point-3" }],
+      ["pitr-seal", { SYNVEDA_CUSTODY_GENERATION: "gen-2" }],
+    ];
+    for (const [action, extra] of actions) {
+      writeFileSync(state.log, "");
+      const stale = run(state, action, { ...inputs.environment, ...extra, SYNVEDA_FAKE_PITR_STAGED_CONFIG: staged });
+      assert.notEqual(stale.status, 0, `${action}: ${stale.stderr}`);
+      assert.match(stale.stderr, /pgBackRest configuration other than the project's; run make compose-up first/, action);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>|<stop>/, action);
+    }
+    for (const [action, extra] of actions.slice(0, 2)) {
+      writeFileSync(state.log, "");
+      const moved = run(state, action, { ...inputs.environment, ...extra });
+      assert.notEqual(moved.status, 0, `${action}: ${moved.stderr}`);
+      assert.match(moved.stderr, /repository changed after custody generation gen-1 was sealed; seal a new generation/, action);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/, action);
+    }
+    const resealed = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
+    assert.equal(resealed.status, 0, resealed.stderr);
   } finally {
     rmSync(state.scratch, { recursive: true, force: true });
   }
@@ -1327,12 +1359,25 @@ test("a PITR seal whose binding fails names its published generation and the nex
     preparePitrProject(state);
     const inputs = pitrInputs(state);
     assert.equal(run(state, "up", inputs.environment).status, 0);
+    writeFileSync(state.log, "");
     const sealed = run(state, "pitr-seal", {
       ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1", SYNVEDA_FAKE_PITR_ANNOTATE_FAIL: "1",
     });
     assert.notEqual(sealed.status, 0, sealed.stderr);
-    assert.match(sealed.stderr, /custody generation gen-1 is published without a bound backup; once the writers are back up, run make compose-pitr-backup/);
+    assert.match(sealed.stderr, /custody generation gen-1 is published, but binding its backup may not have finished; free the lock/);
     assert.deepEqual(readdirSync(join(inputs.custody, "gen-1")).sort(), ["binding.json", "custody.svrc"]);
+    const calls = readFileSync(state.log, "utf8");
+    assert.match(calls, /<stop> <--timeout> <210> <gateway>/);
+    assert.doesNotMatch(calls, /<--no-recreate> <keycloak>/, "writers stay stopped");
+    assert.ok(existsSync(lock), "the seal keeps the project lock");
+
+    const down = run(state, "down", inputs.environment);
+    assert.equal(down.status, 0, down.stderr);
+    assert.match(down.stderr, /took over the lock PID [0-9]+ kept after a definite Docker failure \(compose-pitr-binding\)/);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    const bound = run(state, "pitr-backup", inputs.environment);
+    assert.equal(bound.status, 0, bound.stderr);
+    assert.match(bound.stdout, /bound to custody generation gen-1/);
   } finally {
     rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });

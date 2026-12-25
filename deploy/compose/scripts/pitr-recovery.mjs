@@ -443,24 +443,32 @@ function newestGeneration(generations) {
   return newest;
 }
 
-/** Requires the project's entries to match the newest sealed generation. */
-export function requireCurrentGeneration(generations, entries) {
+// Trust is local to each host: the same repository may be reached through a
+// different verified CA path.
+const locatorKey = ({ private_ca: _ca, ...locator }) => JSON.stringify(locator);
+const sameRepository = (left, right) => locatorKey(left) === locatorKey(right);
+
+/** Requires the project's entries and repository to match the newest sealed generation. */
+export function requireCurrentGeneration(generations, entries, repository) {
   const newest = newestGeneration(generations);
   if (entryDigest(entries) !== newest.header.entry_digest) {
     refuse(`escrowed entries changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
   }
+  if (!sameRepository(repository, newest.header.repository)) {
+    refuse(`the repository changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
+  }
   return newest;
 }
 
-/** Refuses a seal that would not start a newer generation with changed entries. */
-export function requireNewGeneration(generations, { generation, entry_digest: digest, ceremony_lsn: ceremonyLsn }) {
+/** Refuses a seal that would not start a newer generation with changed entries or repository. */
+export function requireNewGeneration(generations, { generation, entry_digest: digest, repository, ceremony_lsn: ceremonyLsn }) {
   if (generations.some((other) => other.header.generation === generation)) {
     refuse("custody generation name already exists; generations are never overwritten", 73);
   }
   if (generations.length === 0) return;
   const newest = newestGeneration(generations);
-  if (newest.header.entry_digest === digest) {
-    refuse(`escrowed entries are unchanged since custody generation ${newest.header.generation}; a new generation is sealed only when an entry changes`);
+  if (newest.header.entry_digest === digest && sameRepository(repository, newest.header.repository)) {
+    refuse(`escrowed entries and repository are unchanged since custody generation ${newest.header.generation}; a new generation is sealed only when one changes`);
   }
   if (ceremonyLsn !== undefined && lsnValue(ceremonyLsn) <= lsnValue(newest.header.ceremony_lsn)) {
     refuse("ceremony position precedes the newest custody generation");
@@ -543,8 +551,8 @@ export function newBackup(info, sinceLsn) {
 }
 
 /** Refuses a restore mark until the newest generation has a bound backup. */
-export function requireMarkable({ generations, entries, info }) {
-  const newest = requireCurrentGeneration(generations, entries);
+export function requireMarkable({ generations, entries, repository, info }) {
+  const newest = requireCurrentGeneration(generations, entries, repository);
   requireRepositoryAvailable(info);
   const bound = boundBackups(info, newest.name);
   if (bound.length === 0) {
@@ -602,11 +610,7 @@ export function validateOpenedEntries(directory, header) {
 
 /** Proves a target repository configuration names the recorded repository. */
 export function requireSameRepository(header, options, caPresent, cipherPass) {
-  // Trust is local to each host: a restore may reach the same repository
-  // through a different verified CA path.
-  const { private_ca: _targetCa, ...locator } = repositoryLocator(options, caPresent);
-  const { private_ca: _sourceCa, ...recorded } = header.repository;
-  if (JSON.stringify(locator) !== JSON.stringify(recorded)) {
+  if (!sameRepository(repositoryLocator(options, caPresent), header.repository)) {
     refuse("target repository configuration names a different repository than the custody set");
   }
   if (options.get("repo1-cipher-pass") !== cipherPass.trim()) {
@@ -786,14 +790,16 @@ function readGenerations(root, project) {
     });
 }
 
-function projectEntries(values) {
-  return currentEntries(values["secret-dir"], readPgbackrestConfig(values.config, values.ca === "true"));
+function projectState(values) {
+  const caPresent = values.ca === "true";
+  const options = readPgbackrestConfig(values.config, caPresent);
+  return { entries: currentEntries(values["secret-dir"], options), repository: repositoryLocator(options, caPresent) };
 }
 
 function stageSecrets(args) {
   const values = argumentsFor(args, ["secret-dir", "config", "ca", "output-dir"]);
   if (readdirSync(values["output-dir"]).length !== 0) refuse("custody staging directory must be empty", 73);
-  for (const [name, value] of Object.entries(projectEntries(values))) {
+  for (const [name, value] of Object.entries(projectState(values).entries)) {
     writeNew(`${values["output-dir"]}/${name}`, value);
   }
   console.log("PITR custody entries staged");
@@ -828,16 +834,25 @@ function sealHeader(args) {
 function sealCheck(args) {
   const values = argumentsFor(args, ["metadata", "secret-dir", "config", "ca", "custody-root", "project", "generation"]);
   requireGenerationName(values.project, values.generation);
-  const entries = projectEntries(values);
+  const { entries, repository } = projectState(values);
   requireEscrowedKekRef(parseMetadata(readBounded(values.metadata, 8192)), entries);
   requireNewGeneration(readGenerations(values["custody-root"], values.project), {
-    generation: values.generation, entry_digest: entryDigest(entries),
+    generation: values.generation, entry_digest: entryDigest(entries), repository,
   });
+}
+
+function stagedConfigCheck(args) {
+  const values = argumentsFor(args, ["config", "staged-sha256"]);
+  const digest = createHash("sha256").update(readFileSync(values.config)).digest("hex");
+  if (digest !== values["staged-sha256"]) {
+    refuse("PostgreSQL runs with a pgBackRest configuration other than the project's; run make compose-up first");
+  }
 }
 
 function generationCheck(args) {
   const values = argumentsFor(args, ["custody-root", "secret-dir", "config", "ca", "project"]);
-  const newest = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), projectEntries(values));
+  const { entries, repository } = projectState(values);
+  const newest = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), entries, repository);
   process.stdout.write(`${newest.header.generation}\n`);
 }
 
@@ -845,7 +860,7 @@ function markCheck(args) {
   const values = argumentsFor(args, ["custody-root", "secret-dir", "config", "ca", "project", "info"]);
   requireMarkable({
     generations: readGenerations(values["custody-root"], values.project),
-    entries: projectEntries(values),
+    ...projectState(values),
     info: readInfo(values.info),
   });
 }
@@ -855,8 +870,8 @@ function backupBinding(args) {
     "custody-root", "info", "since-lsn", "metadata", "secret-dir", "config", "ca",
     "project", "postgres-image", "product-image",
   ]);
-  const entries = projectEntries(values);
-  const generation = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), entries);
+  const { entries, repository } = projectState(values);
+  const generation = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), entries, repository);
   const info = readInfo(values.info);
   requireSameCluster(info, generation.header.database.system_identifier);
   const summary = newBackup(info, values["since-lsn"]);
@@ -1000,6 +1015,7 @@ function main(argv) {
   const actions = {
     "stage-secrets": stageSecrets,
     "seal-check": sealCheck,
+    "staged-config-check": stagedConfigCheck,
     "seal-header": sealHeader,
     "generation-check": generationCheck,
     "mark-check": markCheck,

@@ -123,6 +123,7 @@ function generation({ name = "gen-1", ceremonyLsn = "0/3000100", values = entrie
 const GEN_2_ENTRIES = entries({ keycloak_database_password: `${"8".repeat(64)}\n` });
 const GEN_1 = generation();
 const GEN_2 = generation({ name: "gen-2", ceremonyLsn: "0/9000050", values: GEN_2_ENTRIES });
+const REPOSITORY = GEN_2.header.repository;
 
 function backup({ label, segmentNumber, annotation }) {
   const wal = `0000000100000000000000${segmentNumber.toString(16).toUpperCase().padStart(2, "0")}`;
@@ -287,14 +288,19 @@ test("a generation header binds repository, cluster identity and a keyed entry d
 });
 
 test("scheduled backups and new seals follow the newest generation and its entries", () => {
-  assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES), GEN_2);
-  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], entries()), /changed after custody generation gen-2 was sealed; seal a new generation/);
-  refusal(() => requireCurrentGeneration([], entries()), /run pitr-seal first/);
+  const moved = { ...REPOSITORY, path: "/synveda-moved" };
+  assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, REPOSITORY), GEN_2);
+  assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, { ...REPOSITORY, private_ca: true }), GEN_2);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], entries(), REPOSITORY), /changed after custody generation gen-2 was sealed; seal a new generation/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, moved), /repository changed after custody generation gen-2 was sealed; seal a new generation/);
+  refusal(() => requireCurrentGeneration([], entries(), REPOSITORY), /run pitr-seal first/);
   const twin = generation({ name: "gen-3", ceremonyLsn: "0/9000050" });
-  refusal(() => requireCurrentGeneration([GEN_1, GEN_2, twin], entries()), /share one ceremony position/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2, twin], entries(), REPOSITORY), /share one ceremony position/);
   assert.doesNotThrow(() => requireNewGeneration([], GEN_1.header));
   assert.doesNotThrow(() => requireNewGeneration([GEN_1], GEN_2.header));
-  refusal(() => requireNewGeneration([GEN_1], generation({ name: "gen-2", ceremonyLsn: "0/9000050" }).header), /unchanged since custody generation gen-1/);
+  const unchanged = generation({ name: "gen-2", ceremonyLsn: "0/9000050" }).header;
+  refusal(() => requireNewGeneration([GEN_1], unchanged), /entries and repository are unchanged since custody generation gen-1/);
+  assert.doesNotThrow(() => requireNewGeneration([GEN_1], { ...unchanged, repository: moved }));
   refusal(() => requireNewGeneration([GEN_1, GEN_2], generation({ name: "gen-2" }).header), /never overwritten/);
   refusal(() => requireNewGeneration([GEN_2], generation({ name: "gen-3", ceremonyLsn: "0/8000000" }).header), /precedes the newest/);
 });
@@ -323,10 +329,11 @@ test("the new backup is the single unbound full backup since the recorded positi
 });
 
 test("a mark needs the newest generation's entries and a backup bound to it", () => {
-  assert.equal(requireMarkable({ generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, info: HISTORY }), GEN_2);
-  refusal(() => requireMarkable({ generations: [GEN_1, GEN_2], entries: entries(), info: HISTORY }), /seal a new generation/);
+  const markable = { generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, repository: REPOSITORY, info: HISTORY };
+  assert.equal(requireMarkable(markable), GEN_2);
+  refusal(() => requireMarkable({ ...markable, entries: entries() }), /seal a new generation/);
   refusal(
-    () => requireMarkable({ generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, info: parseInfo(infoText([B1, B2, B3])) }),
+    () => requireMarkable({ ...markable, info: parseInfo(infoText([B1, B2, B3])) }),
     /no backup is bound to custody generation gen-2 yet/,
   );
 });

@@ -664,9 +664,9 @@ make compose-pitr-seal
 
 A custody generation escrows the project's KEK and reference, the repository
 cipher passphrase and the database and convergence credentials. Seal one
-when PITR starts and again after any of those entries changes; `pitr-seal`
-refuses when they are unchanged since the newest generation. It checks that
-first, then creates or checks the stanza and WAL archiving, and stops the
+when PITR starts and again after any of those entries or the repository
+locator changes; `pitr-seal` refuses when neither has changed since the
+newest generation. It checks that first, then creates or checks the stanza and WAL archiving, and stops the
 gateway, worker and Keycloak. With writers stopped it writes a PostgreSQL
 restore point that becomes the generation's ceremony position and takes a full
 base backup without automatic expiry. It then seals the identifiers-only
@@ -688,8 +688,9 @@ over and `up` then resumes the project; otherwise follow the retained-lock
 steps under
 [Logical backup and isolated restore](#logical-backup-and-isolated-restore).
 If the seal had published its generation, it says so: run `pitr-backup` as
-soon as the project is up. Until that backup completes, `latest` is refused
-and only marks recorded under the previous generation restore.
+soon as the project is up; an extra bound backup is harmless. Until a bound
+backup completes, `latest` is refused and only marks recorded under the
+previous generation restore.
 
 ### Scheduled base backups
 
@@ -699,8 +700,11 @@ SYNVEDA_PITR_ENABLED=true make compose-pitr-backup
 
 `pitr-backup` runs without the custodian key; schedule it daily with the
 host's scheduler. It recomputes a digest of the escrowed entries keyed from
-the KEK and refuses, before any repository write, when they differ from the
-newest generation's; alert on that and seal a new generation. Otherwise it
+the KEK and refuses, before any repository write, when they or the
+repository locator differ from the newest generation's; alert on that and
+seal a new generation. `pitr-seal`, `pitr-backup` and `pitr-mark` also refuse
+while PostgreSQL runs with a pgBackRest configuration other than the
+project's, so run `make compose-up` after changing it. Otherwise it
 checks WAL archiving, takes a full base backup and binds it. A binding is a
 set of pgBackRest annotations on the backup: the generation's name, the
 product and PostgreSQL images, server and pgvector versions, migration head
@@ -714,8 +718,9 @@ Record named recovery points while the source runs:
 SYNVEDA_PITR_MARK=before-change make compose-pitr-mark
 ```
 
-`pitr-mark` refuses while the escrowed entries differ from the newest
-generation's, and until a backup bound to that generation exists. It then
+`pitr-mark` refuses while the escrowed entries or the repository locator
+differ from the newest generation's, and until a backup bound to that
+generation exists. It then
 creates a PostgreSQL restore point, switches WAL and waits up to 120 seconds
 until the archive holds that segment. It then records the mark's
 LSN and segment under `deploy/compose/backups/marks/<project>`, or

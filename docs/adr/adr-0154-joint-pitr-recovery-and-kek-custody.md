@@ -25,7 +25,8 @@ and the live drill pass.
 
 1. **Custody generations.** A new generation is sealed only when an
    escrowed entry changes: the KEK or its reference, the repository cipher
-   passphrase, or a database or convergence credential. Bucket credentials
+   passphrase, or a database or convergence credential; or when the
+   repository locator the header records changes. Bucket credentials
    stay unescrowed and can rotate without a new generation.
    - The sealed header keeps only what holds across backups:
      - the source project, tenant and custodian;
@@ -173,7 +174,9 @@ and the live drill pass.
      pin a known-answer vector for each construction.
 
 Implementation notes (2026-12-23):
-- `pitr-seal` refuses unchanged entries before it stops writers. Its position
+- `pitr-seal` refuses, before it stops writers, when neither the entries nor
+  the header's repository locator changed; scheduled backups and marks refuse
+  a changed locator until a new generation is sealed. Its position
   is a restore point named `synveda.ceremony`, which no mark can be named, so
   every ceremony's position follows the previous one. The bound backup is
   taken before the header is sealed; both happen while writers are stopped.

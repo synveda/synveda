@@ -141,16 +141,16 @@ and full `verify`.
 ### Implemented (2026-12-23, source)
 
 - `pitr-seal` seals a custody generation once per change to an escrowed
-  entry, and refuses unchanged entries before it stops writers. With the
-  gateway, worker and Keycloak stopped, it records a restore point as the
+  entry or the repository locator; before it stops writers it refuses when
+  neither changed. With the gateway, worker and Keycloak stopped, it records a restore point as the
   generation's position and takes a full backup. It then seals the header
   (identifiers, position and a KEK-keyed entry digest) and the entries,
   reopens the bundle, publishes `custody.svrc` and `binding.json`, binds the
   backup and resumes the writers. A failure after the stop keeps writers
   stopped and the project lock held.
 - Scheduled `pitr-backup` needs no custodian key. It refuses before any
-  repository write when the entry digest differs from the newest
-  generation's, then binds each backup with pgBackRest annotations and a MAC
+  repository write when the entry digest or the repository locator differs
+  from the newest generation's, then binds each backup with pgBackRest annotations and a MAC
   under a second KEK-derived key.
 - `pitr-mark` refuses until a backup bound to the newest generation exists.
 - `pitr-restore` takes `SYNVEDA_CUSTODY_GENERATION`. It selects the newest

@@ -1012,7 +1012,7 @@ compose_cleanup() {
                 fi
                 case "$action:$docker_mutation_phase" in
                     pitr-seal:compose-pitr-custody|pitr-seal:compose-pitr-binding)
-                        [ ! -d "${pitr_custody_dir:-}" ] || echo "compose: custody generation $custody_generation is published without a bound backup; once the writers are back up, run make compose-pitr-backup" >&2
+                        [ ! -d "${pitr_custody_dir:-}" ] || echo "compose: custody generation $custody_generation is published, but binding its backup may not have finished; free the lock, run make compose-up, then make compose-pitr-backup" >&2
                         ;;
                 esac
                 if [ "$lifecycle_child_uncertain" != true ] && {
@@ -3600,6 +3600,14 @@ pitr_stage() {
     require_private_directory "$pitr_stage_path" "pitr-$1"
 }
 
+# pgBackRest runs with the copy staged when PostgreSQL started, not the host file.
+require_staged_pitr_config() {
+    capture_bounded_output 30 "$docker_bin" "$@" exec -T -u postgres postgres \
+        sha256sum /var/run/postgresql/pgbackrest.conf
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" staged-config-check \
+        --config "$pitr_config_file" --staged-sha256 "${bounded_output%% *}"
+}
+
 pitr_owner_query() {
     pitr_query_database=$1
     pitr_query_text=$2
@@ -3737,6 +3745,7 @@ record_pitr_mark() {
     }
     pitr_stage work
     pitr_work_dir=$pitr_stage_path
+    require_staged_pitr_config "$@"
     run_pitr_pgbackrest info "$@" > "$pitr_work_dir/info.json"
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" mark-check \
         --custody-root "$pitr_custody_root" --secret-dir "$secret_dir" \
@@ -4055,6 +4064,7 @@ case "$action" in
         prepare_default_recovery_root \
             "$pitr_custody_root" pitr-custody "$default_pitr_custody_root"
         capture_pitr_metadata "$@"
+        require_staged_pitr_config "$@"
         run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" seal-check \
             --metadata "$pitr_work_dir/metadata" --secret-dir "$secret_dir" \
             --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
@@ -4097,8 +4107,9 @@ case "$action" in
         prove_assets_converged
         run_resolver_preflight
         run_runtime_smoke "$@"
-        # Refuses before any repository write when an escrowed entry changed
-        # outside a ceremony.
+        # Refuses before any repository write when an escrowed entry or the
+        # repository changed since the newest seal.
+        require_staged_pitr_config "$@"
         capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
             generation-check --custody-root "$pitr_custody_root" --secret-dir "$secret_dir" \
             --config "$pitr_config_file" --ca "$pitr_ca_enabled" --project "$project"
