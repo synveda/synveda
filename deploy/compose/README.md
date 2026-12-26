@@ -839,16 +839,18 @@ database restore cannot prove present-day authorization.
 ### Recurring drill and retention
 
 `deploy/compose/scripts/pitr-drill.sh` restores one generation into a
-disposable `acceptance-drill-*` project, then removes only that project. A
-pass verifies the restored backup only; the weekly full-repository `verify`
-is not implemented yet. It refuses a target that already holds a restore. It
-writes a JSON result naming the restored backup label and, for a pass, the
-pass time, and a Prometheus textfile `pitr-drill.prom` into
-`SYNVEDA_PITR_DRILL_RESULT_ROOT`. The textfile has result, duration
-(first command to browser login), generation age, last-success time and
-whether the target was removed, which `reset` decides. A failed `down` or
-`reset` prints both commands' output on stderr; a target the drill could not
-remove is also named there, and the drill exits non-zero.
+disposable `acceptance-drill-*` project. Once that restore passes, it runs
+`pitr-verify` against the target: a `verify` of every retained backup and the
+whole archive, outside the timed restore. Then it removes only that project.
+It refuses a target that already holds a restore. It writes a JSON record
+(`synveda-pitr-drill-v3`) and a Prometheus textfile `pitr-drill.prom` into
+`SYNVEDA_PITR_DRILL_RESULT_ROOT`. The record names the restored backup label,
+the full verify's result and duration and, for a pass, the pass time. The
+textfile has the result, the restore's duration (first command to browser
+login), the full verify's result and duration, generation age, last-success
+time and whether the target was removed, which `reset` decides. A drill passes
+only when both the restore and the full verify pass. A failed `down` or `reset` prints both commands' output on stderr; a target
+the drill could not remove is also named there, and the drill exits non-zero.
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
@@ -861,15 +863,52 @@ SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key \
 deploy/compose/scripts/pitr-drill.sh
 ```
 
-Schedule it with the host's scheduler, for example a systemd timer or a cron
-entry that sets a new suffix per run. Alert when the textfile reports failure
-or a target left in place, or when no drill has passed within the owner's
-interval. The first small-team offer's accepted cadence is weekly; no
-staleness alert threshold is set yet. Base backups never expire automatically. Run an explicit `pgbackrest expire`
-only after a newer backup has passed a drill, and never expire the newest
-verified backup. Window expiry after each passing drill is decided in
-[ADR-0154 amendment 1](../../docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md)
-but not yet implemented.
+Schedule it weekly with the host's scheduler, for example a systemd timer or
+a cron entry that sets a new suffix per run, and outside the daily backup's
+window, so the full verify does not meet a backup still being written: it
+refuses any backup pgBackRest does not report valid. Its bound is one hour
+(`SYNVEDA_COMPOSE_LIFECYCLE_TIMEOUT_SECONDS`, at most 3600), and pgBackRest
+verifies one file at a time, so time it against your repository's size. Alert when the textfile reports failure or a target left in place, or
+when no drill has passed within eight days. `make compose-pitr-verify` runs
+the same full verify on any PITR project whose PostgreSQL is running; it holds
+the project lock, so on a source project run it outside the backup window too.
+
+Base backups never expire on their own. Window expiry runs on the source
+host after each passing drill:
+
+```sh
+SYNVEDA_PITR_ENABLED=true \
+SYNVEDA_PITR_DRILL_RESULT_ROOT=/var/lib/synveda-drill-records \
+deploy/compose/scripts/compose.sh pitr-expire
+```
+
+Copy each drill record to that mode-0700 directory by your own route; it
+holds this source project's records only. `pitr-expire` reads the newest
+record by `finished_at`. It must be a pass at most eight days old, naming a
+backup still in `info`, and finished after the last pass an expiry spent. It
+records the pass in `pitr-expiry.json` beside the project's `pgbackrest.conf`
+before pgBackRest runs, so each pass authorises one run and a failed run
+waits for the next drill.
+It then runs `pgbackrest expire` with time retention (14 days, archive
+retention unset, never `--set`). pgBackRest removes a full backup older than
+14 days only while a newer one at least that old remains, and the WAL before
+it. Afterwards `pitr-expire` requires the newest backup that ended before the
+window began (or the oldest backup, in a repository younger than the window),
+every newer backup and the drill-verified backup to remain, with contiguous
+WAL from the oldest retained backup to the newest. Expiry runs only on the
+repository path the project's configuration names; removing a path a new
+cipher passphrase superseded is not implemented yet.
+
+Alert on the script's exit status (`make compose-pitr-expire` reports every
+failure as 2). It exits 75 while expiry waits for a drill (no
+record, the newest drill failed, the pass is older than eight days, names a
+backup no longer in the repository, or is no newer than the last spent
+pass), and 65 when a backup or WAL the window needs is missing after
+expiry. Neither keeps the project lock, so the next scheduled backup still
+runs. A record in an older format, a malformed record or another project's
+record is refused with 78: move it out of the directory. Drill records
+written before `synveda-pitr-drill-v3` lack the full verify and never
+authorise expiry.
 
 ### KEK replacement
 

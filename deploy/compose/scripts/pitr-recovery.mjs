@@ -5,7 +5,7 @@
 // here from the repository listing before any restore writes target state.
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, writeFileSync,
+  closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -224,7 +224,7 @@ export function listedSegments(text) {
 }
 
 /** Requires every segment from `first` through `last` on one timeline. */
-export function requireContiguous(names, first, last) {
+export function requireContiguous(names, first, last, missingStatus = 78) {
   const start = segment(first);
   const end = segment(last);
   if (start.timeline !== end.timeline) refuse("recovery target is on another WAL timeline");
@@ -234,25 +234,40 @@ export function requireContiguous(names, first, last) {
     const high = Math.floor(number / SEGMENTS_PER_ID).toString(16).toUpperCase().padStart(8, "0");
     const low = (number % SEGMENTS_PER_ID).toString(16).toUpperCase().padStart(8, "0");
     if (!names.has(`${start.timeline}${high}${low}`)) {
-      refuse(`archived WAL is incomplete: segment ${start.timeline}${high}${low} is missing`);
+      refuse(`archived WAL is incomplete: segment ${start.timeline}${high}${low} is missing`, missingStatus);
     }
   }
 }
 
-/** Requires the text verify report to be clean; its exit status is not. */
-export function requireVerified(text, label) {
+/**
+ * Requires the text verify report to be clean and to validate every named
+ * backup; its exit status is not enough.
+ */
+export function requireVerified(text, labels) {
   if (typeof text !== "string" || text.length > 1024 * 1024) refuse("repository verification report was refused");
+  const corrupt = "repository verification found corrupt or unreadable backup material";
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (lines[0] !== "stanza: synveda" || lines[1] !== "status: ok") {
-    refuse("repository verification found corrupt or unreadable backup material");
-  }
+  if (lines[0] !== "stanza: synveda" || lines[1] !== "status: ok") refuse(corrupt);
   const counters = lines.filter((line) => line.startsWith("missing:"));
   if (counters.length < 2 || counters.some((line) => line !== "missing: 0, checksum invalid: 0, size invalid: 0, other: 0")) {
-    refuse("repository verification found corrupt or unreadable backup material");
+    refuse(corrupt);
   }
-  if (!lines.some((line) => line.startsWith(`backup: ${label}, status: valid,`))) {
+  const statuses = new Map(lines.flatMap((line) => {
+    const match = /^backup: (\S+), status: ([^,]+),/.exec(line);
+    return match ? [[match[1], match[2]]] : [];
+  }));
+  if ([...statuses.values()].some((status) => status !== "valid")) refuse(corrupt);
+  if (labels.length === 0 || labels.some((label) => !statuses.has(label))) {
     refuse("repository verification did not validate the backup set");
   }
+}
+
+/** A full-repository verify report: every full backup `info` lists, and the archive, are valid. */
+export function requireRepositoryVerified(info, text) {
+  requireRepositoryAvailable(info);
+  const labels = fullBackups(info).map((entry) => entry.label);
+  requireVerified(text, labels);
+  return labels;
 }
 
 function repositoryLocator(options, caPresent) {
@@ -684,7 +699,7 @@ export function plan({ set, listing, verifyReport, ...inputs }) {
   const summary = selectBoundBackup(inputs);
   if (summary.label !== set) refuse("the verified backup set is not the one selection chose");
   const { info, target, mark } = inputs;
-  requireVerified(verifyReport, set);
+  requireVerified(verifyReport, [set]);
   const names = listedSegments(listing);
   if (target === "latest") {
     const archive = archiveRange(info);
@@ -693,6 +708,125 @@ export function plan({ set, listing, verifyReport, ...inputs }) {
   }
   requireContiguous(names, summary.start_wal, mark.wal);
   return { set, type: "name", target: mark.name, through_wal: mark.wal };
+}
+
+export const DRILL_FORMAT = "synveda-pitr-drill-v3";
+const DRILL_KEYS = [
+  "format", "source_project", "generation", "backup_label", "target_project", "recovery_target",
+  "started_at", "finished_at", "passed_at", "duration_seconds", "repository_verify",
+  "repository_verify_seconds", "result", "exit_status", "cleanup_status", "generation_created_at",
+  "generation_age_seconds",
+];
+const EXPIRY_FORMAT = "synveda-pitr-expiry-v1";
+const EXPIRY_KEYS = ["format", "source_project", "drill_target_project", "drill_backup_label", "drill_finished_at", "claimed_at"];
+const WINDOW_DAYS = 14;
+const DAY_SECONDS = 86_400;
+const DRILL_PASS_SECONDS = 8 * DAY_SECONDS;
+// Records arrive from the restore host, whose clock may run slightly ahead.
+const CLOCK_SKEW_SECONDS = 300;
+// Schedulers alert on these: expiry is waiting for a drill, or kept less than the window needs.
+const EXPIRY_WAITS = 75;
+const WINDOW_BROKEN = 65;
+/** pgBackRest time retention: every full backup younger than the window, plus one older anchor. */
+export const RETENTION_OPTIONS = ["--repo1-retention-full-type=time", `--repo1-retention-full=${WINDOW_DAYS}`];
+
+const epochSeconds = (utcSecond) => Date.parse(utcSecond) / 1000;
+const nonNegative = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/** Validates one `pitr-drill.sh` record; a pass names its backup and a clean full verify. */
+export function validateDrillRecord(record) {
+  if (typeof record?.format === "string" && record.format !== DRILL_FORMAT) {
+    refuse(`drill record format ${record.format} is retired or unknown; move it out of the drill result root`);
+  }
+  exactKeys(record, DRILL_KEYS, "drill record");
+  const passed = record.result === "passed";
+  if (
+    !PROJECT.test(record.source_project) || !PROJECT.test(record.target_project) ||
+    !UTC_SECOND.test(record.started_at) || !UTC_SECOND.test(record.finished_at) ||
+    !["passed", "failed"].includes(record.result) ||
+    !["passed", "failed", "skipped"].includes(record.repository_verify) ||
+    !nonNegative(record.duration_seconds) || !nonNegative(record.exit_status) ||
+    !(record.backup_label === null || LABEL.test(record.backup_label)) ||
+    record.passed_at !== (passed ? record.finished_at : null) ||
+    (passed && (record.backup_label === null || record.exit_status !== 0 || record.repository_verify !== "passed"))
+  ) refuse("drill record was refused");
+  return record;
+}
+
+/** The last drill pass an expiry spent, which no older or equal record can authorise again. */
+export function validateExpiryClaim(claim, project) {
+  exactKeys(claim, EXPIRY_KEYS, "expiry claim");
+  if (claim.format !== EXPIRY_FORMAT || claim.source_project !== project || !UTC_SECOND.test(claim.drill_finished_at)) {
+    refuse("expiry claim was refused");
+  }
+  return claim;
+}
+
+/** The drill pass that authorises one expiry run. */
+export function authorisingDrill({ records, project, info, now, claim }) {
+  requireRepositoryAvailable(info);
+  const drills = records.map(validateDrillRecord);
+  if (drills.some((drill) => drill.source_project !== project)) {
+    refuse("drill result root holds another project's record; give each source project its own root");
+  }
+  if (drills.length === 0) refuse(`no drill record for ${project}; expiry waits for a passing pitr-drill.sh`, EXPIRY_WAITS);
+  const ordered = drills.toSorted((left, right) => left.finished_at.localeCompare(right.finished_at));
+  const newest = ordered[ordered.length - 1];
+  if (ordered.length > 1 && ordered[ordered.length - 2].finished_at === newest.finished_at) {
+    refuse("two drill records finished in the same second; keep one");
+  }
+  const nowSeconds = epochSeconds(now);
+  if (epochSeconds(newest.finished_at) > nowSeconds + CLOCK_SKEW_SECONDS) {
+    refuse(`drill record of ${newest.target_project} is dated in the future; check the restore host's clock`);
+  }
+  if (newest.result !== "passed") {
+    refuse(`the newest drill, ${newest.target_project}, failed; expiry waits for a passing drill`, EXPIRY_WAITS);
+  }
+  if (nowSeconds - epochSeconds(newest.passed_at) > DRILL_PASS_SECONDS) {
+    refuse("the newest drill passed more than eight days ago; expiry waits for a passing drill", EXPIRY_WAITS);
+  }
+  if (!fullBackups(info).some((entry) => entry.label === newest.backup_label)) {
+    refuse(`drill-verified backup ${newest.backup_label} is not in the repository; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+  }
+  if (claim && newest.finished_at <= claim.drill_finished_at) {
+    refuse(`no drill has passed since drill ${claim.drill_target_project} authorised the last expiry; expiry waits for the next passing drill`, EXPIRY_WAITS);
+  }
+  return newest;
+}
+
+const byLabel = (stanza) => fullBackups(stanza).sort((left, right) => left.label.localeCompare(right.label));
+
+function stopSeconds(entry) {
+  if (!nonNegative(entry.timestamp?.stop)) refuse("backup stop time was refused");
+  return entry.timestamp.stop;
+}
+
+/**
+ * Proves expiry kept what the window needs, as a lower bound: pgBackRest
+ * decides the exact set. `now` is read after expiry returns, so this window
+ * starts no earlier than pgBackRest's and the required set stays inside its.
+ */
+export function requireRetainedWindow({ before, after, listing, drilledLabel, now }) {
+  requireSameCluster(after, selectedDatabase(before)["system-id"]);
+  const windowStart = epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
+  const prior = byLabel(before);
+  const retained = byLabel(after);
+  const kept = new Set(retained.map((entry) => entry.label));
+  // The anchor: the newest full backup that ended before the window began,
+  // else the oldest, in a repository younger than the window.
+  const older = prior.filter((entry) => stopSeconds(entry) < windowStart);
+  const anchor = older.length > 0 ? older[older.length - 1] : prior[0];
+  const lost = prior.slice(prior.indexOf(anchor)).find((entry) => !kept.has(entry.label));
+  if (lost) refuse(`expiry removed backup ${lost.label}, which the point-in-time window needs`, WINDOW_BROKEN);
+  if (!kept.has(drilledLabel)) refuse(`expiry removed the drill-verified backup ${drilledLabel}`, WINDOW_BROKEN);
+  const oldest = summarize(retained[0]);
+  const newest = summarize(retained[retained.length - 1]);
+  requireContiguous(listedSegments(listing), oldest.start_wal, newest.stop_wal, WINDOW_BROKEN);
+  return {
+    removed: prior.filter((entry) => !kept.has(entry.label)).map((entry) => entry.label),
+    oldest: oldest.label,
+    newest: newest.label,
+  };
 }
 
 /** Requires replay to have reached the last WAL segment the plan needs. */
@@ -737,13 +871,16 @@ function writeNew(path, text) {
   }
 }
 
-// Without the directory fsync a power loss can drop the new name.
-function writeDurable(path, text) {
+// Without the directory fsync a power loss can drop the new name. A
+// replacement is staged beside the path and renamed over it whole.
+function writeDurable(path, text, { replace = false } = {}) {
+  const staged = replace ? `${path}.${process.pid}.tmp` : path;
   try {
-    const file = openSync(path, "wx", 0o600);
+    const file = openSync(staged, "wx", 0o600);
     writeFileSync(file, text);
     fsyncSync(file);
     closeSync(file);
+    if (replace) renameSync(staged, path);
     const directory = openSync(dirname(path), "r");
     fsyncSync(directory);
     closeSync(directory);
@@ -1020,6 +1157,64 @@ function repositoryCheck(args) {
   process.stdout.write(`${archiveRange(stanza).id}\n`);
 }
 
+function repositoryVerify(args) {
+  const values = argumentsFor(args, ["info", "verify"]);
+  const labels = requireRepositoryVerified(readInfo(values.info), readBounded(values.verify, 1024 * 1024));
+  process.stdout.write(`${labels.length}\n`);
+}
+
+const MAX_DRILL_RECORDS = 10_000;
+
+/** Names of the `.json` drill records; other files and dot files are not records. */
+function drillRecordNames(directory) {
+  let names;
+  try {
+    names = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    refuse("drill result root was unavailable");
+  }
+  const records = names.filter((entry) => entry.name.endsWith(".json") && !entry.name.startsWith("."));
+  if (records.length > MAX_DRILL_RECORDS) refuse("drill result root exceeded its bound");
+  return records.map((entry) => entry.name);
+}
+
+// The claim is written before pgBackRest runs, so a failed expiry spends its
+// pass and waits for the next drill: storage, never recoverability.
+function expiryClaim(args) {
+  const values = argumentsFor(args, ["info", "drill-root", "claim", "project", "now"]);
+  if (!PROJECT.test(values.project) || !UTC_SECOND.test(values.now)) refuse("invalid arguments", 64);
+  const drill = authorisingDrill({
+    records: drillRecordNames(values["drill-root"]).map((name) => readJson(`${values["drill-root"]}/${name}`, 16 * 1024)),
+    project: values.project,
+    info: readInfo(values.info),
+    now: values.now,
+    claim: existsSync(values.claim) ? validateExpiryClaim(readJson(values.claim), values.project) : undefined,
+  });
+  writeDurable(values.claim, serialize({
+    format: EXPIRY_FORMAT,
+    source_project: values.project,
+    drill_target_project: drill.target_project,
+    drill_backup_label: drill.backup_label,
+    drill_finished_at: drill.finished_at,
+    claimed_at: values.now,
+  }), { replace: true });
+  process.stdout.write(`${[drill.target_project, drill.backup_label, ...RETENTION_OPTIONS].join(" ")}\n`);
+}
+
+function expiryCheck(args) {
+  const values = argumentsFor(args, ["before", "after", "listing", "drilled-label", "now"]);
+  if (!LABEL.test(values["drilled-label"]) || !UTC_SECOND.test(values.now)) refuse("invalid arguments", 64);
+  const kept = requireRetainedWindow({
+    before: readInfo(values.before),
+    after: readInfo(values.after),
+    listing: readBounded(values.listing, MAX_LISTING_BYTES),
+    drilledLabel: values["drilled-label"],
+    now: values.now,
+  });
+  const removed = kept.removed.length === 0 ? "removed no backup" : `removed ${kept.removed.join(", ")}`;
+  process.stdout.write(`${removed}; ${kept.oldest} through ${kept.newest} remain with contiguous WAL\n`);
+}
+
 function main(argv) {
   const [action, ...args] = argv;
   const actions = {
@@ -1037,6 +1232,9 @@ function main(argv) {
     "repository-check": repositoryCheck,
     "restored-marker": restoredMarker,
     "archive-guard": archiveGuard,
+    "repository-verify": repositoryVerify,
+    "expiry-claim": expiryClaim,
+    "expiry-check": expiryCheck,
   };
   if (!Object.hasOwn(actions, action)) refuse("invalid action", 64);
   actions[action](args);

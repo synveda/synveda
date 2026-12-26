@@ -72,16 +72,18 @@ What these values require of the current mechanism:
 
 The drill cadence and custodian key rows above also changed on 2026-12-21.
 [ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
-Custody generations, scheduled bound backups and restore under generations
-are implemented in source (see Implemented, 2026-12-23). Still to do:
-- the expiry step, its invariant checks and the retirement of a superseded
-  repository path;
-- the weekly drill's full-repository `verify`, as its own step outside the
-  timed restore;
+Custody generations, scheduled bound backups, restore under generations,
+the drill's full-repository `verify` and window expiry on the current
+repository path are implemented in source (see Implemented, 2026-12-23 and
+2026-12-26). Still to do:
 - ceremonies that change an escrowed entry inside the writer stop (today a
   change is made first, scheduled backups refuse, and `pitr-seal` seals it),
-  and a new repository path when the cipher passphrase changes;
-- a local object-lock rehearsal.
+  a new repository path when the cipher passphrase changes, and expiry's
+  removal of the superseded path;
+- a local object-lock rehearsal;
+- sizing the full verify: it runs one pgBackRest process under the one-hour
+  bound, and `--process-max` is not set, because a standalone verify on a
+  source would share the live database's CPUs.
 
 Incident ownership remains open.
 
@@ -163,6 +165,36 @@ and full `verify`.
   restore.
 - Generations sealed by the 2026-10-22 flow cannot be restored; a custody
   root that still holds one is refused by name.
+
+### Implemented (2026-12-26, source)
+
+- `pitr-verify` runs pgBackRest `verify` over the whole repository through
+  the project's running PostgreSQL and requires every full backup `info`
+  lists, and the archive, to be valid. `pitr-drill.sh` runs it on the
+  restored target after the timed restore. A drill passes only when both
+  pass; its record (`synveda-pitr-drill-v3`) carries the verify's result and
+  duration.
+- `pitr-expire` reads drill records from `SYNVEDA_PITR_DRILL_RESULT_ROOT` on
+  the source host. The newest must be a pass at most eight days old, naming a
+  backup still in `info` and later than the last spent pass; it spends the
+  pass before pgBackRest runs. It runs `expire` with 14-day time retention
+  and no `--set`. Afterwards it requires the window's anchor, every newer
+  backup and the drill-verified backup to remain, with contiguous WAL from
+  the oldest retained backup. It exits 75 while it waits for a drill and 65 when the
+  window lost a backup or WAL, and keeps no project lock in either case.
+- The planner tests now run in `make check-compose-contract`; no gate ran
+  them before.
+- Live, in the microVM on the sealed source: `pitr-verify` passed, expiry
+  without a record exited 75, the drill passed (restore 292 s, full verify
+  5 s), the expiry it authorised exited 0 and the next exited 75, and a
+  backup ran afterwards. After review, a second run repeated the source
+  steps on the reviewed `compose.sh` and planner; the reviewed
+  `pitr-drill.sh` is covered by its harness test, not a live drill (see the
+  [record](../../demos/evidence/ops5-pitr-expiry-drill.json)).
+- Evidence limit: no sandbox backup is 14 days old, so both expiries removed
+  nothing. Removal is covered by planner tests on pgBackRest 2.60.2 output
+  captured in the sandbox, where `expire --dry-run` with a one-day window
+  kept the anchor its invariants require.
 
 ### Evidence
 

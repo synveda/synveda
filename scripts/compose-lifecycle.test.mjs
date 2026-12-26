@@ -233,16 +233,30 @@ switch (command) {
     save();
     break;
   }
-  case "verify": {
+  case "verify":
+  case "verify-all": {
     const lines = ["stanza: synveda", "status: ok", "  archiveId: 17-1, total WAL checked: 7, total valid WAL: 7",
       "    missing: 0, checksum invalid: 0, size invalid: 0, other: 0"];
-    for (const entry of stanza.backup.filter((candidate) => candidate.label === rest[0])) {
+    for (const entry of stanza.backup.filter((candidate) => command === "verify-all" || candidate.label === rest[0])) {
       lines.push(
         \`  backup: \${entry.label}, status: valid, total files checked: 968, total valid files: 968\`,
         "    missing: 0, checksum invalid: 0, size invalid: 0, other: 0",
       );
     }
     process.stdout.write(\`\${lines.join("\\n")}\\n\`);
+    break;
+  }
+  case "expire": {
+    // pgBackRest time retention: keep the newest full backup older than the
+    // window and everything newer, then the WAL from that backup on.
+    const days = Number(rest.find((argument) => argument.startsWith("--repo1-retention-full=")).slice(23));
+    const windowStart = Date.now() / 1000 - days * 86400;
+    const anchor = stanza.backup.filter((entry) => entry.timestamp.stop < windowStart).at(-1);
+    if (anchor) {
+      stanza.backup = stanza.backup.slice(stanza.backup.indexOf(anchor));
+      stanza.archive[0].min = anchor.archive.start;
+    }
+    save();
     break;
   }
   default:
@@ -489,6 +503,19 @@ case " $* " in
   *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
     [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
     fake-pitr-repository annotate "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres pgbackrest "*" verify "*)
+    fake-pitr-repository verify-all "$SYNVEDA_FAKE_PITR_INFO"
+    exit "\${SYNVEDA_FAKE_PITR_VERIFY_STATUS:-0}"
+    ;;
+  *" exec -T -u postgres postgres pgbackrest "*" expire "*)
+    [ "\${SYNVEDA_FAKE_PITR_EXPIRE_FAIL:-0}" = 0 ] || exit 59
+    fake-pitr-repository expire "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres pgbackrest "*" repo-ls "*)
+    cat "$SYNVEDA_FAKE_PITR_LISTING"
     exit 0
     ;;
   *" -T pitr-repository verify "*)
@@ -1568,6 +1595,17 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
     assert.equal(rendered.status, 0, rendered.stderr);
 
     writeFileSync(target.log, "");
+    const verifiedTarget = run(target, "pitr-verify", restore);
+    assert.equal(verifiedTarget.status, 0, verifiedTarget.stderr);
+    assert.match(verifiedTarget.stdout, /the archive and all 3 full backups are valid/);
+    assert.doesNotMatch(readFileSync(target.log, "utf8"), /<up>|<restart>|<stop>|<--set=/);
+    const drillRoot = join(target.scratch, "drills");
+    privateDirectoryForLifecycleTest(drillRoot);
+    const expired = run(target, "pitr-expire", { ...restore, SYNVEDA_PITR_DRILL_RESULT_ROOT: drillRoot });
+    assert.equal(expired.status, 78, expired.stderr);
+    assert.match(expired.stderr, /give it its own repository path/);
+
+    writeFileSync(target.log, "");
     const accepted = run(target, "restore-acceptance", restore);
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.match(accepted.stdout, /restored-target acceptance passed/);
@@ -1590,6 +1628,95 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
   } finally {
     rmSync(target.scratch, { recursive: true, force: true });
     rmSync(source.scratch, { recursive: true, force: true });
+  }
+});
+
+test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pass on time retention", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    preparePitrProject(state);
+    const inputs = pitrInputs(state);
+    assert.equal(run(state, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
+    assert.equal(run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" }).status, 0);
+    assert.equal(run(state, "pitr-backup", inputs.environment).status, 0);
+
+    writeFileSync(state.log, "");
+    const verified = run(state, "pitr-verify", inputs.environment);
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.match(verified.stdout, /repository verify passed for .*: the archive and all 3 full backups are valid/);
+    assert.match(readFileSync(state.log, "utf8"), /<pgbackrest>.*<--output=text> <--verbose> <verify>/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<--set=/);
+    const corrupt = run(state, "pitr-verify", { ...inputs.environment, SYNVEDA_FAKE_PITR_VERIFY_STATUS: "1" });
+    assert.equal(corrupt.status, 78, corrupt.stderr);
+    assert.match(corrupt.stderr, /repository verification found corrupt or unreadable backup material/);
+
+    const unset = run(state, "pitr-expire", inputs.environment);
+    assert.equal(unset.status, 64, unset.stderr);
+    assert.match(unset.stderr, /pitr-expire requires SYNVEDA_PITR_DRILL_RESULT_ROOT/);
+    const relative = run(state, "pitr-expire", { ...inputs.environment, SYNVEDA_PITR_DRILL_RESULT_ROOT: "drills" });
+    assert.equal(relative.status, 64, relative.stderr);
+    assert.match(relative.stderr, /drill result root must be an absolute path/);
+    const drills = join(state.scratch, "drills");
+    mkdirSync(drills, { mode: 0o755 });
+    chmodSync(drills, 0o755);
+    const expiry = { ...inputs.environment, SYNVEDA_PITR_DRILL_RESULT_ROOT: drills };
+    const open = run(state, "pitr-expire", expiry);
+    assert.equal(open.status, 78, open.stderr);
+    assert.match(open.stderr, /pitr-drill-results directory must have mode 0700/);
+    chmodSync(drills, 0o700);
+    writeFileSync(state.log, "");
+    const waiting = run(state, "pitr-expire", expiry);
+    assert.equal(waiting.status, 75, waiting.stderr);
+    assert.match(waiting.stderr, /no drill record for .*; expiry waits for a passing pitr-drill.sh/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<expire>/);
+    assert.ok(!existsSync(lock), "a waiting expiry frees the project lock");
+
+    const backups = pitrState(inputs).backup.map((entry) => entry.label);
+    const second = (offset) => new Date(Date.now() + offset * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const drillRecord = (name, finishedAt) => writeFileSync(join(drills, `gen-1-${name}.json`), `${JSON.stringify({
+      format: "synveda-pitr-drill-v3", source_project: state.project, generation: "gen-1", backup_label: backups.at(-1),
+      target_project: `synveda-development-${name}`, recovery_target: "latest", started_at: finishedAt,
+      finished_at: finishedAt, passed_at: finishedAt, duration_seconds: 600, repository_verify: "passed",
+      repository_verify_seconds: 30, result: "passed", exit_status: 0, cleanup_status: 0,
+      generation_created_at: "2026-10-22T18:15:00Z", generation_age_seconds: 1,
+    })}\n`);
+    drillRecord("acceptance-drill-1", second(-3600));
+    writeFileSync(state.log, "");
+    const expired = run(state, "pitr-expire", expiry);
+    assert.equal(expired.status, 0, expired.stderr);
+    // Every fake backup is older than the window, so only the newest remains.
+    assert.match(expired.stdout, new RegExp(
+      `authorised by drill synveda-development-acceptance-drill-1 of ${backups.at(-1)}: removed ${backups.slice(0, -1).join(", ")}; ${backups.at(-1)} through ${backups.at(-1)} remain with contiguous WAL`,
+    ));
+    const expireCall = readFileSync(state.log, "utf8").split("\n").find((line) => line.includes("<expire>"));
+    assert.match(expireCall, /<--repo1-retention-full-type=time> <--repo1-retention-full=14> <expire>/);
+    assert.doesNotMatch(expireCall, /--set/);
+    assert.deepEqual(pitrState(inputs).backup.map((entry) => entry.label), [backups.at(-1)]);
+    const claimFile = join(state.runtime, "pitr-expiry.json");
+    const claimedDrill = () => JSON.parse(readFileSync(claimFile, "utf8")).drill_target_project;
+    assert.equal(claimedDrill(), "synveda-development-acceptance-drill-1");
+    const again = run(state, "pitr-expire", expiry);
+    assert.equal(again.status, 75, again.stderr);
+    assert.match(again.stderr, /since drill synveda-development-acceptance-drill-1 authorised the last expiry/);
+
+    drillRecord("acceptance-drill-2", second(-1800));
+    const gap = join(state.scratch, "gap");
+    writeFileSync(gap, pitrListing([1, 2, 3]));
+    const broken = run(state, "pitr-expire", { ...expiry, SYNVEDA_FAKE_PITR_LISTING: gap });
+    assert.equal(broken.status, 65, broken.stderr);
+    assert.match(broken.stderr, /archived WAL is incomplete/);
+    assert.ok(!existsSync(lock), "a broken window alerts without blocking the next backup");
+
+    drillRecord("acceptance-drill-3", second(-900));
+    const failed = run(state, "pitr-expire", { ...expiry, SYNVEDA_FAKE_PITR_EXPIRE_FAIL: "1" });
+    assert.equal(failed.status, 59, failed.stderr);
+    assert.ok(!existsSync(lock), "a failed expiry frees the project lock");
+    assert.equal(claimedDrill(), "synveda-development-acceptance-drill-3", "the pass is spent before pgBackRest runs");
+    assert.equal(run(state, "pitr-backup", inputs.environment).status, 0);
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
   }
 });
 

@@ -8,13 +8,13 @@ LC_ALL=C
 export LC_ALL
 
 usage() {
-    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant COMMAND...|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
+    echo "usage: deploy/compose/scripts/compose.sh {config [--output PATH]|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up [--initial-assets absent]|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|kek-rewrap|tenant COMMAND...|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset}" >&2
     exit 64
 }
 
 action=${1:-}
 case "$action" in
-    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
+    config|hosts-plan|hosts-status|hosts-install|hosts-remove|resolver-check|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|restart-gateway|down|reset) ;;
     *) usage ;;
 esac
 shift
@@ -100,7 +100,7 @@ apalis_profile=false
 lifecycle_default_timeout=900
 if [ "$action" = acceptance ] || [ "$action" = backup ] || \
     [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ] || \
-    [ "$action" = restore-smoke ] || [ "$action" = upgrade-smoke ]; then
+    [ "$action" = pitr-verify ] || [ "$action" = restore-smoke ] || [ "$action" = upgrade-smoke ]; then
     lifecycle_default_timeout=3600
 fi
 lifecycle_timeout=${SYNVEDA_COMPOSE_LIFECYCLE_TIMEOUT_SECONDS:-$lifecycle_default_timeout}
@@ -138,6 +138,7 @@ fi
 case "$runtime:$action:$ambient_node_trust" in
     reference:config:true|reference:up:true|reference:acceptance:true|reference:smoke:true|\
     reference:backup:true|reference:pitr-seal:true|reference:pitr-backup:true|reference:pitr-mark:true|reference:pitr-restore:true|\
+    reference:pitr-verify:true|reference:pitr-expire:true|\
     reference:kek-rewrap:true|reference:tenant:true|\
     reference:restore-smoke:true|reference:upgrade-smoke:true|\
     reference:restart-gateway:true)
@@ -482,7 +483,7 @@ if [ "$pitr_enabled" = true ] && [ "$postgres_mode" != bundled ]; then
     exit 64
 fi
 case "$action:$pitr_enabled" in
-    pitr-seal:false|pitr-backup:false|pitr-mark:false|pitr-restore:false)
+    pitr-seal:false|pitr-backup:false|pitr-mark:false|pitr-restore:false|pitr-verify:false|pitr-expire:false)
         echo "compose: $action requires SYNVEDA_PITR_ENABLED=true" >&2
         exit 64
         ;;
@@ -550,7 +551,7 @@ if [ "$apalis_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|pitr-seal|pitr-backup|smoke|down|reset) ;;
+        config|up|acceptance|pitr-seal|pitr-backup|pitr-expire|smoke|down|reset) ;;
         *)
             echo "compose: experimental Apalis is unavailable for this lifecycle action" >&2
             exit 69
@@ -570,7 +571,7 @@ if [ "$browser_acceptance_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|down|reset) ;;
+        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|smoke|down|reset) ;;
         *)
             echo "compose: browser acceptance is unavailable for this lifecycle action" >&2
             exit 64
@@ -659,6 +660,21 @@ if [ -n "$suffix" ]; then
     project=$project-$suffix
 fi
 
+# Recovery and drill roots are compared as text, so only one spelling of a
+# path is accepted.
+require_plain_absolute_path() {
+    case "$1" in
+        /*) ;;
+        *) echo "compose: $2 must be an absolute path" >&2; exit 64 ;;
+    esac
+    case "$1" in
+        *//*|*/./*|*/../*|*/.|*/..|*[[:space:]]*)
+            echo "compose: $2 path was refused" >&2
+            exit 64
+            ;;
+    esac
+}
+
 backup_id=
 recovery_source_project=
 database_backup_root=
@@ -715,16 +731,7 @@ if [ "$action" = backup ] || [ "$action" = restore-smoke ]; then
     database_backup_root=${SYNVEDA_DATABASE_BACKUP_ROOT:-$default_database_backup_root}
     recovery_secrets_root=${SYNVEDA_RECOVERY_SECRETS_ROOT:-$default_recovery_secrets_root}
     for recovery_path in "$database_backup_root" "$recovery_secrets_root"; do
-        case "$recovery_path" in
-            /*) ;;
-            *) echo "compose: recovery roots must be absolute paths" >&2; exit 64 ;;
-        esac
-        case "$recovery_path" in
-            *//*|*/./*|*/../*|*/.|*/..|*[[:space:]]*)
-                echo "compose: recovery root path was refused" >&2
-                exit 64
-                ;;
-        esac
+        require_plain_absolute_path "$recovery_path" "recovery root"
         case "$recovery_path" in
             "$repo_root"|"$repo_root"/*)
                 case "$recovery_path" in
@@ -839,16 +846,7 @@ if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
     pitr_custody_root=${SYNVEDA_RECOVERY_SECRETS_ROOT:-$default_pitr_custody_root}
     pitr_mark_root=${SYNVEDA_PITR_MARK_ROOT:-$default_pitr_mark_root}
     for recovery_path in "$pitr_custody_root" "$pitr_mark_root"; do
-        case "$recovery_path" in
-            /*) ;;
-            *) echo "compose: recovery roots must be absolute paths" >&2; exit 64 ;;
-        esac
-        case "$recovery_path" in
-            *//*|*/./*|*/../*|*/.|*/..|*[[:space:]]*)
-                echo "compose: recovery root path was refused" >&2
-                exit 64
-                ;;
-        esac
+        require_plain_absolute_path "$recovery_path" "recovery root"
         case "$recovery_path" in
             "$repo_root"|"$repo_root"/*)
                 case "$recovery_path" in
@@ -892,6 +890,15 @@ if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
         }
     fi
 fi
+pitr_drill_root=
+if [ "$action" = pitr-expire ]; then
+    pitr_drill_root=${SYNVEDA_PITR_DRILL_RESULT_ROOT:-}
+    [ -n "$pitr_drill_root" ] || {
+        echo "compose: pitr-expire requires SYNVEDA_PITR_DRILL_RESULT_ROOT holding this project's drill records" >&2
+        exit 64
+    }
+    require_plain_absolute_path "$pitr_drill_root" "drill result root"
+fi
 if [ "$initial_asset_state" = absent ]; then
     [ -n "$suffix" ] || {
         echo "compose: initial absence requires a suffixed development or reference browser-acceptance project" >&2
@@ -919,7 +926,7 @@ if [ "$browser_acceptance_profile" = true ]; then
 fi
 
 case "$action" in
-    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset)
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset)
         # Hold one exact-project exclusion across authority-file generation and
         # every Docker mutation. Child generators verify and borrow this lock.
         # shellcheck source=deploy/compose/scripts/project-lock.sh
@@ -1445,10 +1452,10 @@ if [ "$action" = resolver-check ]; then
     exit 0
 fi
 case "$action" in
-    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|upgrade-smoke|smoke|restart-gateway) run_hosts_ownership_preflight ;;
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-expire|upgrade-smoke|smoke|restart-gateway) run_hosts_ownership_preflight ;;
 esac
 case "$action" in
-    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
+    up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|kek-rewrap|tenant|restore-smoke|restore-acceptance|upgrade-smoke|down|smoke|restart-gateway|reset) pin_local_docker_endpoint ;;
 esac
 # Teardown on another daemon would leave the kept state unguarded; refusing
 # keeps the lock, recorded again for the original endpoint.
@@ -1834,8 +1841,9 @@ if [ "$pitr_enabled" = true ]; then
         "$pitr_config_file" "$pitr_ca_enabled"
     pitr_restored_marker=$pitr_config_dir/pitr-restored.json
     if [ -e "$pitr_restored_marker" ] || [ -L "$pitr_restored_marker" ]; then
-        # Rendering, teardown and reset cannot start PostgreSQL, and restore
-        # acceptance runs only the browser one-shot without dependencies.
+        # Rendering, teardown and reset cannot start PostgreSQL, restore
+        # acceptance runs only the browser one-shot without dependencies, and
+        # pitr-verify only reads the repository through the running cluster.
         # Any other action may start or recreate PostgreSQL with archiving
         # on, so it must first prove this target archives to its own
         # repository.
@@ -1844,7 +1852,7 @@ if [ "$pitr_enabled" = true ]; then
                 echo "compose: target already holds a PITR restore; reset it and choose a fresh project" >&2
                 exit 73
                 ;;
-            config|down|reset|restore-acceptance)
+            config|down|reset|restore-acceptance|pitr-verify)
                 ;;
             *)
                 run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" archive-guard \
@@ -2123,7 +2131,7 @@ if [ "$runtime" = reference ]; then
     require_private_file "$secret_dir/tls_cert" tls_cert
     require_private_file "$secret_dir/tls_key" tls_key
     case "$action" in
-        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|restore-smoke|upgrade-smoke|smoke|restart-gateway)
+        config|up|acceptance|backup|pitr-seal|pitr-backup|pitr-mark|pitr-restore|pitr-verify|pitr-expire|restore-smoke|upgrade-smoke|smoke|restart-gateway)
             set_remaining_lifecycle_seconds
             set -- "$script_dir/check-tls-inputs.mjs" \
                 --cert-file "$secret_dir/tls_cert" \
@@ -3155,18 +3163,25 @@ run_pitr_pgbackrest() {
             set -- "$@" --pg1-path=/var/lib/postgresql/data --pg1-user=synveda_owner
             ;;
     esac
+    pitr_quiet='--log-level-console=off --log-level-stderr=error'
+    pitr_parameter=
+    set -f
+    # The planner emits whitespace-free --annotation and retention options.
+    # shellcheck disable=SC2086
     case "$pitr_command" in
         backup) set -- "$@" --start-fast --no-expire-auto --type=full ;;
-        info) set -- "$@" --log-level-console=off --log-level-stderr=error --output=json ;;
-        annotate)
-            set -f
-            # The planner emits whitespace-free --annotation options.
-            # shellcheck disable=SC2086
-            set -- "$@" --repo=1 --set="$pitr_bound_label" $pitr_annotation_options
-            set +f
+        info) set -- "$@" $pitr_quiet --output=json ;;
+        # Without --set, verify covers every backup and the whole archive.
+        verify) set -- "$@" $pitr_quiet --output=text --verbose ;;
+        repo-ls)
+            set -- "$@" $pitr_quiet --output=json --recurse
+            pitr_parameter=archive/synveda/$pitr_archive_id
             ;;
+        annotate) set -- "$@" --repo=1 --set="$pitr_bound_label" $pitr_annotation_options ;;
+        expire) set -- "$@" --log-level-console=info $pitr_retention_options ;;
     esac
-    run_bounded "$lifecycle_timeout" "$@" "$pitr_command"
+    set +f
+    run_bounded "$lifecycle_timeout" "$@" "$pitr_command" ${pitr_parameter:+"$pitr_parameter"}
 }
 
 resolve_product_image_id() {
@@ -3770,6 +3785,61 @@ record_pitr_mark() {
         --output "$pitr_mark_file"
 }
 
+refuse_failed_pitr_verify() {
+    propagate_bounded_failure "$1"
+    [ "$1" -eq 0 ] || {
+        echo "compose: repository verification found corrupt or unreadable backup material" >&2
+        exit 78
+    }
+}
+
+# Every retained backup and the archive, verified; a restore verifies only its
+# own backup, so its time does not grow with retention.
+verify_pitr_repository() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    require_staged_pitr_config "$@"
+    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/info.json"
+    pitr_verify_status=0
+    run_pitr_pgbackrest verify "$@" > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
+    refuse_failed_pitr_verify "$pitr_verify_status"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" repository-verify \
+        --info "$pitr_work_dir/info.json" --verify "$pitr_work_dir/verify.txt"
+    pitr_verified_count=$bounded_output
+}
+
+# pgBackRest's own repository lock serializes expiry with backups, so a
+# failed expiry does not keep the project lock and scheduled backups go on.
+expire_pitr_window() {
+    require_private_directory "$pitr_drill_root" pitr-drill-results
+    pitr_expiry_claim=$pitr_config_dir/pitr-expiry.json
+    if [ -e "$pitr_expiry_claim" ] || [ -L "$pitr_expiry_claim" ]; then
+        require_private_file "$pitr_expiry_claim" pitr-expiry-claim
+    fi
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    require_staged_pitr_config "$@"
+    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/before.json"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-claim \
+        --info "$pitr_work_dir/before.json" --drill-root "$pitr_drill_root" \
+        --claim "$pitr_expiry_claim" --project "$project" \
+        --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    read -r pitr_drill_target pitr_drilled_label pitr_retention_options <<PLANNED
+$bounded_output
+PLANNED
+    run_pitr_pgbackrest expire "$@"
+    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/after.json"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
+        repository-check --info "$pitr_work_dir/after.json"
+    pitr_archive_id=$bounded_output
+    run_pitr_pgbackrest repo-ls "$@" > "$pitr_work_dir/listing.json"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-check \
+        --before "$pitr_work_dir/before.json" --after "$pitr_work_dir/after.json" \
+        --listing "$pitr_work_dir/listing.json" --drilled-label "$pitr_drilled_label" \
+        --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    pitr_expiry_summary=$bounded_output
+}
+
 wait_for_pitr_promotion() {
     pitr_promotion_attempt=0
     while [ "$pitr_promotion_attempt" -lt 180 ]; do
@@ -3822,11 +3892,7 @@ plan_pitr_restore() {
     pitr_verify_status=0
     run_bounded 1800 "$docker_bin" "$@" run --rm --no-deps -T pitr-repository verify \
         "$pitr_selected_set" > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
-    propagate_bounded_failure "$pitr_verify_status"
-    [ "$pitr_verify_status" -eq 0 ] || {
-        echo "compose: repository verification found corrupt or unreadable backup material" >&2
-        exit 78
-    }
+    refuse_failed_pitr_verify "$pitr_verify_status"
     run_bounded 600 "$docker_bin" "$@" run --rm --no-deps -T pitr-repository \
         archive-list "$pitr_archive_id" > "$pitr_work_dir/listing.json"
     run_pitr_restore_planner plan --set "$pitr_selected_set" \
@@ -4204,6 +4270,18 @@ case "$action" in
         fi
         docker_mutation_phase=
         [ "$tenant_status" -eq 0 ] || exit "$tenant_status"
+        ;;
+    pitr-verify)
+        prepare_asset_contract "$@"
+        prove_assets_converged
+        verify_pitr_repository "$@"
+        echo "repository verify passed for $project: the archive and all $pitr_verified_count full backups are valid"
+        ;;
+    pitr-expire)
+        prepare_asset_contract "$@"
+        prove_assets_converged
+        expire_pitr_window "$@"
+        echo "PITR window expiry for $project, authorised by drill $pitr_drill_target of $pitr_drilled_label: $pitr_expiry_summary"
         ;;
     pitr-restore)
         run_pitr_restore "$@"
