@@ -1694,8 +1694,11 @@ test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pa
     assert.doesNotMatch(expireCall, /--set/);
     assert.deepEqual(pitrState(inputs).backup.map((entry) => entry.label), [backups.at(-1)]);
     const claimFile = join(state.runtime, "pitr-expiry.json");
-    const claimedDrill = () => JSON.parse(readFileSync(claimFile, "utf8")).drill_target_project;
+    const claim = () => JSON.parse(readFileSync(claimFile, "utf8"));
+    const claimedDrill = () => claim().drill_target_project;
     assert.equal(claimedDrill(), "synveda-development-acceptance-drill-1");
+    assert.deepEqual(claim().backups_before, backups);
+    assert.notEqual(claim().checked_at, null);
     const again = run(state, "pitr-expire", expiry);
     assert.equal(again.status, 75, again.stderr);
     assert.match(again.stderr, /since drill synveda-development-acceptance-drill-1 authorised the last expiry/);
@@ -1707,12 +1710,18 @@ test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pa
     assert.equal(broken.status, 65, broken.stderr);
     assert.match(broken.stderr, /archived WAL is incomplete/);
     assert.ok(!existsSync(lock), "a broken window alerts without blocking the next backup");
-
     drillRecord("acceptance-drill-3", second(-900));
+    const unsettled = run(state, "pitr-expire", expiry);
+    assert.equal(unsettled.status, 78, unsettled.stderr);
+    assert.match(unsettled.stderr, /drill synveda-development-acceptance-drill-2 authorised did not pass its checks/);
+    // The operator compared the listed backups with info.
+    rmSync(claimFile);
+
     const failed = run(state, "pitr-expire", { ...expiry, SYNVEDA_FAKE_PITR_EXPIRE_FAIL: "1" });
     assert.equal(failed.status, 59, failed.stderr);
     assert.ok(!existsSync(lock), "a failed expiry frees the project lock");
     assert.equal(claimedDrill(), "synveda-development-acceptance-drill-3", "the pass is spent before pgBackRest runs");
+    assert.equal(claim().checked_at, null);
     assert.equal(run(state, "pitr-backup", inputs.environment).status, 0);
   } finally {
     rmSync(lock, { force: true });

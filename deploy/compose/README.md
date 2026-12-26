@@ -885,30 +885,38 @@ deploy/compose/scripts/compose.sh pitr-expire
 Copy each drill record to that mode-0700 directory by your own route; it
 holds this source project's records only. `pitr-expire` reads the newest
 record by `finished_at`. It must be a pass at most eight days old, naming a
-backup still in `info`, and finished after the last pass an expiry spent. It
-records the pass in `pitr-expiry.json` beside the project's `pgbackrest.conf`
-before pgBackRest runs, so each pass authorises one run and a failed run
-waits for the next drill.
-It then runs `pgbackrest expire` with time retention (14 days, archive
-retention unset, never `--set`). pgBackRest removes a full backup older than
-14 days only while a newer one at least that old remains, and the WAL before
-it. Afterwards `pitr-expire` requires the newest backup that ended before the
-window began (or the oldest backup, in a repository younger than the window),
-every newer backup and the drill-verified backup to remain, with contiguous
-WAL from the oldest retained backup to the newest. Expiry runs only on the
-repository path the project's configuration names; removing a path a new
-cipher passphrase superseded is not implemented yet.
+backup still in `info`, and finished after the last pass an expiry spent.
+
+pgBackRest's time retention (14 days, archive retention unset, never `--set`)
+keeps the newest full backup that ended before the window began, every newer
+one, and the WAL from the oldest kept backup on. Restore starts only from a
+backup bound to a custody generation, so `pitr-expire` waits while that
+anchor is unbound (a backup whose binding failed) or is newer than the
+drill-verified backup.
+
+It records the pass, and the backups present, in `pitr-expiry.json` beside
+the project's `pgbackrest.conf` before pgBackRest runs, so each pass
+authorises one run and a failed run waits for the next drill. After
+`pgbackrest expire` it requires the newest bound backup that ended before the
+window began (or the oldest, in a repository younger than the window), every
+newer backup and the drill-verified backup to remain, with contiguous WAL
+from the oldest retained backup to the newest backup's stop. Only then does
+it mark the claim checked. Expiry runs only on the repository path the
+project's configuration names; removing a path a new cipher passphrase
+superseded is not implemented yet.
 
 Alert on the script's exit status (`make compose-pitr-expire` reports every
-failure as 2). It exits 75 while expiry waits for a drill (no
-record, the newest drill failed, the pass is older than eight days, names a
-backup no longer in the repository, or is no newer than the last spent
-pass), and 65 when a backup or WAL the window needs is missing after
-expiry. Neither keeps the project lock, so the next scheduled backup still
-runs. A record in an older format, a malformed record or another project's
-record is refused with 78: move it out of the directory. Drill records
-written before `synveda-pitr-drill-v3` lack the full verify and never
-authorise expiry.
+failure as 2). It exits 75 while expiry waits: no record, the newest drill
+failed, the pass is older than eight days, names a backup no longer in the
+repository or older than the anchor, is no newer than the last spent pass,
+or the anchor is unbound. It exits 65 when a backup or WAL the window needs
+is missing after expiry. Neither keeps the project lock, so the next
+scheduled backup still runs. While a claim is not marked checked (expiry
+failed or exited 65), every later run is refused with 78: compare the
+backups `pitr-expiry.json` lists with `info`, then remove the file. A record
+in an older format, a malformed record or another project's record is also
+refused with 78: move it out of the directory. Drill records written before
+`synveda-pitr-drill-v3` lack the full verify and never authorise expiry.
 
 ### KEK replacement
 

@@ -546,6 +546,15 @@ const DAY_MS = 86_400_000;
 const utcSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const daysAfter = (instant, days) => utcSecond(Date.parse(instant) + days * DAY_MS);
 
+/** The captured info with `labels` bound to custody generation gen-1; the capture's own annotations were dropped. */
+function boundInfo(labels) {
+  const stanza = structuredClone(parseInfo(RETAINED_INFO));
+  for (const entry of stanza.backup) {
+    if (labels.includes(entry.label)) entry.annotation = { "synveda-generation": "gen-1" };
+  }
+  return stanza;
+}
+
 function retainedOnly(labels) {
   const stanza = structuredClone(parseInfo(RETAINED_INFO));
   stanza.backup = stanza.backup.filter((entry) => labels.includes(entry.label));
@@ -577,13 +586,17 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
   const info = parseInfo(RETAINED_INFO);
   const now = "2026-12-27T08:00:00Z";
   const authorise = (records, extra = {}) => authorisingDrill({ records, project: PROJECT, info, now, ...extra });
-  const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z" };
+  const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z" };
   const older = drill({ target_project: "synveda-development-acceptance-drill-0", finished_at: "2026-12-19T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "skipped", repository_verify_seconds: null, backup_label: null });
   assert.equal(authorise([older, drill()]).target_project, "synveda-development-acceptance-drill-1");
   assert.equal(authorise([drill()], { now: daysAfter("2026-12-26T08:20:00Z", 8) }).backup_label, "20261225-084015F");
   const later = drill({ target_project: "synveda-development-acceptance-drill-3", finished_at: "2026-12-26T09:00:00Z", passed_at: "2026-12-26T09:00:00Z" });
   assert.equal(authorise([drill(), later], { claim: spent }).target_project, "synveda-development-acceptance-drill-3");
   const failed = drill({ target_project: "synveda-development-acceptance-drill-2", finished_at: "2026-12-27T07:00:00Z", passed_at: null, result: "failed", repository_verify: "failed" });
+  // Two weeks on, pgBackRest keeps 20261225-084015F and removes every older backup.
+  const fortnight = { now: "2027-01-11T08:00:00Z" };
+  const recent = (label) => drill({ backup_label: label, started_at: "2027-01-10T07:50:00Z", finished_at: "2027-01-10T08:00:00Z", passed_at: "2027-01-10T08:00:00Z" });
+  assert.equal(authorise([recent("20261225-084015F")], { ...fortnight, info: boundInfo(["20261225-084015F"]) }).backup_label, "20261225-084015F");
   for (const [label, run, pattern] of [
     ["no record", () => authorise([]), /no drill record for .*expiry waits/],
     ["newest failed", () => authorise([drill(), failed]), /newest drill, synveda-development-acceptance-drill-2, failed/],
@@ -591,7 +604,10 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
     ["expired backup", () => authorise([drill({ backup_label: "20261201-000000F" })]), /20261201-000000F is not in the repository/],
     ["spent pass", () => authorise([drill()], { claim: spent }), /since drill synveda-development-acceptance-drill-1 authorised the last expiry/],
     ["older pass once more newest", () => authorise([drill()], { claim: { ...spent, drill_finished_at: "2026-12-26T09:00:00Z" } }), /authorised the last expiry/],
+    ["drilled backup the anchor removes", () => authorise([recent("20261225-002103F")], { ...fortnight, info: boundInfo(["20261225-002103F", "20261225-084015F"]) }), /20261225-002103F is older than the window's anchor 20261225-084015F/],
+    ["unbound anchor", () => authorise([recent("20261225-084015F")], fortnight), /full backup 20261225-084015F, bound to no custody generation, would anchor the window/],
   ]) refusal(run, pattern, 75, label);
+  refusal(() => authorise([drill()], { claim: { ...spent, checked_at: null } }), /drill synveda-development-acceptance-drill-1 authorised did not pass its checks; compare the backups pitr-expiry.json lists with info/, 78);
   for (const [label, records, pattern] of [
     ["other project", [drill({ source_project: "synveda-development-acceptance-other" })], /another project's record/],
     ["future", [drill({ finished_at: "2026-12-27T08:05:01Z", passed_at: "2026-12-27T08:05:01Z" })], /dated in the future/],
@@ -599,6 +615,8 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
     ["same second", [drill(), drill({ target_project: "synveda-development-acceptance-drill-3" })], /same second/],
     ["pass without verify", [drill({ repository_verify: "skipped" })], /drill record was refused/],
     ["failure with a pass time", [drill({ result: "failed" })], /drill record was refused/],
+    ["no format", [drill({ format: null })], /drill record was refused/],
+    ["impossible date", [drill({ finished_at: "2026-99-99T08:20:00Z", passed_at: "2026-99-99T08:20:00Z" })], /drill record was refused/],
   ]) refusal(() => authorise(records), pattern, 78, label);
   assert.doesNotThrow(() => validateDrillRecord(drill({ finished_at: "2026-12-27T08:05:00Z", passed_at: "2026-12-27T08:05:00Z" })));
 });
@@ -627,6 +645,13 @@ test("expiry must keep the window's anchor, every newer backup and contiguous WA
   const all = ["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"];
   assert.deepEqual(window(PROBED_AT, all, Array.from({ length: 16 }, (_, index) => index + 10)).removed, []);
   refusal(() => window(PROBED_AT, all.slice(1), Array.from({ length: 11 }, (_, index) => index + 15)), /removed backup 20261223-234942F/, 65);
+  // Restore starts only from a bound backup, so the newest bound one before the window is the anchor.
+  refusal(() => requireRetainedWindow({
+    before: boundInfo(["20261225-002103F"]), after: retainedOnly(["20261225-084015F"]), listing: listing([23, 24, 25]),
+    drilledLabel: "20261225-084015F", now: thirteen,
+  }), /removed backup 20261225-002103F/, 65);
+  const emptied = { ...retainedOnly([]), status: { code: 2, message: "no valid backups" } };
+  refusal(() => requireRetainedWindow({ before, after: emptied, listing: listing([23]), drilledLabel: "20261225-084015F", now: thirteen }), /expiry left no valid backup/, 65);
 });
 
 test("expiry-claim spends one drill pass and expiry-check reports what remains", () => {
@@ -648,7 +673,19 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
     const claimed = claim();
     assert.equal(claimed.status, 0, claimed.stderr);
     assert.equal(claimed.stdout, `synveda-development-acceptance-drill-1 20261225-084015F ${RETENTION_OPTIONS.join(" ")}\n`);
-    assert.equal(JSON.parse(readFileSync(claimFile, "utf8")).drill_backup_label, "20261225-084015F");
+    const recorded = () => JSON.parse(readFileSync(claimFile, "utf8"));
+    assert.deepEqual(
+      { label: recorded().drill_backup_label, before: recorded().backups_before, checked: recorded().checked_at },
+      { label: "20261225-084015F", before: ["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"], checked: null },
+    );
+    const check = () => spawnSync(process.execPath, [
+      TOOL, "expiry-check", "--before", join(work, "before"), "--after", join(work, "after"),
+      "--listing", join(work, "listing"), "--claim", claimFile, "--project", PROJECT, "--now", daysAfter(PROBED_AT, 13),
+    ], { encoding: "utf8" });
+    const checked = check();
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout, "removed 20261223-234942F, 20261223-235340F, 20261225-002103F; 20261225-084015F through 20261225-084015F remain with contiguous WAL\n");
+    assert.equal(recorded().checked_at, daysAfter(PROBED_AT, 13));
     const again = claim();
     assert.equal(again.status, 75, again.stderr);
     assert.match(again.stderr, /since drill synveda-development-acceptance-drill-1 authorised the last expiry/);
@@ -656,14 +693,15 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
       target_project: "synveda-development-acceptance-drill-2", finished_at: "2026-12-26T09:00:00Z", passed_at: "2026-12-26T09:00:00Z",
     })));
     assert.equal(claim().status, 0);
-    assert.equal(JSON.parse(readFileSync(claimFile, "utf8")).drill_target_project, "synveda-development-acceptance-drill-2");
+    assert.equal(recorded().drill_target_project, "synveda-development-acceptance-drill-2");
     assert.deepEqual(readdirSync(work).filter((name) => name.endsWith(".tmp")), []);
-    const checked = spawnSync(process.execPath, [
-      TOOL, "expiry-check", "--before", join(work, "before"), "--after", join(work, "after"),
-      "--listing", join(work, "listing"), "--drilled-label", "20261225-084015F", "--now", daysAfter(PROBED_AT, 13),
-    ], { encoding: "utf8" });
-    assert.equal(checked.status, 0, checked.stderr);
-    assert.equal(checked.stdout, "removed 20261223-234942F, 20261223-235340F, 20261225-002103F; 20261225-084015F through 20261225-084015F remain with contiguous WAL\n");
+    // Its expiry never settled, so the next pass waits for an operator.
+    writeFileSync(join(drills, "gen-1-acceptance-drill-3.json"), serialize(drill({
+      target_project: "synveda-development-acceptance-drill-3", finished_at: "2026-12-26T10:00:00Z", passed_at: "2026-12-26T10:00:00Z",
+    })));
+    const unsettled = claim();
+    assert.equal(unsettled.status, 78, unsettled.stderr);
+    assert.match(unsettled.stderr, /drill synveda-development-acceptance-drill-2 authorised did not pass its checks/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -721,7 +759,9 @@ esac`);
 
 test("a drill passes only when the restore and the untimed full verify pass, and its record authorises expiry", () => {
   const harness = drillHarness();
-  writeFileSync(join(harness.root, "info"), INFO);
+  const stanza = parseInfo(INFO);
+  for (const entry of stanza.backup) entry.annotation = { "synveda-generation": "gen-1" };
+  writeFileSync(join(harness.root, "info"), JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
   const claim = () => spawnSync(process.execPath, [
     TOOL, "expiry-claim", "--info", join(harness.root, "info"), "--drill-root", harness.results,
     "--claim", join(harness.root, "pitr-expiry.json"), "--project", PROJECT, "--now", utcSecond(Date.now()),
@@ -741,6 +781,8 @@ test("a drill passes only when the restore and the untimed full verify pass, and
     const claimed = claim();
     assert.equal(claimed.status, 0, claimed.stderr);
     assert.match(claimed.stdout, /^synveda-development-acceptance-drill-t1 20261022-181600F /);
+    // No expiry ran on that claim, so there is nothing to settle.
+    rmSync(join(harness.root, "pitr-expiry.json"));
 
     // Records are ordered by finished_at, a whole second.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);

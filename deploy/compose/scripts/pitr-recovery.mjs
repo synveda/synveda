@@ -135,6 +135,9 @@ function requireSameCluster(info, systemIdentifier) {
   if (selectedDatabase(info)["system-id"] !== systemIdentifier) refuse("repository belongs to another PostgreSQL cluster");
 }
 
+// pgBackRest stanza status 2: the repository opened but holds no valid backup.
+const holdsNoValidBackup = (stanza) => stanza.repo?.[0]?.status?.code === 0 && stanza.status?.code === 2;
+
 export function requireRepositoryAvailable(stanza) {
   const repo = Array.isArray(stanza.repo) && stanza.repo.length === 1 ? stanza.repo[0] : undefined;
   const message = typeof repo?.status?.message === "string" ? repo.status.message : "";
@@ -718,7 +721,10 @@ const DRILL_KEYS = [
   "generation_age_seconds",
 ];
 const EXPIRY_FORMAT = "synveda-pitr-expiry-v1";
-const EXPIRY_KEYS = ["format", "source_project", "drill_target_project", "drill_backup_label", "drill_finished_at", "claimed_at"];
+const EXPIRY_KEYS = [
+  "format", "source_project", "drill_target_project", "drill_backup_label", "drill_finished_at", "claimed_at",
+  "backups_before", "checked_at",
+];
 const WINDOW_DAYS = 14;
 const DAY_SECONDS = 86_400;
 const DRILL_PASS_SECONDS = 8 * DAY_SECONDS;
@@ -731,18 +737,24 @@ const WINDOW_BROKEN = 65;
 export const RETENTION_OPTIONS = ["--repo1-retention-full-type=time", `--repo1-retention-full=${WINDOW_DAYS}`];
 
 const epochSeconds = (utcSecond) => Date.parse(utcSecond) / 1000;
+// The grammar alone admits 2026-99-99, which parses to NaN and passes every comparison.
+const isUtcSecond = (value) =>
+  UTC_SECOND.test(value) && !Number.isNaN(Date.parse(value)) &&
+  new Date(Date.parse(value)).toISOString() === value.replace("Z", ".000Z");
 const nonNegative = (value) => Number.isSafeInteger(value) && value >= 0;
 
 /** Validates one `pitr-drill.sh` record; a pass names its backup and a clean full verify. */
 export function validateDrillRecord(record) {
-  if (typeof record?.format === "string" && record.format !== DRILL_FORMAT) {
-    refuse(`drill record format ${record.format} is retired or unknown; move it out of the drill result root`);
+  if (record?.format !== DRILL_FORMAT) {
+    refuse(typeof record?.format === "string"
+      ? `drill record format ${record.format} is retired or unknown; move it out of the drill result root`
+      : "drill record was refused");
   }
   exactKeys(record, DRILL_KEYS, "drill record");
   const passed = record.result === "passed";
   if (
     !PROJECT.test(record.source_project) || !PROJECT.test(record.target_project) ||
-    !UTC_SECOND.test(record.started_at) || !UTC_SECOND.test(record.finished_at) ||
+    !isUtcSecond(record.started_at) || !isUtcSecond(record.finished_at) ||
     !["passed", "failed"].includes(record.result) ||
     !["passed", "failed", "skipped"].includes(record.repository_verify) ||
     !nonNegative(record.duration_seconds) || !nonNegative(record.exit_status) ||
@@ -753,18 +765,43 @@ export function validateDrillRecord(record) {
   return record;
 }
 
-/** The last drill pass an expiry spent, which no older or equal record can authorise again. */
+/**
+ * The last drill pass an expiry spent, which no older or equal record can
+ * authorise again, and the backups that existed before that expiry ran.
+ */
 export function validateExpiryClaim(claim, project) {
   exactKeys(claim, EXPIRY_KEYS, "expiry claim");
-  if (claim.format !== EXPIRY_FORMAT || claim.source_project !== project || !UTC_SECOND.test(claim.drill_finished_at)) {
-    refuse("expiry claim was refused");
-  }
+  if (
+    claim.format !== EXPIRY_FORMAT || claim.source_project !== project ||
+    !PROJECT.test(claim.drill_target_project) || !LABEL.test(claim.drill_backup_label) ||
+    !isUtcSecond(claim.drill_finished_at) || !isUtcSecond(claim.claimed_at) ||
+    !Array.isArray(claim.backups_before) || !claim.backups_before.every((label) => LABEL.test(label)) ||
+    !(claim.checked_at === null || isUtcSecond(claim.checked_at))
+  ) refuse("expiry claim was refused");
   return claim;
 }
+
+const byLabel = (stanza) => fullBackups(stanza).sort((left, right) => left.label.localeCompare(right.label));
+
+function stopSeconds(entry) {
+  if (!nonNegative(entry.timestamp?.stop)) refuse("backup stop time was refused");
+  return entry.timestamp.stop;
+}
+
+/** The newest backup that ended before the window began, else the oldest: the one an expiry keeps. */
+function windowAnchor(backups, windowStart) {
+  const older = backups.filter((entry) => stopSeconds(entry) < windowStart);
+  return older.length > 0 ? older[older.length - 1] : backups[0];
+}
+
+const windowStartAt = (now) => epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
 
 /** The drill pass that authorises one expiry run. */
 export function authorisingDrill({ records, project, info, now, claim }) {
   requireRepositoryAvailable(info);
+  if (claim?.checked_at === null) {
+    refuse(`the expiry drill ${claim.drill_target_project} authorised did not pass its checks; compare the backups pitr-expiry.json lists with info, then remove it to resume`);
+  }
   const drills = records.map(validateDrillRecord);
   if (drills.some((drill) => drill.source_project !== project)) {
     refuse("drill result root holds another project's record; give each source project its own root");
@@ -785,20 +822,26 @@ export function authorisingDrill({ records, project, info, now, claim }) {
   if (nowSeconds - epochSeconds(newest.passed_at) > DRILL_PASS_SECONDS) {
     refuse("the newest drill passed more than eight days ago; expiry waits for a passing drill", EXPIRY_WAITS);
   }
-  if (!fullBackups(info).some((entry) => entry.label === newest.backup_label)) {
+  const backups = byLabel(info);
+  if (!backups.some((entry) => entry.label === newest.backup_label)) {
     refuse(`drill-verified backup ${newest.backup_label} is not in the repository; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+  }
+  // pgBackRest removes every full backup older than the anchor it keeps.
+  const windowStart = windowStartAt(now);
+  if (backups.some((entry) => stopSeconds(entry) < windowStart)) {
+    const anchor = windowAnchor(backups, windowStart);
+    if (newest.backup_label < anchor.label) {
+      refuse(`drill-verified backup ${newest.backup_label} is older than the window's anchor ${anchor.label}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+    }
+    // Restore selects only backups bound to a custody generation.
+    if (!boundGeneration(anchor)) {
+      refuse(`full backup ${anchor.label}, bound to no custody generation, would anchor the window; expiry waits until a bound backup does`, EXPIRY_WAITS);
+    }
   }
   if (claim && newest.finished_at <= claim.drill_finished_at) {
     refuse(`no drill has passed since drill ${claim.drill_target_project} authorised the last expiry; expiry waits for the next passing drill`, EXPIRY_WAITS);
   }
   return newest;
-}
-
-const byLabel = (stanza) => fullBackups(stanza).sort((left, right) => left.label.localeCompare(right.label));
-
-function stopSeconds(entry) {
-  if (!nonNegative(entry.timestamp?.stop)) refuse("backup stop time was refused");
-  return entry.timestamp.stop;
 }
 
 /**
@@ -807,15 +850,14 @@ function stopSeconds(entry) {
  * starts no earlier than pgBackRest's and the required set stays inside its.
  */
 export function requireRetainedWindow({ before, after, listing, drilledLabel, now }) {
+  if (holdsNoValidBackup(after)) refuse("expiry left no valid backup in the repository", WINDOW_BROKEN);
   requireSameCluster(after, selectedDatabase(before)["system-id"]);
-  const windowStart = epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
   const prior = byLabel(before);
   const retained = byLabel(after);
   const kept = new Set(retained.map((entry) => entry.label));
-  // The anchor: the newest full backup that ended before the window began,
-  // else the oldest, in a repository younger than the window.
-  const older = prior.filter((entry) => stopSeconds(entry) < windowStart);
-  const anchor = older.length > 0 ? older[older.length - 1] : prior[0];
+  // Restore can start only from a bound backup, so the anchor must be one.
+  const bound = prior.filter(boundGeneration);
+  const anchor = windowAnchor(bound.length > 0 ? bound : prior, windowStartAt(now));
   const lost = prior.slice(prior.indexOf(anchor)).find((entry) => !kept.has(entry.label));
   if (lost) refuse(`expiry removed backup ${lost.label}, which the point-in-time window needs`, WINDOW_BROKEN);
   if (!kept.has(drilledLabel)) refuse(`expiry removed the drill-verified backup ${drilledLabel}`, WINDOW_BROKEN);
@@ -1182,11 +1224,12 @@ function drillRecordNames(directory) {
 // pass and waits for the next drill: storage, never recoverability.
 function expiryClaim(args) {
   const values = argumentsFor(args, ["info", "drill-root", "claim", "project", "now"]);
-  if (!PROJECT.test(values.project) || !UTC_SECOND.test(values.now)) refuse("invalid arguments", 64);
+  if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
+  const info = readInfo(values.info);
   const drill = authorisingDrill({
     records: drillRecordNames(values["drill-root"]).map((name) => readJson(`${values["drill-root"]}/${name}`, 16 * 1024)),
     project: values.project,
-    info: readInfo(values.info),
+    info,
     now: values.now,
     claim: existsSync(values.claim) ? validateExpiryClaim(readJson(values.claim), values.project) : undefined,
   });
@@ -1197,20 +1240,24 @@ function expiryClaim(args) {
     drill_backup_label: drill.backup_label,
     drill_finished_at: drill.finished_at,
     claimed_at: values.now,
+    backups_before: byLabel(info).map((entry) => entry.label),
+    checked_at: null,
   }), { replace: true });
   process.stdout.write(`${[drill.target_project, drill.backup_label, ...RETENTION_OPTIONS].join(" ")}\n`);
 }
 
 function expiryCheck(args) {
-  const values = argumentsFor(args, ["before", "after", "listing", "drilled-label", "now"]);
-  if (!LABEL.test(values["drilled-label"]) || !UTC_SECOND.test(values.now)) refuse("invalid arguments", 64);
+  const values = argumentsFor(args, ["before", "after", "listing", "claim", "project", "now"]);
+  if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
+  const claim = validateExpiryClaim(readJson(values.claim), values.project);
   const kept = requireRetainedWindow({
     before: readInfo(values.before),
     after: readInfo(values.after),
     listing: readBounded(values.listing, MAX_LISTING_BYTES),
-    drilledLabel: values["drilled-label"],
+    drilledLabel: claim.drill_backup_label,
     now: values.now,
   });
+  writeDurable(values.claim, serialize({ ...claim, checked_at: values.now }), { replace: true });
   const removed = kept.removed.length === 0 ? "removed no backup" : `removed ${kept.removed.join(", ")}`;
   process.stdout.write(`${removed}; ${kept.oldest} through ${kept.newest} remain with contiguous WAL\n`);
 }

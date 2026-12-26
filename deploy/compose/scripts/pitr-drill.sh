@@ -129,11 +129,14 @@ generation_age=
 if [ -n "$created_at" ]; then
     generation_age=$(($(date -u '+%s') - $(date -u -d "$created_at" '+%s' 2>/dev/null || echo "$started")))
 fi
+record_temp=$(mktemp "$result_root/.pitr-drill-record.XXXXXX")
 printf '{"format":"synveda-pitr-drill-v3","source_project":"%s","generation":"%s","backup_label":%s,"target_project":"%s","recovery_target":"%s","started_at":"%s","finished_at":"%s","passed_at":%s,"duration_seconds":%s,"repository_verify":"%s","repository_verify_seconds":%s,"result":"%s","exit_status":%s,"cleanup_status":%s,"generation_created_at":"%s","generation_age_seconds":%s}\n' \
     "$source_project" "$generation" "$backup_label_json" "$target_project" \
     "$recovery_target" "$started_at" "$finished_at" "$passed_at" "$duration" \
     "$repository_verify" "$verify_seconds" "$result" "$status" \
-    "$cleanup_status" "$created_at" "${generation_age:-null}" > "$result_file"
+    "$cleanup_status" "$created_at" "${generation_age:-null}" > "$record_temp"
+# Expiry reads every visible record, so a record appears only whole.
+mv -f "$record_temp" "$result_file"
 metrics=$result_root/pitr-drill.prom
 success_time=$(sed -n 's/^synveda_pitr_drill_last_success_timestamp_seconds //p' "$metrics" 2>/dev/null || true)
 case "$success_time" in *[!0-9]*) success_time= ;; esac

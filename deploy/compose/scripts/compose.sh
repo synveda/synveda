@@ -551,7 +551,7 @@ if [ "$apalis_profile" = true ]; then
         exit 64
     }
     case "$action" in
-        config|up|acceptance|pitr-seal|pitr-backup|pitr-expire|smoke|down|reset) ;;
+        config|up|acceptance|pitr-seal|pitr-backup|pitr-verify|pitr-expire|smoke|down|reset) ;;
         *)
             echo "compose: experimental Apalis is unavailable for this lifecycle action" >&2
             exit 69
@@ -3827,15 +3827,17 @@ expire_pitr_window() {
     read -r pitr_drill_target pitr_drilled_label pitr_retention_options <<PLANNED
 $bounded_output
 PLANNED
+    # Expiry never changes the archive id, and an emptied repository must
+    # still reach the window check.
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
+        repository-check --info "$pitr_work_dir/before.json"
+    pitr_archive_id=$bounded_output
     run_pitr_pgbackrest expire "$@"
     run_pitr_pgbackrest info "$@" > "$pitr_work_dir/after.json"
-    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
-        repository-check --info "$pitr_work_dir/after.json"
-    pitr_archive_id=$bounded_output
     run_pitr_pgbackrest repo-ls "$@" > "$pitr_work_dir/listing.json"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-check \
         --before "$pitr_work_dir/before.json" --after "$pitr_work_dir/after.json" \
-        --listing "$pitr_work_dir/listing.json" --drilled-label "$pitr_drilled_label" \
+        --listing "$pitr_work_dir/listing.json" --claim "$pitr_expiry_claim" --project "$project" \
         --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     pitr_expiry_summary=$bounded_output
 }

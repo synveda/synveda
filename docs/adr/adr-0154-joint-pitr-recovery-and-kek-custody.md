@@ -202,10 +202,19 @@ Implementation notes (2026-12-26):
   also holds expiry. Records use `synveda-pitr-drill-v3`; expiry refuses
   older formats, another project's records and a record dated more than five
   minutes ahead of the source host's clock.
-- `pitr-expire` records the `finished_at` of the pass it spends beside the
-  project's `pgbackrest.conf`, before pgBackRest runs; only a later pass
-  authorises the next run. A failed run therefore spends its pass and waits
-  for the next drill.
+- `pitr-expire` records the `finished_at` of the pass it spends, and the
+  backups present, beside the project's `pgbackrest.conf` before pgBackRest
+  runs; only a later pass authorises the next run. A failed run therefore
+  spends its pass. The claim is marked checked only after the window check
+  passes; until then every run is refused, so an operator reconciles a
+  failed or broken expiry against the recorded backups.
+- Restore starts only from a bound backup, so the anchor is the newest
+  bound backup that ended before the window began. Expiry waits while
+  pgBackRest's own anchor is unbound or newer than the drill-verified
+  backup, which pgBackRest would otherwise remove.
+- A drill record does not name the repository path it verified; with one
+  path per project the label and the source's configuration identify it.
+  Binding records to a path lands with per-cipher paths.
 - The invariants are a lower bound. The anchor is the newest full backup
   that ended before the window began, else the oldest backup; it, every newer
   backup and the drill-verified backup must remain. The window is measured

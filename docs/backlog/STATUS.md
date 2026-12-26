@@ -592,7 +592,8 @@ Keycloak databases. The source lifecycle now has these pieces:
   both results, the restore's duration and generation age.
 - `pitr-expire` runs 14-day time retention only after a passing drill at most
   eight days old, spends that pass, and then requires the window's anchor,
-  newer backups and contiguous WAL to remain.
+  newer backups and contiguous WAL from the oldest retained backup to the
+  newest backup's stop WAL to remain.
 
 The work also fixed a latent `pgbackrest` role default in the existing backup.
 Deterministic Rust, store, planner and fake-Docker lifecycle tests pass, as
