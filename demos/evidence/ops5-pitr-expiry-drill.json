@@ -1,0 +1,128 @@
+{
+  "classification": "a local source-built rehearsal of pitr-verify, pitr-drill.sh with its untimed full-repository verify, and pitr-expire on a sealed PITR source. It is not a custody or disaster-recovery drill: the store was a SeaweedFS server in the same guest behind a private CA, one operator held the custodian key and the custody bundle on the same host, the source was stopped rather than destroyed, and no backup was old enough for time retention to remove anything",
+  "date": "2026-12-26",
+  "decision": "docs/adr/adr-0154-joint-pitr-recovery-and-kek-custody.md",
+  "feature": [
+    "OPS-5"
+  ],
+  "host": {
+    "os": "macOS 27.2.1 arm64",
+    "runner": "microsandbox 0.8.7 libkrun microVM: Ubuntu 24.04.5 LTS arm64, 8 vCPUs, 14 GiB; Docker Engine 29.10.2; every step ran inside the guest as a non-root operator, with the project's managed hosts block installed in the guest's /etc/hosts for the duration of its steps"
+  },
+  "source": "the change's tree on main at 58105327, copied into the guest. Run 3 ran every step on the final compose.sh, pitr-recovery.mjs and pitr-drill.sh, after review. Runs 1 and 2 ran on earlier trees of the same change: run 1 kept one claim file per drill pass, and run 2 used a claim without backups_before or checked_at; neither had the bound-anchor and drilled-backup checks. Before each later run, the earlier run's claim was removed by hand",
+  "repository": "synveda/postgres:17.11-dev sha256:ff8bb2db985a621f335027ff3836cf5651b950fa419ee97883de891e4d238b5f with pgBackRest 2.60.2; S3 repository path /synveda/a4seal, aes-256-cbc, custody generation gen-1 sealed 2026-12-23T23:49:46Z",
+  "runs": [
+    {
+      "name": "run 3: every step on the final tree",
+      "source_project": "synveda-development-acceptance-a4seal",
+      "target_project": "synveda-development-acceptance-drill-20261226b",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.65.0/24",
+      "load": "the host ran make check-deploy at the same time, so the restore took longer than run 1's",
+      "timeline_utc": {
+        "source_verify": "12:06:26-12:06:34",
+        "drill": "12:06:55-12:14:48",
+        "authorised_expiry": "12:21:03-12:21:07",
+        "spent_expiry": "12:21:07-12:21:10",
+        "backup_after_expiry": "12:21:10-12:21:25"
+      },
+      "results": [
+        {
+          "step": "pitr-verify on the running source",
+          "outcome": "passed: the archive and all 6 full backups are valid"
+        },
+        {
+          "step": "pitr-expire with an empty drill result root",
+          "outcome": "exit 75: no drill record for the project; pgBackRest expire was not run"
+        },
+        {
+          "step": "pitr-drill.sh",
+          "outcome": "passed: restore of 20261226-094431F in 412 s, then pitr-verify on the restored target passed in 38 s; the target was removed and the record was published by rename, leaving no hidden file. Record synveda-pitr-drill-v3 with result passed, repository_verify passed, exit_status 0, passed_at = finished_at = 2026-12-26T12:14:25Z"
+        },
+        {
+          "step": "pitr-expire after the record was copied to the source's mode-0700 result root",
+          "outcome": "exit 0: no backup ended before the window, so the anchor checks had nothing to compare; pgbackrest expire ran with --repo1-retention-full-type=time --repo1-retention-full=14 and no --set, logged 'time-based archive retention not met', and removed nothing; 20261223-234942F through 20261226-094431F remain with contiguous WAL. pitr-expiry.json lists the 6 backups present before expiry and checked_at 2026-12-26T12:21:07Z"
+        },
+        {
+          "step": "pitr-expire once more",
+          "outcome": "exit 75: no drill has passed since that drill authorised the last expiry"
+        },
+        {
+          "step": "pitr-backup after expiry",
+          "outcome": "passed: 20261226-122116F bound to gen-1; the expiry kept no project lock"
+        }
+      ]
+    },
+    {
+      "name": "run 1: every step, on the tree before review",
+      "source_project": "synveda-development-acceptance-a4seal",
+      "target_project": "synveda-development-acceptance-drill-20261226a",
+      "recovery_target": "latest",
+      "ipv4_pool": "10.231.64.0/24",
+      "timeline_utc": {
+        "source_verify": "09:27:38-09:27:43",
+        "expiry_without_record": "09:27:43-09:27:45",
+        "drill": "09:28:03-09:33:21",
+        "authorised_expiry": "09:37:22-09:37:23",
+        "spent_expiry": "09:37:23-09:37:25",
+        "backup_after_expiry": "09:37:25-09:37:30"
+      },
+      "results": [
+        {
+          "step": "pitr-verify on the running source",
+          "outcome": "passed: the archive and all 4 full backups are valid"
+        },
+        {
+          "step": "pitr-expire with an empty drill result root",
+          "outcome": "exit 75: no drill record for the project; pgBackRest expire was not run"
+        },
+        {
+          "step": "pitr-drill.sh",
+          "outcome": "passed: restore of 20261225-084015F with WAL through 00000001000000000000001B in 292 s, then pitr-verify on the restored target passed for all 4 full backups in 5 s; the target was removed. Record synveda-pitr-drill-v3 with result passed, repository_verify passed, repository_verify_seconds 5, passed_at = finished_at = 2026-12-26T09:33:00Z; synveda_pitr_drill_success 1 and synveda_pitr_drill_repository_verify_success 1"
+        },
+        {
+          "step": "pitr-expire after the record was copied to the source's mode-0700 result root",
+          "outcome": "exit 0: pgbackrest expire ran with --repo1-retention-full-type=time --repo1-retention-full=14 and no --set, logged 'time-based archive retention not met', and removed nothing; 20261223-234942F through 20261225-084015F remain with contiguous WAL"
+        },
+        {
+          "step": "pitr-expire once more on the same record",
+          "outcome": "exit 75: the pass was already spent (run 1's per-drill claim)"
+        },
+        {
+          "step": "pitr-backup after expiry",
+          "outcome": "passed: 20261226-093727F bound to gen-1; the expiry kept no project lock"
+        }
+      ]
+    },
+    {
+      "name": "run 2: source steps, on the tree after the simplification review",
+      "source_project": "synveda-development-acceptance-a4seal",
+      "results": [
+        {
+          "step": "pitr-verify on the running source",
+          "outcome": "passed: the archive and all 5 full backups are valid"
+        },
+        {
+          "step": "pitr-expire on run 1's record, with no pitr-expiry.json present",
+          "outcome": "exit 0: removed nothing; 20261223-234942F through 20261226-093727F remain with contiguous WAL. pitr-expiry.json was written mode 0600 with drill_finished_at 2026-12-26T09:33:00Z"
+        },
+        {
+          "step": "pitr-expire once more",
+          "outcome": "exit 75: no drill has passed since that drill authorised the last expiry"
+        },
+        {
+          "step": "pitr-backup after expiry",
+          "outcome": "passed: 20261226-094431F bound to gen-1"
+        }
+      ],
+      "setup": "run 1's claim directory was removed by hand before run 2, so run 1's drill pass authorised one expiry in each run"
+    }
+  ],
+  "removal_evidence": "no backup in the sandbox is 14 days old, so neither run removed anything. Removal is covered by planner tests over pgBackRest 2.60.2 info, verify and WAL listings captured from this repository on 2026-12-26, where expire --dry-run --repo1-retention-full=1 expired 20261223-234942F, 20261223-235340F and 20261225-002103F and kept the anchor 20261225-084015F that the invariants require",
+  "defects_found_and_fixed": [],
+  "open_findings": [
+    "the full-repository verify runs pgBackRest with its default process-max of 1 under the fixed 3600 s lifecycle bound; pgBackRest 2.60.2 accepts --process-max for verify, but it is not set, because a standalone pitr-verify on a source would share the live database's CPUs. Four small backups verified in 5 s here, which says nothing about a production-sized repository",
+    "a standalone pitr-verify holds the project lock, so a scheduled pitr-backup that starts during it is refused; the README asks for it to run outside the backup window"
+  ],
+  "exit_status_note": "exit statuses are those of compose.sh and pitr-drill.sh, read from their output; the make targets that wrapped them reported every failure as 2"
+}

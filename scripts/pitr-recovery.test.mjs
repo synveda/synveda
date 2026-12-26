@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -8,9 +10,12 @@ import test from "node:test";
 import { parsePgbackrestConfig } from "../deploy/compose/scripts/check-pgbackrest-config.mjs";
 import {
   CUSTODY_ENTRIES,
+  DRILL_FORMAT,
   MARK_FORMAT,
   RESTORED_FORMAT,
   Refused,
+  RETENTION_OPTIONS,
+  authorisingDrill,
   bindingAnnotations,
   bindingFacts,
   bindingMac,
@@ -31,11 +36,14 @@ import {
   requireOwnRepository,
   requireReplayReached,
   requireRepositoryAvailable,
+  requireRepositoryVerified,
+  requireRetainedWindow,
   requireSameRepository,
   requireVerified,
   segment,
   selectBackup,
   serialize,
+  validateDrillRecord,
   validateGenerationHeader,
   validateOpenedEntries,
   walForLsn,
@@ -187,8 +195,9 @@ function verified(label) {
   return VERIFIED.replace("20261022-181600F", label);
 }
 
-function refusal(fn, pattern) {
-  assert.throws(fn, (error) => error instanceof Refused && pattern.test(error.message));
+function refusal(fn, pattern, status, label) {
+  assert.throws(fn, (error) => error instanceof Refused && pattern.test(error.message) &&
+    (status === undefined || error.status === status), label);
 }
 
 test("repository information keeps a 64-bit system identifier exact", () => {
@@ -220,13 +229,13 @@ test("repository failures map to content-free operator diagnostics", () => {
 });
 
 test("a verify report is clean only when every counter is zero, whatever its exit status", () => {
-  assert.doesNotThrow(() => requireVerified(VERIFIED, "20261022-181600F"));
-  refusal(() => requireVerified(VERIFIED, "20261023-020000F"), /did not validate the backup set/);
+  assert.doesNotThrow(() => requireVerified(VERIFIED, ["20261022-181600F"]));
+  refusal(() => requireVerified(VERIFIED, ["20261023-020000F"]), /did not validate the backup set/);
   const corrupt = VERIFIED.replace("status: ok", "status: error")
     .replace("total valid WAL: 7\n    missing: 0, checksum invalid: 0, size invalid: 0, other: 0", "total valid WAL: 6\n    missing: 0, checksum invalid: 0, size invalid: 0, other: 1");
-  refusal(() => requireVerified(corrupt, "20261022-181600F"), /corrupt or unreadable/);
-  refusal(() => requireVerified(VERIFIED.replace("other: 0\n  backup", "other: 1\n  backup"), "20261022-181600F"), /corrupt/);
-  refusal(() => requireVerified("", "20261022-181600F"), /corrupt/);
+  refusal(() => requireVerified(corrupt, ["20261022-181600F"]), /corrupt or unreadable/);
+  refusal(() => requireVerified(VERIFIED.replace("other: 0\n  backup", "other: 1\n  backup"), ["20261022-181600F"]), /corrupt/);
+  refusal(() => requireVerified("", ["20261022-181600F"]), /corrupt/);
 });
 
 test("WAL arithmetic matches PostgreSQL file naming across a high-word boundary", () => {
@@ -512,5 +521,291 @@ test("the planning commands refuse retired generations and never echo repository
     assert.match(retired.stderr, /custody generation gen-0 uses a retired format; move it out of the custody root/);
   } finally {
     for (const dir of [opened, custody, work]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Captured from pgBackRest 2.60.2 on the sandbox source (2026-12-26), with
+// annotations dropped: four full backups and a verify of the whole repository.
+const RETAINED_INFO = `[{"archive":[{"database":{"id":1,"repo-key":1},"id":"17-1","max":"000000010000000000000019","min":"000000010000000000000001"}],"backup":[{"archive":{"start":"00000001000000000000000A","stop":"00000001000000000000000A"},"backrest":{"format":5,"version":"2.60.2"},"database":{"id":1,"repo-key":1},"error":false,"info":{"delta":56911828,"repository":{"delta":6479120,"size":6479120},"size":56911828},"label":"20261223-234942F","lsn":{"start":"0/A000028","stop":"0/A000120"},"prior":null,"reference":null,"timestamp":{"start":1798069782,"stop":1798069786},"type":"full"},{"archive":{"start":"00000001000000000000000F","stop":"000000010000000000000010"},"backrest":{"format":5,"version":"2.60.2"},"database":{"id":1,"repo-key":1},"error":false,"info":{"delta":56928212,"repository":{"delta":6487344,"size":6487344},"size":56928212},"label":"20261223-235340F","lsn":{"start":"0/F000028","stop":"0/10001F58"},"prior":null,"reference":null,"timestamp":{"start":1798070020,"stop":1798070022},"type":"full"},{"archive":{"start":"000000010000000000000013","stop":"000000010000000000000014"},"backrest":{"format":5,"version":"2.60.2"},"database":{"id":1,"repo-key":1},"error":false,"info":{"delta":56960981,"repository":{"delta":6500112,"size":6500112},"size":56960981},"label":"20261225-002103F","lsn":{"start":"0/13000028","stop":"0/14001F20"},"prior":null,"reference":null,"timestamp":{"start":1798158063,"stop":1798158066},"type":"full"},{"archive":{"start":"000000010000000000000017","stop":"000000010000000000000018"},"backrest":{"format":5,"version":"2.60.2"},"database":{"id":1,"repo-key":1},"error":false,"info":{"delta":57010134,"repository":{"delta":6506800,"size":6506800},"size":57010134},"label":"20261225-084015F","lsn":{"start":"0/17000028","stop":"0/18001F28"},"prior":null,"reference":null,"timestamp":{"start":1798188015,"stop":1798188018},"type":"full"}],"cipher":"aes-256-cbc","db":[{"id":1,"repo-key":1,"system-id":7722647450697265195,"version":"17"}],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":0,"message":"ok"}}],"status":{"code":0,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"ok"}}]`;
+const RETAINED_VERIFIED = `stanza: synveda
+status: ok
+  archiveId: 17-1, total WAL checked: 25, total valid WAL: 25
+    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+  backup: 20261223-234942F, status: valid, total files checked: 2835, total valid files: 2835
+    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+  backup: 20261223-235340F, status: valid, total files checked: 2835, total valid files: 2835
+    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+  backup: 20261225-002103F, status: valid, total files checked: 2835, total valid files: 2835
+    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+  backup: 20261225-084015F, status: valid, total files checked: 2836, total valid files: 2836
+    missing: 0, checksum invalid: 0, size invalid: 0, other: 0
+`;
+// When `expire --dry-run --repo1-retention-full=1` kept only 20261225-084015F.
+const PROBED_AT = "2026-12-26T09:08:03Z";
+const DAY_MS = 86_400_000;
+const utcSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+const daysAfter = (instant, days) => utcSecond(Date.parse(instant) + days * DAY_MS);
+
+/** The captured info with `labels` bound to custody generation gen-1; the capture's own annotations were dropped. */
+function boundInfo(labels) {
+  const stanza = structuredClone(parseInfo(RETAINED_INFO));
+  for (const entry of stanza.backup) {
+    if (labels.includes(entry.label)) entry.annotation = { "synveda-generation": "gen-1" };
+  }
+  return stanza;
+}
+
+function retainedOnly(labels) {
+  const stanza = structuredClone(parseInfo(RETAINED_INFO));
+  stanza.backup = stanza.backup.filter((entry) => labels.includes(entry.label));
+  return stanza;
+}
+
+function drill(overrides = {}) {
+  return {
+    format: DRILL_FORMAT, source_project: PROJECT, generation: "gen-1", backup_label: "20261225-084015F",
+    target_project: "synveda-development-acceptance-drill-1", recovery_target: "latest",
+    started_at: "2026-12-26T08:00:00Z", finished_at: "2026-12-26T08:20:00Z", passed_at: "2026-12-26T08:20:00Z",
+    duration_seconds: 600, repository_verify: "passed", repository_verify_seconds: 300, result: "passed",
+    exit_status: 0, cleanup_status: 0, generation_created_at: "2026-12-23T23:49:00Z", generation_age_seconds: 203_000,
+    ...overrides,
+  };
+}
+
+test("a full-repository verify must validate every backup info lists", () => {
+  const info = parseInfo(RETAINED_INFO);
+  assert.deepEqual(requireRepositoryVerified(info, RETAINED_VERIFIED),
+    ["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"]);
+  const dropped = RETAINED_VERIFIED.replace(/  backup: 20261225-002103F.*\n.*\n/, "");
+  refusal(() => requireRepositoryVerified(info, dropped), /did not validate the backup set/);
+  const invalid = RETAINED_VERIFIED.replace("20261223-234942F, status: valid", "20261223-234942F, status: invalid");
+  refusal(() => requireRepositoryVerified(info, invalid), /corrupt or unreadable/);
+});
+
+test("expiry waits, with its own status, until a fresh drill pass names a current backup", () => {
+  const info = parseInfo(RETAINED_INFO);
+  const now = "2026-12-27T08:00:00Z";
+  const authorise = (records, extra = {}) => authorisingDrill({ records, project: PROJECT, info, now, ...extra });
+  const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z" };
+  const older = drill({ target_project: "synveda-development-acceptance-drill-0", finished_at: "2026-12-19T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "skipped", repository_verify_seconds: null, backup_label: null });
+  assert.equal(authorise([older, drill()]).target_project, "synveda-development-acceptance-drill-1");
+  assert.equal(authorise([drill()], { now: daysAfter("2026-12-26T08:20:00Z", 8) }).backup_label, "20261225-084015F");
+  const later = drill({ target_project: "synveda-development-acceptance-drill-3", finished_at: "2026-12-26T09:00:00Z", passed_at: "2026-12-26T09:00:00Z" });
+  assert.equal(authorise([drill(), later], { claim: spent }).target_project, "synveda-development-acceptance-drill-3");
+  const failed = drill({ target_project: "synveda-development-acceptance-drill-2", finished_at: "2026-12-27T07:00:00Z", passed_at: null, result: "failed", repository_verify: "failed" });
+  // Two weeks on, pgBackRest keeps 20261225-084015F and removes every older backup.
+  const fortnight = { now: "2027-01-11T08:00:00Z" };
+  const recent = (label) => drill({ backup_label: label, started_at: "2027-01-10T07:50:00Z", finished_at: "2027-01-10T08:00:00Z", passed_at: "2027-01-10T08:00:00Z" });
+  assert.equal(authorise([recent("20261225-084015F")], { ...fortnight, info: boundInfo(["20261225-084015F"]) }).backup_label, "20261225-084015F");
+  for (const [label, run, pattern] of [
+    ["no record", () => authorise([]), /no drill record for .*expiry waits/],
+    ["newest failed", () => authorise([drill(), failed]), /newest drill, synveda-development-acceptance-drill-2, failed/],
+    ["stale pass", () => authorise([drill()], { now: "2027-01-03T08:20:01Z" }), /more than eight days ago/],
+    ["expired backup", () => authorise([drill({ backup_label: "20261201-000000F" })]), /20261201-000000F is not in the repository/],
+    ["spent pass", () => authorise([drill()], { claim: spent }), /since drill synveda-development-acceptance-drill-1 authorised the last expiry/],
+    ["older pass once more newest", () => authorise([drill()], { claim: { ...spent, drill_finished_at: "2026-12-26T09:00:00Z" } }), /authorised the last expiry/],
+    ["drilled backup the anchor removes", () => authorise([recent("20261225-002103F")], { ...fortnight, info: boundInfo(["20261225-002103F", "20261225-084015F"]) }), /20261225-002103F is older than the window's anchor 20261225-084015F/],
+    ["unbound anchor", () => authorise([recent("20261225-084015F")], fortnight), /full backup 20261225-084015F, bound to no custody generation, would anchor the window/],
+  ]) refusal(run, pattern, 75, label);
+  refusal(() => authorise([drill()], { claim: { ...spent, checked_at: null } }), /drill synveda-development-acceptance-drill-1 authorised did not pass its checks; compare the backups pitr-expiry.json lists with info/, 78);
+  for (const [label, records, pattern] of [
+    ["other project", [drill({ source_project: "synveda-development-acceptance-other" })], /another project's record/],
+    ["future", [drill({ finished_at: "2026-12-27T08:05:01Z", passed_at: "2026-12-27T08:05:01Z" })], /dated in the future/],
+    ["retired format", [{ format: "synveda-pitr-drill-v2" }], /synveda-pitr-drill-v2 is retired or unknown/],
+    ["same second", [drill(), drill({ target_project: "synveda-development-acceptance-drill-3" })], /same second/],
+    ["pass without verify", [drill({ repository_verify: "skipped" })], /drill record was refused/],
+    ["failure with a pass time", [drill({ result: "failed" })], /drill record was refused/],
+    ["no format", [drill({ format: null })], /drill record was refused/],
+    ["impossible date", [drill({ finished_at: "2026-99-99T08:20:00Z", passed_at: "2026-99-99T08:20:00Z" })], /drill record was refused/],
+  ]) refusal(() => authorise(records), pattern, 78, label);
+  assert.doesNotThrow(() => validateDrillRecord(drill({ finished_at: "2026-12-27T08:05:00Z", passed_at: "2026-12-27T08:05:00Z" })));
+});
+
+test("expiry must keep the window's anchor, every newer backup and contiguous WAL from the oldest", () => {
+  const before = parseInfo(RETAINED_INFO);
+  const window = (now, labels, segments, drilledLabel = "20261225-084015F") => requireRetainedWindow({
+    before, after: retainedOnly(labels), listing: listing(segments), drilledLabel, now,
+  });
+  assert.deepEqual(RETENTION_OPTIONS, ["--repo1-retention-full-type=time", "--repo1-retention-full=14"]);
+  // Thirteen days on, the 14-day window starts where the probe's one-day run did.
+  const thirteen = daysAfter(PROBED_AT, 13);
+  assert.deepEqual(window(thirteen, ["20261225-084015F"], [23, 24, 25]), {
+    removed: ["20261223-234942F", "20261223-235340F", "20261225-002103F"],
+    oldest: "20261225-084015F",
+    newest: "20261225-084015F",
+  });
+  refusal(() => window(thirteen, ["20261225-002103F"], [19, 20], "20261225-002103F"), /removed backup 20261225-084015F, which the point-in-time window needs/, 65);
+  refusal(() => window(thirteen, ["20261225-084015F"], [23, 25]), /archived WAL is incomplete: segment 000000010000000000000018 is missing/, 65);
+  refusal(() => window(thirteen, ["20261225-084015F"], [23, 24], "20261225-002103F"), /removed the drill-verified backup 20261225-002103F/, 65);
+  // A window starting between the last two backups makes the earlier one the anchor.
+  const between = "2027-01-08T05:00:00Z";
+  assert.equal(window(between, ["20261225-002103F", "20261225-084015F"], [19, 20, 21, 22, 23, 24]).oldest, "20261225-002103F");
+  refusal(() => window(between, ["20261225-084015F"], [23, 24]), /removed backup 20261225-002103F/, 65);
+  // A repository younger than the window keeps its first backup.
+  const all = ["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"];
+  assert.deepEqual(window(PROBED_AT, all, Array.from({ length: 16 }, (_, index) => index + 10)).removed, []);
+  refusal(() => window(PROBED_AT, all.slice(1), Array.from({ length: 11 }, (_, index) => index + 15)), /removed backup 20261223-234942F/, 65);
+  // Restore starts only from a bound backup, so the newest bound one before the window is the anchor.
+  refusal(() => requireRetainedWindow({
+    before: boundInfo(["20261225-002103F"]), after: retainedOnly(["20261225-084015F"]), listing: listing([23, 24, 25]),
+    drilledLabel: "20261225-084015F", now: thirteen,
+  }), /removed backup 20261225-002103F/, 65);
+  const emptied = { ...retainedOnly([]), status: { code: 2, message: "no valid backups" } };
+  refusal(() => requireRetainedWindow({ before, after: emptied, listing: listing([23]), drilledLabel: "20261225-084015F", now: thirteen }), /expiry left no valid backup/, 65);
+});
+
+test("expiry-claim spends one drill pass and expiry-check reports what remains", () => {
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-expiry-"));
+  try {
+    const drills = join(work, "drills");
+    const claimFile = join(work, "pitr-expiry.json");
+    mkdirSync(drills, { mode: 0o700 });
+    writeFileSync(join(drills, "gen-1-acceptance-drill-1.json"), serialize(drill()));
+    writeFileSync(join(drills, "pitr-drill.prom"), "synveda_pitr_drill_success 1\n");
+    writeFileSync(join(drills, ".pitr-drill-cleanup.AbC123"), "");
+    writeFileSync(join(work, "before"), RETAINED_INFO);
+    writeFileSync(join(work, "after"), JSON.stringify([retainedOnly(["20261225-084015F"])]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
+    writeFileSync(join(work, "listing"), listing([23, 24, 25]));
+    const claim = () => spawnSync(process.execPath, [
+      TOOL, "expiry-claim", "--info", join(work, "before"), "--drill-root", drills, "--claim", claimFile,
+      "--project", PROJECT, "--now", "2026-12-27T08:00:00Z",
+    ], { encoding: "utf8" });
+    const claimed = claim();
+    assert.equal(claimed.status, 0, claimed.stderr);
+    assert.equal(claimed.stdout, `synveda-development-acceptance-drill-1 20261225-084015F ${RETENTION_OPTIONS.join(" ")}\n`);
+    const recorded = () => JSON.parse(readFileSync(claimFile, "utf8"));
+    assert.deepEqual(
+      { label: recorded().drill_backup_label, before: recorded().backups_before, checked: recorded().checked_at },
+      { label: "20261225-084015F", before: ["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"], checked: null },
+    );
+    const check = () => spawnSync(process.execPath, [
+      TOOL, "expiry-check", "--before", join(work, "before"), "--after", join(work, "after"),
+      "--listing", join(work, "listing"), "--claim", claimFile, "--project", PROJECT, "--now", daysAfter(PROBED_AT, 13),
+    ], { encoding: "utf8" });
+    const checked = check();
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout, "removed 20261223-234942F, 20261223-235340F, 20261225-002103F; 20261225-084015F through 20261225-084015F remain with contiguous WAL\n");
+    assert.equal(recorded().checked_at, daysAfter(PROBED_AT, 13));
+    const again = claim();
+    assert.equal(again.status, 75, again.stderr);
+    assert.match(again.stderr, /since drill synveda-development-acceptance-drill-1 authorised the last expiry/);
+    writeFileSync(join(drills, "gen-1-acceptance-drill-2.json"), serialize(drill({
+      target_project: "synveda-development-acceptance-drill-2", finished_at: "2026-12-26T09:00:00Z", passed_at: "2026-12-26T09:00:00Z",
+    })));
+    assert.equal(claim().status, 0);
+    assert.equal(recorded().drill_target_project, "synveda-development-acceptance-drill-2");
+    assert.deepEqual(readdirSync(work).filter((name) => name.endsWith(".tmp")), []);
+    // Its expiry never settled, so the next pass waits for an operator.
+    writeFileSync(join(drills, "gen-1-acceptance-drill-3.json"), serialize(drill({
+      target_project: "synveda-development-acceptance-drill-3", finished_at: "2026-12-26T10:00:00Z", passed_at: "2026-12-26T10:00:00Z",
+    })));
+    const unsettled = claim();
+    assert.equal(unsettled.status, 78, unsettled.stderr);
+    assert.match(unsettled.stderr, /drill synveda-development-acceptance-drill-2 authorised did not pass its checks/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+/** A copy of pitr-drill.sh beside a lifecycle stub that logs each action. */
+function drillHarness() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "synveda-pitr-drill-")));
+  const scripts = join(root, "deploy", "compose", "scripts");
+  mkdirSync(scripts, { recursive: true });
+  copyFileSync(resolve("deploy/compose/scripts/pitr-drill.sh"), join(scripts, "pitr-drill.sh"));
+  const stub = (name, body) => {
+    writeFileSync(join(scripts, name), `#!/bin/sh\nset -eu\n${body}\n`);
+    chmodSync(join(scripts, name), 0o755);
+  };
+  const target = 'runtime=$(dirname "$0")/../runtime/synveda-development-$SYNVEDA_COMPOSE_PROJECT_SUFFIX';
+  stub("generate-secrets.sh", `${target}\nmkdir -p -m 700 "$runtime/secrets"`);
+  stub("generate-issuer.sh", ":");
+  stub("compose.sh", `${target}
+echo "$1" >> "$DRILL_CALLS"
+case "$1" in
+  pitr-restore)
+    [ "$DRILL_RESTORE_STATUS" = 0 ] || exit "$DRILL_RESTORE_STATUS"
+    printf '{"backup_label":"20261022-181600F"}\\n' > "$runtime/pitr-restored.json"
+    ;;
+  pitr-verify) exit "$DRILL_VERIFY_STATUS" ;;
+esac`);
+  const results = join(root, "results");
+  const custody = join(root, "custody", "gen-1");
+  mkdirSync(results, { mode: 0o700 });
+  chmodSync(results, 0o700);
+  mkdirSync(custody, { recursive: true });
+  writeFileSync(join(custody, "binding.json"), '{"created_at":"2026-10-22T18:15:00Z"}\n');
+  writeFileSync(join(root, "restore-pgbackrest.conf"), CONFIG);
+  const drillWith = (suffix, restoreStatus, verifyStatus) => spawnSync(join(scripts, "pitr-drill.sh"), [], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      DRILL_CALLS: join(root, `${suffix}.calls`),
+      DRILL_RESTORE_STATUS: String(restoreStatus),
+      DRILL_VERIFY_STATUS: String(verifyStatus),
+      SYNVEDA_RESTORE_SOURCE_PROJECT: PROJECT,
+      SYNVEDA_CUSTODY_GENERATION: "gen-1",
+      SYNVEDA_PITR_DRILL_SUFFIX: suffix,
+      SYNVEDA_PITR_DRILL_IPV4_POOL: "10.231.47.0/24",
+      SYNVEDA_PITR_DRILL_RESULT_ROOT: results,
+      SYNVEDA_PITR_DRILL_REPOSITORY_CONFIG: join(root, "restore-pgbackrest.conf"),
+      SYNVEDA_RECOVERY_SECRETS_ROOT: join(root, "custody"),
+    },
+  });
+  const record = (suffix) => JSON.parse(readFileSync(join(results, `gen-1-${suffix}.json`), "utf8"));
+  const calls = (suffix) => readFileSync(join(root, `${suffix}.calls`), "utf8").trim().split("\n");
+  return { root, results, drillWith, record, calls };
+}
+
+test("a drill passes only when the restore and the untimed full verify pass, and its record authorises expiry", () => {
+  const harness = drillHarness();
+  const stanza = parseInfo(INFO);
+  for (const entry of stanza.backup) entry.annotation = { "synveda-generation": "gen-1" };
+  writeFileSync(join(harness.root, "info"), JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
+  const claim = () => spawnSync(process.execPath, [
+    TOOL, "expiry-claim", "--info", join(harness.root, "info"), "--drill-root", harness.results,
+    "--claim", join(harness.root, "pitr-expiry.json"), "--project", PROJECT, "--now", utcSecond(Date.now()),
+  ], { encoding: "utf8" });
+  try {
+    const passed = harness.drillWith("acceptance-drill-t1", 0, 0);
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.deepEqual(harness.calls("acceptance-drill-t1"), ["pitr-restore", "pitr-verify", "down", "reset"]);
+    const record = harness.record("acceptance-drill-t1");
+    assert.deepEqual(
+      { result: record.result, verify: record.repository_verify, label: record.backup_label, passedAt: record.passed_at },
+      { result: "passed", verify: "passed", label: "20261022-181600F", passedAt: record.finished_at },
+    );
+    assert.ok(Number.isSafeInteger(record.repository_verify_seconds));
+    assert.match(readFileSync(join(harness.results, "pitr-drill.prom"), "utf8"), /^synveda_pitr_drill_repository_verify_success 1$/m);
+    // The record pitr-drill.sh wrote is the canonical record expiry reads.
+    const claimed = claim();
+    assert.equal(claimed.status, 0, claimed.stderr);
+    assert.match(claimed.stdout, /^synveda-development-acceptance-drill-t1 20261022-181600F /);
+    // No expiry ran on that claim, so there is nothing to settle.
+    rmSync(join(harness.root, "pitr-expiry.json"));
+
+    // Records are ordered by finished_at, a whole second.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    const corrupt = harness.drillWith("acceptance-drill-t2", 0, 78);
+    assert.equal(corrupt.status, 78, corrupt.stderr);
+    const failed = harness.record("acceptance-drill-t2");
+    assert.deepEqual(
+      { result: failed.result, verify: failed.repository_verify, status: failed.exit_status, passedAt: failed.passed_at },
+      { result: "failed", verify: "failed", status: 78, passedAt: null },
+    );
+    assert.match(readFileSync(join(harness.results, "pitr-drill.prom"), "utf8"), /^synveda_pitr_drill_repository_verify_success 0$/m);
+    const waiting = claim();
+    assert.equal(waiting.status, 75, waiting.stderr);
+    assert.match(waiting.stderr, /the newest drill, synveda-development-acceptance-drill-t2, failed/);
+
+    const unrestored = harness.drillWith("acceptance-drill-t3", 69, 0);
+    assert.equal(unrestored.status, 69, unrestored.stderr);
+    assert.deepEqual(harness.calls("acceptance-drill-t3"), ["pitr-restore", "down", "reset"]);
+    const skipped = harness.record("acceptance-drill-t3");
+    assert.deepEqual([skipped.repository_verify, skipped.repository_verify_seconds, skipped.backup_label], ["skipped", null, null]);
+    assert.doesNotMatch(readFileSync(join(harness.results, "pitr-drill.prom"), "utf8"), /repository_verify/);
+    assert.deepEqual(readdirSync(harness.results).filter((name) => name.startsWith(".")), []);
+  } finally {
+    rmSync(harness.root, { recursive: true, force: true });
   }
 });

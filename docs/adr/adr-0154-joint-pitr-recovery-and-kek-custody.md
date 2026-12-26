@@ -15,11 +15,11 @@ The owner also chose to seal custody once per key change and to keep the
 custodian key on the isolated restore host. Decisions 2 and 4 cannot run on
 that schedule. Every backup seals its own bundle with the custodian key, and
 nothing expires without an operator. This amendment replaces both decisions
-for scheduled operation. Decisions 2 and 7 are implemented. Decision 1 is
+for scheduled operation. Decisions 2, 3 and 7 are implemented. Decision 1 is
 implemented except that an entry changes before `pitr-seal` rather than
 inside its writer stop, and a cipher passphrase change does not yet start a
-new repository path. Decision 3 is implemented except the weekly drill's
-full-repository `verify`. Window expiry (4) and object lock (5) are not
+new repository path. Window expiry (4) is implemented on the current
+repository path; removing a superseded path is not. Object lock (5) is not
 implemented. None of it counts as evidence until the object-lock rehearsal
 and the live drill pass.
 
@@ -194,6 +194,36 @@ Implementation notes (2026-12-23):
   refused restore does not wait for it.
 - Generations sealed under decision 2 cannot be restored. A custody root that
   still holds one is refused by name.
+
+Implementation notes (2026-12-26):
+- The weekly drill runs the full-repository `verify` as `pitr-verify`
+  through the restored target's PostgreSQL, after the timed restore and only
+  when it passed. A drill passes only when both pass, so a failed full verify
+  also holds expiry. Records use `synveda-pitr-drill-v3`; expiry refuses
+  older formats, another project's records and a record dated more than five
+  minutes ahead of the source host's clock.
+- `pitr-expire` records the `finished_at` of the pass it spends, and the
+  backups present, beside the project's `pgbackrest.conf` before pgBackRest
+  runs; only a later pass authorises the next run. A failed run therefore
+  spends its pass. The claim is marked checked only after the window check
+  passes; until then every run is refused, so an operator reconciles a
+  failed or broken expiry against the recorded backups.
+- Restore starts only from a bound backup, so the anchor is the newest
+  bound backup that ended before the window began. Expiry waits while
+  pgBackRest's own anchor is unbound or newer than the drill-verified
+  backup, which pgBackRest would otherwise remove.
+- A drill record does not name the repository path it verified; with one
+  path per project the label and the source's configuration identify it.
+  Binding records to a path lands with per-cipher paths.
+- The invariants are a lower bound. The anchor is the newest full backup
+  that ended before the window began, else the oldest backup; it, every newer
+  backup and the drill-verified backup must remain. The window is measured
+  from a time read after `expire` returns, so it starts no earlier than
+  pgBackRest's own.
+- `compose.sh pitr-expire` exits 75 while it waits for a drill and 65 when a
+  backup or WAL the window needs is missing afterwards; schedulers call the
+  script, since make reports every failure as 2. Neither keeps the project lock, so
+  scheduled backups continue.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal

@@ -1,8 +1,9 @@
 #!/bin/sh
 # One isolated PITR restore drill. It restores a custody generation into
-# a disposable target project, records result, duration, the backup it
-# restored and generation age, then removes only that exact target. Schedule
-# it with the host's scheduler.
+# a disposable target project, then verifies the whole repository from that
+# target. It records result, restore duration, the backup it restored,
+# the verify's result and duration and generation age, then removes only that
+# exact target. Schedule it with the host's scheduler.
 set -eu
 umask 077
 
@@ -13,6 +14,10 @@ lifecycle=$script_dir/compose.sh
 refuse() {
     echo "pitr-drill: $1" >&2
     exit "${2:-64}"
+}
+
+mode_of() {
+    stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
 }
 
 source_project=${SYNVEDA_RESTORE_SOURCE_PROJECT:-}
@@ -38,7 +43,7 @@ case "$result_root:$repository_config" in
 esac
 case "$keep_target" in true|false) ;; *) refuse "SYNVEDA_PITR_DRILL_KEEP must be true|false" ;; esac
 [ -d "$result_root" ] && [ ! -L "$result_root" ] && \
-    [ "$(stat -c '%a' "$result_root")" = 700 ] || refuse "drill result root must be an existing mode-0700 directory" 78
+    [ "$(mode_of "$result_root")" = 700 ] || refuse "drill result root must be an existing mode-0700 directory" 78
 [ -f "$repository_config" ] && [ ! -L "$repository_config" ] || refuse "drill repository configuration is unavailable" 78
 binding=$custody_root/$generation/binding.json
 [ -f "$binding" ] && [ ! -L "$binding" ] || refuse "custody generation $generation has no binding record" 78
@@ -84,8 +89,19 @@ fi
 
 status=0
 "$lifecycle" pitr-restore || status=$?
-finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 duration=$(($(date -u '+%s') - started))
+# The full verify reads every retained backup, so it stays outside the timed
+# restore; it runs through the restored target's PostgreSQL.
+repository_verify=skipped
+verify_seconds=null
+if [ "$status" -eq 0 ]; then
+    verify_started=$(date -u '+%s')
+    "$lifecycle" pitr-verify || status=$?
+    verify_seconds=$(($(date -u '+%s') - verify_started))
+    repository_verify=passed
+    [ "$status" -eq 0 ] || repository_verify=failed
+fi
+finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 # Expiry needs the restored backup's label.
 backup_label=$(sed -n 's/.*"backup_label":"\([0-9]\{8\}-[0-9]\{6\}F\)".*/\1/p' \
     "$target_runtime/pitr-restored.json" 2>/dev/null || true)
@@ -106,28 +122,41 @@ fi
 
 result=passed
 passed_at=\"$finished_at\"
-[ "$status" -eq 0 ] || { result=failed; passed_at=null; }
+# The full verify runs only after a passing restore.
+[ "$repository_verify" = passed ] || { result=failed; passed_at=null; }
 created_at=$(sed -n 's/.*"created_at":"\([0-9TZ:-]*\)".*/\1/p' "$binding")
 generation_age=
 if [ -n "$created_at" ]; then
     generation_age=$(($(date -u '+%s') - $(date -u -d "$created_at" '+%s' 2>/dev/null || echo "$started")))
 fi
-printf '{"format":"synveda-pitr-drill-v2","source_project":"%s","generation":"%s","backup_label":%s,"target_project":"%s","recovery_target":"%s","started_at":"%s","finished_at":"%s","passed_at":%s,"duration_seconds":%s,"result":"%s","exit_status":%s,"cleanup_status":%s,"generation_created_at":"%s","generation_age_seconds":%s}\n' \
+record_temp=$(mktemp "$result_root/.pitr-drill-record.XXXXXX")
+printf '{"format":"synveda-pitr-drill-v3","source_project":"%s","generation":"%s","backup_label":%s,"target_project":"%s","recovery_target":"%s","started_at":"%s","finished_at":"%s","passed_at":%s,"duration_seconds":%s,"repository_verify":"%s","repository_verify_seconds":%s,"result":"%s","exit_status":%s,"cleanup_status":%s,"generation_created_at":"%s","generation_age_seconds":%s}\n' \
     "$source_project" "$generation" "$backup_label_json" "$target_project" \
-    "$recovery_target" "$started_at" "$finished_at" "$passed_at" "$duration" "$result" "$status" \
-    "$cleanup_status" "$created_at" "${generation_age:-null}" > "$result_file"
+    "$recovery_target" "$started_at" "$finished_at" "$passed_at" "$duration" \
+    "$repository_verify" "$verify_seconds" "$result" "$status" \
+    "$cleanup_status" "$created_at" "${generation_age:-null}" > "$record_temp"
+# Expiry reads every visible record, so a record appears only whole.
+mv -f "$record_temp" "$result_file"
 metrics=$result_root/pitr-drill.prom
 success_time=$(sed -n 's/^synveda_pitr_drill_last_success_timestamp_seconds //p' "$metrics" 2>/dev/null || true)
 case "$success_time" in *[!0-9]*) success_time= ;; esac
 [ "$result" = failed ] || success_time=$(date -u '+%s')
 metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
 {
-    echo "# HELP synveda_pitr_drill_success Whether the last isolated PITR restore drill passed."
+    echo "# HELP synveda_pitr_drill_success Whether the last isolated PITR restore drill passed its restore and full-repository verify."
     echo "# TYPE synveda_pitr_drill_success gauge"
     echo "synveda_pitr_drill_success $([ "$result" = passed ] && echo 1 || echo 0)"
-    echo "# HELP synveda_pitr_drill_duration_seconds Wall time of the last drill, first command to browser login."
+    echo "# HELP synveda_pitr_drill_duration_seconds Wall time of the last drill's restore, first command to browser login."
     echo "# TYPE synveda_pitr_drill_duration_seconds gauge"
     echo "synveda_pitr_drill_duration_seconds $duration"
+    if [ "$repository_verify" != skipped ]; then
+        echo "# HELP synveda_pitr_drill_repository_verify_success Whether the last drill's full-repository verify passed."
+        echo "# TYPE synveda_pitr_drill_repository_verify_success gauge"
+        echo "synveda_pitr_drill_repository_verify_success $([ "$repository_verify" = passed ] && echo 1 || echo 0)"
+        echo "# HELP synveda_pitr_drill_repository_verify_duration_seconds Wall time of the last drill's full-repository verify."
+        echo "# TYPE synveda_pitr_drill_repository_verify_duration_seconds gauge"
+        echo "synveda_pitr_drill_repository_verify_duration_seconds $verify_seconds"
+    fi
     echo "# HELP synveda_pitr_drill_generation_age_seconds Age of the custody generation the last drill restored."
     echo "# TYPE synveda_pitr_drill_generation_age_seconds gauge"
     echo "synveda_pitr_drill_generation_age_seconds ${generation_age:-0}"
@@ -143,7 +172,7 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
     fi
 } > "$metrics_temp"
 mv -f "$metrics_temp" "$metrics"
-echo "pitr-drill: $result in ${duration}s for $source_project/$generation (backup ${backup_label:-none}) into $target_project; record $result_file"
+echo "pitr-drill: $result in ${duration}s for $source_project/$generation (backup ${backup_label:-none}, repository verify $repository_verify) into $target_project; record $result_file"
 [ "$cleanup_status" -eq 0 ] || cat -- "$cleanup_log" >&2
 if [ "$target_removed" = false ]; then
     echo "pitr-drill: disposable target $target_project was not removed (status $cleanup_status); inspect it" >&2

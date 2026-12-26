@@ -587,7 +587,13 @@ Keycloak databases. The source lifecycle now has these pieces:
   proves replay reached the planned WAL. It runs with archiving off and leaves a guard that
   blocks archiving into the source repository.
 - `kek-rewrap` replaces the KEK by compare-and-set with content-free audit.
-- `pitr-drill.sh` records drill result, duration and age.
+- `pitr-drill.sh` restores into a disposable target, then runs `pitr-verify`,
+  a `verify` of every retained backup, outside the timed restore. It records
+  both results, the restore's duration and generation age.
+- `pitr-expire` runs 14-day time retention only after a passing drill at most
+  eight days old, spends that pass, and then requires the window's anchor,
+  newer backups and contiguous WAL from the oldest retained backup to the
+  newest backup's stop WAL to remain.
 
 The work also fixed a latent `pgbackrest` role default in the existing backup.
 Deterministic Rust, store, planner and fake-Docker lifecycle tests pass, as
