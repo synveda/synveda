@@ -1522,6 +1522,11 @@ test("a KEK replacement runs inside the seal ceremony, installs the KEK after it
     assert.equal(custodyHeld.status, 78, custodyHeld.stderr);
     assert.match(custodyHeld.stderr, /held apart from the custody root/);
     rmSync(inCustody);
+    const oversized = join(held, "oversized_key");
+    writeFileSync(oversized, "a".repeat(8192), { mode: 0o600 });
+    const tooLarge = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: oversized });
+    assert.equal(tooLarge.status, 78, tooLarge.stderr);
+    assert.match(tooLarge.stderr, /at most 4096 bytes/, "an oversized file is refused before it is staged");
     assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>|<kms-rewrap>/, "a refused replacement never stops writers");
 
     // The backup fails after the rewrap and install: the rerun keeps both.

@@ -3804,6 +3804,10 @@ snapshot_replacement_kek() {
             echo "compose: the replacement KEK must be held apart from the custody root" >&2
             exit 78
         }
+        replacement_bytes=$(size_of "$replacement_source") && [ "$replacement_bytes" -le 4096 ] || {
+            echo "compose: each replacement KEK file must hold at most 4096 bytes" >&2
+            exit 78
+        }
     done
     pitr_stage replacement-kek
     cp -- "$replacement_kms_key_file" "$pitr_stage_path/synveda_kms_key" && \
