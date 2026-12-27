@@ -664,9 +664,10 @@ make compose-pitr-seal
 
 A custody generation escrows the project's KEK and reference, the repository
 cipher passphrase and the database and convergence credentials. Seal one
-when PITR starts and again after any of those entries or the repository
-locator changes; `pitr-seal` refuses when neither has changed since the
-newest generation. It checks that first, then creates or checks the stanza and WAL archiving, and stops the
+when PITR starts and again after a database or convergence credential or the
+repository locator changes; the KEK itself changes inside a seal (see
+[KEK replacement](#kek-replacement)). `pitr-seal` refuses when neither the
+entries nor the locator has changed since the newest generation. It checks that first, then creates or checks the stanza and WAL archiving, and stops the
 gateway, worker and Keycloak. With writers stopped it writes a PostgreSQL
 restore point that becomes the generation's ceremony position and takes a full
 base backup without automatic expiry. It then seals the identifiers-only
@@ -681,16 +682,31 @@ A generation name is never reused. The custodian key must be absolute, mode
 0600 and outside the repository, the project inputs and the recovery roots.
 Move `custody.svrc` off-host by the custodian's own route, never to the
 bucket. `binding.json` stays in the custody root: scheduled backups and marks
-read it, and a restore host needs every generation's `binding.json`. A seal
-that fails after the writer stop leaves them stopped and keeps the project
-lock. After a definite Docker failure, `down` reports that it takes the lock
-over and `up` then resumes the project; otherwise follow the retained-lock
-steps under
+read it, and a restore host needs every generation's `binding.json`.
+
+From its restore point until its backup is bound, the ceremony is recorded in
+`pitr-ceremony.json` beside `pgbackrest.conf`. While that file exists, every
+lifecycle action except `config`, `down`, `reset` and `pitr-seal` refuses
+(the host commands never start containers), so nothing starts the writers. A
+seal that fails after the writer stop also keeps the project lock. After a
+definite Docker failure, `down` reports that it takes the lock over;
+otherwise follow the retained-lock steps under
 [Logical backup and isolated restore](#logical-backup-and-isolated-restore).
-If the seal had published its generation, it says so: run `pitr-backup` as
-soon as the project is up; an extra bound backup is harmless. Until a bound
-backup completes, `latest` is refused and only marks recorded under the
-previous generation restore.
+While `pitr-ceremony.json` exists, run `make compose-pitr-seal` again with
+the inputs the ceremony opened with: the same generation, custodian,
+custody root and images and, if it replaces the KEK, the same replacement
+files; a refusal names the variable and its recorded value. The record
+holds the replacement's reference and a SHA-256 of its key, never the key.
+The rerun starts PostgreSQL alone and keeps the recorded position and
+whatever the failed run completed (the rewrap, the backup, the published
+generation). It finishes the rest, closes the record and leaves the writers
+stopped: run `make compose-up`. Once the record is gone the generation is
+bound; if only the writer restart failed, free the lock the same way and run
+`make compose-up`, since a second `pitr-seal` with that generation refuses.
+`reset` removes the record along with the cluster its position belongs to.
+Within one run the seal works from a private copy of the replacement files,
+so changing them during the ceremony cannot split the rewrap from the
+install.
 
 ### Scheduled base backups
 
@@ -920,9 +936,46 @@ refused with 78: move it out of the directory. Drill records written before
 
 ### KEK replacement
 
+`synveda kms rewrap` rewraps every deployment and tenant key generation,
+retired ones included, by compare-and-set, as the ordinary gateway database
+role. It records `tenant.key.rewrapped` audit events with references and
+counts, refuses any row on a third KEK and resumes after interruption.
+
+With PITR, the KEK changes inside a seal ceremony, so no product or identity
+commit falls between the change and the first backup bound to the new
+generation:
+
+1. Write a new key from `synveda kms keygen` and a new `local:` reference to
+   two mode-0600 files outside the repository and the project secrets.
+2. Run the seal with them:
+
+   ```sh
+   export SYNVEDA_PITR_ENABLED=true
+   export SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key
+   export SYNVEDA_RECOVERY_CUSTODIAN=ops-escrow-1
+   export SYNVEDA_CUSTODY_GENERATION=gen-20271022
+   export SYNVEDA_KMS_REPLACEMENT_KEY_FILE=/custodian/replacement/kms_key
+   export SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE=/custodian/replacement/kms_key_ref
+   make compose-pitr-seal
+   ```
+
+Before it stops writers, the seal refuses unless the newest generation
+escrowed the installed KEK unchanged, the database names only its reference,
+and both replacement files differ from the installed ones. After the restore
+point it runs the rewrap with the installed KEK as the retiring one, and only
+then installs the replacement into the project secrets, key before
+reference. It backs up, seals and binds as above, then recreates the writers
+so they load the new KEK. The retiring KEK stays escrowed in the earlier
+generation, which still opens every point before the ceremony; the project
+secrets no longer hold it. `kek-rewrap` refuses while PITR is enabled or the
+project keeps a `pgbackrest.conf`.
+
+Without PITR, replace the KEK in place:
+
 1. Copy the project's current `synveda_kms_key` and `synveda_kms_key_ref` to
    two mode-0600 files outside the repository and the project secrets. These
-   files are the retiring KEK. Keep them with every older custody generation.
+   files are the retiring KEK. Keep them with every recovery set taken
+   before the replacement.
 2. Write a new key from `synveda kms keygen` and a new `local:` reference into
    the project's `synveda_kms_key` and `synveda_kms_key_ref`, keeping mode 0600.
 3. Run the ceremony:
@@ -934,18 +987,8 @@ refused with 78: move it out of the directory. Drill records written before
    ```
 
 `kek-rewrap` refuses an unchanged key or reference. It stops the gateway and
-worker and runs `synveda kms rewrap` once as the ordinary gateway database
-role. Then it recreates both services and repeats the smoke. The command
-rewraps every deployment and tenant key generation, retired ones included, by
-compare-and-set. It records `tenant.key.rewrapped` audit events with
-references and counts, refuses any row on a third KEK and resumes after
-interruption. Scheduled `pitr-backup` then refuses until `pitr-seal` seals a
-generation for the new KEK; run it next. Commits between the rewrap and the
-end of that seal's backup cannot be restored: the older generation cannot
-open the rewrapped keys, and no newer backup ends before them. Until the
-ceremony changes entries itself, keep that interval short. Older generations open
-only with the retiring KEK, and `pitr-restore` refuses a custody set whose
-reference the restored database does not name.
+worker, runs the rewrap once, then recreates both services and repeats the
+smoke.
 
 ### Local mechanics drill
 

@@ -493,6 +493,106 @@ export function requireNewGeneration(generations, { generation, entry_digest: di
   }
 }
 
+/**
+ * The entries a KEK ceremony seals: the installed ones with the replacement
+ * pair. The newest generation must have escrowed the KEK being retired, so
+ * every earlier point keeps a generation that opens it.
+ */
+export function requireKekReplacement({ generations, entries, repository, replacement }) {
+  if (generations.length === 0) refuse("seal a generation for the installed KEK before a ceremony replaces it");
+  requireCurrentGeneration(generations, entries, repository);
+  if (Object.keys(replacement).some((name) => replacement[name] === entries[name])) {
+    refuse("the replacement KEK and its reference must both differ from the installed ones");
+  }
+  return { ...entries, ...replacement };
+}
+
+export const CEREMONY_FORMAT = "synveda-pitr-ceremony-v1";
+const CEREMONY_KEYS = [
+  "format", "source_project", "generation", "ceremony_lsn", "replacement_kek_ref",
+  "replacement_kek_sha256", "postgres_image", "product_image", "custodian", "custody_root", "opened_at",
+];
+const ABSOLUTE_PATH = /^\/[^\n\0]*$/;
+
+// The record names the replacement by reference and digest, never by key.
+const replacementKekRef = (replacement) => replacement?.synveda_kms_key_ref.trim() ?? null;
+const replacementKekDigest = (replacement) =>
+  replacement ? createHash("sha256").update(replacement.synveda_kms_key.trim()).digest("hex") : null;
+
+/** The record of a ceremony between its writer stop and its bound backup. */
+export function validateCeremonyRecord(record) {
+  exactKeys(record, CEREMONY_KEYS, "ceremony record");
+  requireGenerationName(record.source_project, record.generation);
+  lsnValue(record.ceremony_lsn);
+  const replacing = record.replacement_kek_ref !== null;
+  if (
+    record.format !== CEREMONY_FORMAT || !isUtcSecond(record.opened_at) ||
+    !(replacing ? KEK_REF.test(record.replacement_kek_ref) && HEX64.test(record.replacement_kek_sha256 ?? "")
+      : record.replacement_kek_sha256 === null) ||
+    !IMAGE.test(record.postgres_image ?? "") || !IMAGE.test(record.product_image ?? "") ||
+    !CUSTODIAN.test(record.custodian ?? "") || !ABSOLUTE_PATH.test(record.custody_root ?? "")
+  ) refuse("ceremony record was refused");
+  return record;
+}
+
+// Inputs a rerun consumes again, by record key, planner argument and the
+// operator's variable.
+const CEREMONY_INPUTS = {
+  postgres_image: { argument: "postgres-image", variable: "SYNVEDA_POSTGRES_IMAGE" },
+  product_image: { argument: "product-image", variable: "SYNVEDA_PRODUCT_IMAGE" },
+  custodian: { argument: "custodian", variable: "SYNVEDA_RECOVERY_CUSTODIAN" },
+  custody_root: { argument: "custody-root", variable: "SYNVEDA_RECOVERY_SECRETS_ROOT" },
+};
+const CEREMONY_INPUT_ARGUMENTS = Object.values(CEREMONY_INPUTS).map(({ argument }) => argument);
+
+/**
+ * What a ceremony consumed when it opened, from its arguments and replacement
+ * pair; a rerun must present the same.
+ */
+export function ceremonyInputs(values, replacement) {
+  return {
+    replacement_kek_ref: replacementKekRef(replacement),
+    replacement_kek_sha256: replacementKekDigest(replacement),
+    ...Object.fromEntries(Object.entries(CEREMONY_INPUTS).map(([key, { argument }]) => [key, values[argument]])),
+  };
+}
+
+/**
+ * Returns the open ceremony's position once a rerun names its generation and
+ * presents the inputs it opened with; a published generation must be the one
+ * it sealed.
+ */
+export function requireCeremonyResume(record, { project, generation, generations, entries, replacement, opened }) {
+  validateCeremonyRecord(record);
+  const inputs = ceremonyInputs(opened, replacement);
+  if (record.source_project !== project) refuse("the open ceremony belongs to another source project");
+  if (record.generation !== generation) {
+    refuse(`the open ceremony seals custody generation ${record.generation}; rerun pitr-seal with that generation to finish it`, 64);
+  }
+  if (
+    record.replacement_kek_ref !== inputs.replacement_kek_ref ||
+    record.replacement_kek_sha256 !== inputs.replacement_kek_sha256
+  ) {
+    refuse(record.replacement_kek_ref === null
+      ? "the open ceremony replaces no KEK; rerun it without a replacement KEK"
+      : "the open ceremony replaces the KEK; rerun it with the same replacement KEK and reference", 64);
+  }
+  for (const [key, { variable }] of Object.entries(CEREMONY_INPUTS)) {
+    if (record[key] !== inputs[key]) {
+      refuse(`the open ceremony was opened with another ${variable}; rerun it with ${variable}=${record[key]}`, 64);
+    }
+  }
+  if (
+    replacement && entries.synveda_kms_key_ref === replacement.synveda_kms_key_ref &&
+    entries.synveda_kms_key !== replacement.synveda_kms_key
+  ) refuse("the installed KEK reference names the replacement but the installed KEK differs from it");
+  const sealed = generations.find((other) => other.header.generation === generation);
+  if (sealed && sealed.header.ceremony_lsn !== record.ceremony_lsn) {
+    refuse(`custody generation ${generation} was sealed by another ceremony`);
+  }
+  return record.ceremony_lsn;
+}
+
 /** The facts a backup's binding records, all as non-empty strings. */
 export function bindingFacts({ generation, metadata, productImage, postgresImage }) {
   if (!HEX64.test(generation ?? "")) refuse("custody generation name was refused");
@@ -556,16 +656,28 @@ const isUnannotated = (entry) =>
   entry.annotation === undefined || entry.annotation === null ||
   (typeof entry.annotation === "object" && Object.keys(entry.annotation).length === 0);
 
-/** The one unbound full backup that started at or after `sinceLsn`. */
-export function newBackup(info, sinceLsn) {
+function backupsSince(info, sinceLsn) {
   const since = lsnValue(sinceLsn);
-  const added = fullBackups(info)
+  return fullBackups(info)
     .map((entry) => ({ entry, summary: summarize(entry) }))
     .filter(({ summary }) => lsnValue(summary.start_lsn) >= since);
-  if (added.length !== 1 || !isUnannotated(added[0].entry)) {
+}
+
+/** The one unbound full backup that started at or after `sinceLsn`. */
+export function newBackup(info, sinceLsn, generation) {
+  const added = backupsSince(info, sinceLsn);
+  // A rerun ceremony binds again the backup it may already have bound.
+  if (added.length !== 1 || !(isUnannotated(added[0].entry) || boundGeneration(added[0].entry) === generation)) {
     refuse("the base backup this run took could not be identified");
   }
   return added[0].summary;
+}
+
+/** Whether a ceremony already took its backup, which starts after its position. */
+export function ceremonyBackupTaken(info, sinceLsn) {
+  const taken = backupsSince(info, sinceLsn);
+  if (taken.length > 1) refuse("more than one backup started after the ceremony position");
+  return taken.length === 1;
 }
 
 /** Refuses a restore mark until the newest generation has a bound backup. */
@@ -593,15 +705,18 @@ const URL_ROLES = {
 };
 
 function privateEntry(directory, name) {
-  const path = `${directory}/${name}`;
+  return privateFile(`${directory}/${name}`, "custody entry");
+}
+
+function privateFile(path, label) {
   let stat;
   try {
     stat = lstatSync(path);
   } catch {
-    refuse("custody entry was unavailable");
+    refuse(`${label} was unavailable`);
   }
   if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || stat.nlink !== 1 || stat.size > 4096) {
-    refuse("custody entry metadata was refused");
+    refuse(`${label} metadata was refused`);
   }
   return readFileSync(path, "utf8");
 }
@@ -880,14 +995,14 @@ export function requireReplayReached(throughWal, replayLsn) {
 
 // ── Shell adapters ─────────────────────────────────────────────────────────
 
-function argumentsFor(argv, expected) {
+function argumentsFor(argv, expected, optional = []) {
   const values = {};
   for (let index = 0; index < argv.length; index += 2) {
     const name = argv[index];
     const value = argv[index + 1];
     if (!name?.startsWith("--") || value === undefined || value === "") refuse("invalid arguments", 64);
     const key = name.slice(2);
-    if (values[key] !== undefined || !expected.includes(key)) refuse("invalid arguments", 64);
+    if (values[key] !== undefined || !(expected.includes(key) || optional.includes(key))) refuse("invalid arguments", 64);
     values[key] = value;
   }
   if (expected.some((key) => values[key] === undefined)) refuse("invalid arguments", 64);
@@ -1009,15 +1124,74 @@ function sealHeader(args) {
   console.log(`PITR custody generation ${header.generation} header built at ${header.ceremony_lsn}`);
 }
 
+const REPLACEMENT_ARGUMENTS = ["replacement-key", "replacement-key-ref"];
+
+/** Arguments with the replacement KEK pair when the caller passes one. */
+function ceremonyArguments(args, expected) {
+  const values = argumentsFor(args, expected, REPLACEMENT_ARGUMENTS);
+  const given = REPLACEMENT_ARGUMENTS.filter((name) => values[name] !== undefined).length;
+  if (given === 0) return { values };
+  if (given !== REPLACEMENT_ARGUMENTS.length) refuse("invalid arguments", 64);
+  const replacement = {
+    synveda_kms_key: privateFile(values["replacement-key"], "replacement KEK file"),
+    synveda_kms_key_ref: privateFile(values["replacement-key-ref"], "replacement KEK file"),
+  };
+  for (const [name, value] of Object.entries(replacement)) {
+    if (!VALUE_GRAMMARS[name].test(value)) refuse(`replacement ${name} was refused`, 64);
+  }
+  return { values, replacement };
+}
+
 /** The seal's refusals that need no backup, run before writers stop. */
 function sealCheck(args) {
-  const values = argumentsFor(args, ["metadata", "secret-dir", "config", "ca", "custody-root", "project", "generation"]);
+  const { values, replacement } = ceremonyArguments(
+    args, ["metadata", "secret-dir", "config", "ca", "custody-root", "project", "generation"],
+  );
   requireGenerationName(values.project, values.generation);
   const { entries, repository } = projectState(values);
+  // The database names the installed KEK alone, whether or not it is retired here.
   requireEscrowedKekRef(parseMetadata(readBounded(values.metadata, 8192)), entries);
-  requireNewGeneration(readGenerations(values["custody-root"], values.project), {
-    generation: values.generation, entry_digest: entryDigest(entries), repository,
+  const generations = readGenerations(values["custody-root"], values.project);
+  const sealed = replacement ? requireKekReplacement({ generations, entries, repository, replacement }) : entries;
+  requireNewGeneration(generations, { generation: values.generation, entry_digest: entryDigest(sealed), repository });
+}
+
+// Durable before the ceremony changes anything, so a rerun after any failure
+// finds the position and finishes the same generation.
+function ceremonyOpen(args) {
+  const { values, replacement } = ceremonyArguments(
+    args, ["record", "project", "generation", "ceremony-lsn", "opened-at", ...CEREMONY_INPUT_ARGUMENTS],
+  );
+  const record = validateCeremonyRecord({
+    format: CEREMONY_FORMAT,
+    source_project: values.project,
+    generation: values.generation,
+    ceremony_lsn: values["ceremony-lsn"],
+    ...ceremonyInputs(values, replacement),
+    opened_at: values["opened-at"],
   });
+  // Renamed into place, so a crash never leaves a partial record that fences the project.
+  writeDurable(values.record, serialize(record), { replace: true });
+}
+
+function ceremonyResume(args) {
+  const { values, replacement } = ceremonyArguments(
+    args, ["record", "secret-dir", "config", "ca", "project", "generation", ...CEREMONY_INPUT_ARGUMENTS],
+  );
+  const ceremonyLsn = requireCeremonyResume(readJson(values.record), {
+    project: values.project,
+    generation: values.generation,
+    generations: readGenerations(values["custody-root"], values.project),
+    entries: projectState(values).entries,
+    replacement,
+    opened: values,
+  });
+  process.stdout.write(`${ceremonyLsn}\n`);
+}
+
+function ceremonyBackup(args) {
+  const values = argumentsFor(args, ["info", "since-lsn"]);
+  process.stdout.write(`${ceremonyBackupTaken(readInfo(values.info), values["since-lsn"]) ? "taken" : "absent"}\n`);
 }
 
 /**
@@ -1063,7 +1237,7 @@ function backupBinding(args) {
   const generation = requireCurrentGeneration(readGenerations(values["custody-root"], values.project), entries, repository);
   const info = readInfo(values.info);
   requireSameCluster(info, generation.header.database.system_identifier);
-  const summary = newBackup(info, values["since-lsn"]);
+  const summary = newBackup(info, values["since-lsn"], generation.name);
   const facts = bindingFacts({
     generation: generation.name,
     metadata: parseMetadata(readBounded(values.metadata, 8192)),
@@ -1267,6 +1441,9 @@ function main(argv) {
   const actions = {
     "stage-secrets": stageSecrets,
     "seal-check": sealCheck,
+    "ceremony-open": ceremonyOpen,
+    "ceremony-resume": ceremonyResume,
+    "ceremony-backup": ceremonyBackup,
     "staged-config-check": stagedConfigCheck,
     "seal-header": sealHeader,
     "generation-check": generationCheck,

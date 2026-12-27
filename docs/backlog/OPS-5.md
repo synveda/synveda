@@ -76,11 +76,11 @@ Custody generations, scheduled bound backups, restore under generations,
 the drill's full-repository `verify` and window expiry on the current
 repository path are implemented in source (see Implemented, 2026-12-23 and
 2026-12-26). Still to do:
-- ceremonies that change an escrowed entry inside the writer stop (today a
-  change is made first, scheduled backups refuse, and `pitr-seal` seals it),
-  a new repository path when the cipher passphrase changes, expiry's
-  removal of the superseded path, and drill records that name the path they
-  verified;
+- a new repository path, switched inside the seal's writer stop, when the
+  cipher passphrase changes; expiry on the superseded path until its
+  removal, which needs the source to keep that path's passphrase until then
+  (owner decision, 2026-12-26); drill records that name the path they
+  verified; and an archive guard that knows every generation's path;
 - a local object-lock rehearsal;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
   bound, and `--process-max` is not set, because a standalone verify on a
@@ -203,6 +203,66 @@ and full `verify`.
   anything. Removal is covered by planner tests on pgBackRest 2.60.2 output
   captured in the sandbox, where `expire --dry-run` with a one-day window
   kept the anchor its invariants require.
+
+### Implemented (2026-12-26, source): KEK ceremony and resumable seals
+
+- `pitr-seal` with `SYNVEDA_KMS_REPLACEMENT_KEY_FILE` and
+  `SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE` replaces the KEK inside its writer
+  stop: rewrap from the installed KEK after the restore point, then install
+  the replacement, then back up, seal and bind. It refuses before the stop
+  unless the newest generation escrowed the installed KEK and the database
+  names only its reference. `kek-rewrap` refuses while PITR is enabled or
+  the project keeps a `pgbackrest.conf`.
+- The ceremony records its generation and position in `pitr-ceremony.json`
+  right after the restore point. While the record exists, every action that
+  could start writers refuses. A rerun of `pitr-seal` finishes the ceremony
+  from that position, keeping the rewrap, backup and generation a failed run
+  completed, so a failed binding no longer leaves writes resumed with no
+  bound backup.
+- Owner decision (2026-12-26): the ceremony changes only the KEK and the
+  cipher passphrase; database and convergence credentials keep "change, then
+  seal", with the documented unrestorable interval. Only the KEK change is
+  implemented here; the passphrase's new repository path is still to do.
+- A rerun must present the inputs the ceremony opened with (generation,
+  replacement KEK by reference and SHA-256, PostgreSQL and product images,
+  custodian, custody root), and one run works from a private copy of the
+  replacement files, resolved through symlinked parents and held apart from
+  the custody root.
+- Open (owner's call): a ceremony that fails the same way on every rerun,
+  for example `kms rewrap` above its 10,000 custody tenants, can be left only
+  by `reset`; nothing abandons a ceremony that has changed nothing yet.
+- Evidence: planner unit tests and fake-Docker lifecycle tests for the KEK
+  ceremony, a failed backup and a failed binding followed by `down` and a
+  rerun, the fence on `up`, `pitr-backup` and a different generation, and
+  `reset`.
+- Live (2026-12-26, a4seal, gen-2): with the bucket stopped after the
+  rewrap and install, the ceremony failed at its backup and kept its record
+  and lock; `down` took the lock over, and the rerun skipped the rewrap,
+  bound backup `20261226-185109F` at the recorded position and closed the
+  record. The fence was not reached live, because the kept lock refused
+  first (75). The next `compose-up` stopped at tenant convergence: after any
+  KEK rewrap, standalone `kek-rewrap` included, the generation-1
+  provisioning witness no longer matches the rewrapped `kek_ref`. That
+  defect predates the ceremony and is fixed separately (ADR-0064 amendment
+  4).
+- Live (2026-12-27, a4seal, with that fix): `compose-up` after the gen-2
+  rewrap converged, then a gen-2 backup and the `after-kek` mark. An
+  uninterrupted gen-3 ceremony replaced `local:a4seal-kek-2` with
+  `local:a4seal-kek-3` (one deployment and one tenant generation rewrapped),
+  sealed gen-3 at `0/3C0000C8`, bound `20261227-115157F` and recreated the
+  writers in 4 minutes from start to writers running. Disposable drills
+  passed with repository verify: gen-1 to `name:before-kek` (288 s), gen-2
+  to `name:after-kek` (285 s) and gen-3 at latest (283 s).
+- Live (2026-12-27, a4seal, final tree): a gen-4 ceremony to
+  `local:a4seal-kek-4`, with the bucket stopped after the install, failed
+  at its backup (49) and kept a record holding the replacement's reference
+  and SHA-256, the images, the custodian and the custody root, never the
+  key. `down` took the lock over; `compose-up` then refused at the fence
+  (78); a rerun with another custodian refused (64) naming the recorded
+  value; the rerun with the opened inputs skipped the rewrap, bound
+  `20261227-122336F` at `0/47000090` and closed the record, and
+  `compose-up` converged. Drills passed with repository verify: gen-3 to
+  `name:before-kek4` (277 s) and gen-4 at latest (278 s).
 
 ### Evidence
 
