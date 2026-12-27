@@ -1,8 +1,9 @@
 # ADR-0064: per-tenant keys seal what leaves and what we have to read back — the retrieval substrate stays readable by design, and `console_sessions` cannot hold a tenant key because ADR-0056 was right to take its tenant away
 
-- **Status**: Accepted, **amended three times** (decision 12 named the wrong
-  vocabulary; decision 5 had an unrecorded consequence for decision 12; and
-  the portable reference deployment made key-provision evidence safely convergent)
+- **Status**: Accepted, **amended four times** (decision 12 named the wrong
+  vocabulary; decision 5 had an unrecorded consequence for decision 12; the
+  portable reference deployment made key-provision evidence safely convergent;
+  and a KEK rewrap must not make that evidence inconsistent)
 - **Date**: 2026-08-11
 - **Feature(s)**: Per-tenant encryption keys
 - **Deciders**: sujitn
@@ -83,6 +84,38 @@ audit crate therefore exposes a generation-one key-provision witness type and
 operation, not a generic idempotent append: callers cannot choose another
 actor kind, action, outcome, resource, generation or payload shape through
 this exception.
+
+## Amendment 4 (2026-12-27): a KEK rewrap keeps the witness exact
+
+`synveda kms rewrap` (ADR-0154) moves every stored generation, generation 1
+included, from the retiring KEK reference to the replacement, and records a
+`tenant.key.rewrapped` event per tenant in the same transaction. It never
+rewrites the generation-1 witness, which keeps the reference generation 1 was
+provisioned under. Amendment 3 compared the witness with the reference
+generation 1 carries now, so after any rewrap every convergence, and with it
+every Compose `up`, failed closed on the witness it was meant to keep.
+
+Convergence therefore accepts, as exact, a witness naming the current
+reference or one the tenant's own recorded rewraps lead from. Only when a
+candidate names another reference does it read the break-glass
+`tenant.key.rewrapped` events, under the chain-head lock that a rewrap's own
+audit append also takes, bounded like the candidates. Walking them newest
+first from the current reference, each event whose replacement is the
+reference reached so far adds its retiring reference and moves there, so keys
+that return to an earlier KEK keep every older reference. An event that does
+not name both references, or was not recorded by break-glass, is logged and
+ignored; ignoring one only narrows what is accepted. A witness naming a
+reference no recorded rewrap explains still fails closed, and the new path
+still never adds a second witness. The rewrap event's payload is built by the
+audit crate, so producer and reader share its field names. The API stays the
+narrow generation-one witness operation: callers pass the current reference
+and nothing else.
+
+One event covers all of a tenant's generations, so a rewrap that left
+generation 1 in place, because it was already on the replacement while a
+later generation was not, still extends the walk. That state already fails
+custody verification (`recovery-verify` refuses a generation on a reference
+the custody set does not hold), so the walk accepts no more than it records.
 
 ## Context
 

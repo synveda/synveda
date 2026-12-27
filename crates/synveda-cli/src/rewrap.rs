@@ -34,9 +34,9 @@ fn step(row_ref: &str, previous: &str, target: &str) -> Result<Step, String> {
     }
 }
 
-struct Keks {
-    previous: LocalKms,
-    target: LocalKms,
+pub(crate) struct Keks {
+    pub(crate) previous: LocalKms,
+    pub(crate) target: LocalKms,
 }
 
 fn required(name: &str) -> Result<Zeroizing<String>, String> {
@@ -127,7 +127,7 @@ async fn rewrap_deployment(pool: &sqlx::PgPool, keks: &Keks) -> Result<(usize, u
     Ok((rows.len(), updates.len()))
 }
 
-async fn rewrap_tenant(
+pub(crate) async fn rewrap_tenant(
     pool: &sqlx::PgPool,
     keks: &Keks,
     tenant: TenantId,
@@ -161,12 +161,12 @@ async fn rewrap_tenant(
             tenant,
             synveda_audit::AuditAction::TenantKeyRewrapped,
             format!("tenant {tenant} key"),
-            serde_json::json!({
-                "from_kek_ref": keks.previous.key_ref(),
-                "kek_ref": keks.target.key_ref(),
-                "generations_rewrapped": updates.len(),
-                "generations_total": rows.len(),
-            }),
+            synveda_audit::tenant_key_rewrapped_payload(
+                keks.previous.key_ref(),
+                keks.target.key_ref(),
+                updates.len(),
+                rows.len(),
+            ),
         )
         .await?;
     }
