@@ -499,6 +499,9 @@ jobs:
     needs: [changes, check, licences, build-test, postgres-compatibility, database-acceptance, typescript, sdk, replay, eval, demo, deploy, docker, helm, helm-operations, cli]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -510,3 +513,4 @@ jobs:
         run: node scripts/ci-result.mjs
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
