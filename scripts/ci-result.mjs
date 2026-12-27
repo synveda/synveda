@@ -35,7 +35,7 @@ export function onlyDarwinArm64Unassigned(cliJobs) {
     .map((attempts) => attempts.reduce((newest, job) => (job.run_attempt > newest.run_attempt ? job : newest)));
   return JSON.stringify(latest.map((job) => job.name).sort()) === cliLegs &&
     latest.some(isUnassigned) && latest.every((job) => job.conclusion === "success" || isUnassigned(job)) &&
-    !cliJobs.some((job) => job.name === "CLI / darwin-arm64" && job.runner_name && job.conclusion !== "success");
+    !cliJobs.some((job) => job.name === "CLI / darwin-arm64" && job.conclusion !== "success" && !isUnassigned(job));
 }
 
 export function ciResult(needs, cliJobs = []) {

@@ -6,6 +6,7 @@ export const githubApi = (endpoint) =>
     execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], {
       encoding: "utf8",
       timeout: 60000,
+      maxBuffer: 64 * 1024 * 1024,
     }),
   );
 

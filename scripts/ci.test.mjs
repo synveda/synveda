@@ -141,6 +141,9 @@ test("only a darwin-arm64 leg that never received a runner may leave the CLI cal
     ["a leg missing", legs({ "darwin-arm64": unassigned }).filter((job) => job.name !== "CLI / windows-arm64")],
     ["an unexpected failed leg", [...legs({ "darwin-arm64": unassigned }), { name: "CLI / servers", conclusion: "failure" }]],
     ["an earlier attempt ran and failed", [...legs({ "darwin-arm64": { conclusion: "failure" } }), ...legs({ "darwin-arm64": unassigned }, 2)]],
+    ["an earlier attempt ran steps without a runner name", [
+      ...legs({ "darwin-arm64": { conclusion: "failure", runner_name: null } }), ...legs({ "darwin-arm64": unassigned }, 2),
+    ]],
   ])
     assert.ok(ciResult(needs, cliJobs).length, label);
   // A rerun that starves again after an earlier starved attempt is still excused.
