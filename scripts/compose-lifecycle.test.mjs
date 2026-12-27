@@ -450,6 +450,13 @@ case " $* " in
   *" stop --timeout 210 gateway worker keycloak-realm-convergence keycloak "*)
     [ "\${SYNVEDA_FAKE_BACKUP_STOP_FAIL:-0}" = 0 ] || exit 46
     ;;
+  *" run --rm --no-deps kms-rewrap "*)
+    [ "\${SYNVEDA_FAKE_REWRAP_FAIL:-0}" = 0 ] || exit 57
+    # The rewrapped database names only the replacement reference.
+    if [ -n "\${SYNVEDA_FAKE_PITR_METADATA:-}" ]; then
+      ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); const [metadata, ref] = process.argv.slice(1); fs.writeFileSync(metadata, fs.readFileSync(metadata, "utf8").replace(/^kek_refs=.*$/m, "kek_refs=" + fs.readFileSync(ref, "utf8").trim()));' "$SYNVEDA_FAKE_PITR_METADATA" "$SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE"
+    fi
+    ;;
   *" run --rm --no-deps tenant-lifecycle tenant "*|*" run --rm --no-deps tenant-archive tenant "*)
     [ "\${SYNVEDA_FAKE_TENANT_STATUS:-0}" = 0 ] || exit "$SYNVEDA_FAKE_TENANT_STATUS"
     ;;
@@ -494,6 +501,7 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" backup "*)
+    [ "\${SYNVEDA_FAKE_PITR_BACKUP_FAIL:-0}" = 0 ] || exit 57
     fake-pitr-repository backup "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
     ;;
@@ -1284,18 +1292,46 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
     assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/);
 
     // A ceremony that fails after the writer stop keeps writers stopped and
-    // the lock held, publishes nothing, and leaves teardown to take over.
+    // the lock held, publishes nothing, and stays open: nothing but a rerun
+    // of the seal may start writers again.
     writeFileSync(state.log, "");
     const interrupted = run(state, "pitr-seal", {
       ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2", SYNVEDA_FAKE_CUSTODY_OPEN_FAIL: "1",
     });
     assert.equal(interrupted.status, 59, interrupted.stderr);
+    assert.match(interrupted.stderr, /custody ceremony for generation gen-2 stays open with the writers stopped/);
     assert.match(interrupted.stderr, /down or reset takes the lock over/);
     const interruptedCalls = readFileSync(state.log, "utf8");
     assert.match(interruptedCalls, /<stop> <--timeout> <210> <gateway>/);
     assert.doesNotMatch(interruptedCalls, /<--no-recreate> <keycloak>/);
     assert.ok(!existsSync(join(inputs.custody, "gen-2")));
-    rmSync(lock, { force: true });
+    const record = join(dirname(state.secrets), "pitr-ceremony.json");
+    const opened = JSON.parse(readFileSync(record, "utf8"));
+    assert.deepEqual(
+      { format: opened.format, generation: opened.generation, replacement: opened.replacement_kek_ref },
+      { format: "synveda-pitr-ceremony-v1", generation: "gen-2", replacement: null },
+    );
+    assert.equal(run(state, "down", inputs.environment).status, 0);
+    for (const action of ["up", "pitr-backup"]) {
+      const fenced = run(state, action, inputs.environment);
+      assert.equal(fenced.status, 78, `${action}: ${fenced.stderr}`);
+      assert.match(fenced.stderr, /a custody ceremony is open for .*; finish it by running pitr-seal again/, action);
+    }
+    const elsewhere = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-3" });
+    assert.equal(elsewhere.status, 64, elsewhere.stderr);
+    assert.match(elsewhere.stderr, /the open ceremony seals custody generation gen-2/);
+    writeFileSync(state.log, "");
+    const finished = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
+    assert.equal(finished.status, 0, finished.stderr);
+    assert.match(finished.stdout, new RegExp(`custody generation gen-2 sealed .* at ${opened.ceremony_lsn}; base backup 20261022-181900F is bound to it`));
+    assert.match(finished.stdout, /leaves the writers stopped; run make compose-up/);
+    const finishedCalls = readFileSync(state.log, "utf8");
+    assert.match(finishedCalls, /<--no-deps> <--no-recreate> <postgres>/);
+    assert.doesNotMatch(finishedCalls, /pg_create_restore_point|<backup>|<keycloak-realm-convergence> <worker> <gateway>\n/,
+      "the rerun keeps the ceremony's position and backup and starts no writer");
+    assert.ok(!existsSync(record));
+    assert.equal(pitrState(inputs).backup.at(-1).annotation["synveda-generation"], generationName(inputs.custody, "gen-2"));
+    assert.equal(run(state, "up", inputs.environment).status, 0);
 
     writeFileSync(config, PITR_CONFIG.replace("repo1-storage-verify-tls=y", "repo1-storage-verify-tls=n"));
     const insecure = run(state, "pitr-backup", inputs.environment);
@@ -1402,7 +1438,7 @@ test("a PITR seal under experimental Apalis stops and resumes the Apalis worker 
   }
 });
 
-test("a PITR seal whose binding fails names its published generation and the next step", () => {
+test("a PITR seal whose binding fails stays open until a rerun binds the ceremony's own backup", () => {
   const state = fixture();
   const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
   try {
@@ -1414,7 +1450,7 @@ test("a PITR seal whose binding fails names its published generation and the nex
       ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1", SYNVEDA_FAKE_PITR_ANNOTATE_FAIL: "1",
     });
     assert.notEqual(sealed.status, 0, sealed.stderr);
-    assert.match(sealed.stderr, /custody generation gen-1 is published, but binding its backup may not have finished; free the lock/);
+    assert.match(sealed.stderr, /custody ceremony for generation gen-1 stays open/);
     assert.deepEqual(readdirSync(join(inputs.custody, "gen-1")).sort(), ["binding.json", "custody.svrc"]);
     const calls = readFileSync(state.log, "utf8");
     assert.match(calls, /<stop> <--timeout> <210> <gateway>/);
@@ -1424,10 +1460,127 @@ test("a PITR seal whose binding fails names its published generation and the nex
     const down = run(state, "down", inputs.environment);
     assert.equal(down.status, 0, down.stderr);
     assert.match(down.stderr, /took over the lock PID [0-9]+ kept after a definite Docker failure \(compose-pitr-binding\)/);
+    writeFileSync(state.log, "");
+    const finished = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" });
+    assert.equal(finished.status, 0, finished.stderr);
+    const rerun = readFileSync(state.log, "utf8");
+    assert.doesNotMatch(rerun, /<backup>|recovery-custody-seal|pg_create_restore_point/);
+    assert.match(rerun, /<--set=20261022-181700F> <--annotation=synveda-generation=/);
+    assert.equal(pitrState(inputs).backup.at(-1).annotation["synveda-generation"], generationName(inputs.custody, "gen-1"));
     assert.equal(run(state, "up", inputs.environment).status, 0);
-    const bound = run(state, "pitr-backup", inputs.environment);
-    assert.equal(bound.status, 0, bound.stderr);
-    assert.match(bound.stdout, /bound to custody generation gen-1/);
+    const marked = run(state, "pitr-mark", { ...inputs.environment, SYNVEDA_PITR_MARK: "after-seal" });
+    assert.equal(marked.status, 0, marked.stderr);
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a KEK replacement runs inside the seal ceremony, installs the KEK after its rewrap and resumes on a rerun", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    preparePitrProject(state);
+    const inputs = pitrInputs(state);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    const held = join(state.scratch, "replacement-kek");
+    privateDirectoryForLifecycleTest(held);
+    const replacement = {
+      SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(held, "kms_key"),
+      SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE: join(held, "kms_key_ref"),
+    };
+    const replacementKey = `${"c".repeat(64)}\n`;
+    writeFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_FILE, replacementKey, { mode: 0o600 });
+    writeFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE, "local:replacement-1\n", { mode: 0o600 });
+    const installedKey = readFileSync(join(state.secrets, "synveda_kms_key"), "utf8");
+    const replace = (generation, extra = {}) =>
+      run(state, "pitr-seal", { ...inputs.environment, ...replacement, SYNVEDA_CUSTODY_GENERATION: generation, ...extra });
+
+    assert.equal(run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-1" }).status, 0);
+    const standalone = run(state, "kek-rewrap", inputs.environment);
+    assert.equal(standalone.status, 78, standalone.stderr);
+    assert.match(standalone.stderr, /with PITR the KEK is replaced inside its seal ceremony/);
+    const flagless = run(state, "kek-rewrap", { ...inputs.environment, SYNVEDA_PITR_ENABLED: "false" });
+    assert.equal(flagless.status, 78, flagless.stderr);
+    assert.match(flagless.stderr, /with PITR the KEK is replaced inside its seal ceremony/, "a PITR source refuses without the flag");
+    writeFileSync(join(held, "same_ref"), readFileSync(join(state.secrets, "synveda_kms_key_ref")), { mode: 0o600 });
+    writeFileSync(state.log, "");
+    const sameRef = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE: join(held, "same_ref") });
+    assert.equal(sameRef.status, 78, sameRef.stderr);
+    assert.match(sameRef.stderr, /must both differ from the installed ones/);
+    const inRepository = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(state.secrets, "synveda_kms_key") });
+    assert.equal(inRepository.status, 78, inRepository.stderr);
+    const linkedSecrets = join(state.scratch, "linked-secrets");
+    symlinkSync(state.secrets, linkedSecrets);
+    const throughLink = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(linkedSecrets, "synveda_kms_key") });
+    assert.equal(throughLink.status, 78, throughLink.stderr);
+    assert.match(throughLink.stderr, /held apart from the project secrets/, "a symlinked parent resolves before the checks");
+    const inCustody = join(inputs.custody, "replacement_kms_key");
+    copyFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_FILE, inCustody);
+    chmodSync(inCustody, 0o600);
+    const custodyHeld = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: inCustody });
+    assert.equal(custodyHeld.status, 78, custodyHeld.stderr);
+    assert.match(custodyHeld.stderr, /held apart from the custody root/);
+    rmSync(inCustody);
+    const oversized = join(held, "oversized_key");
+    writeFileSync(oversized, "a".repeat(8192), { mode: 0o600 });
+    const tooLarge = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: oversized });
+    assert.equal(tooLarge.status, 78, tooLarge.stderr);
+    assert.match(tooLarge.stderr, /at most 4096 bytes/, "an oversized file is refused before it is staged");
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>|<kms-rewrap>/, "a refused replacement never stops writers");
+
+    // The backup fails after the rewrap and install: the rerun keeps both.
+    writeFileSync(state.log, "");
+    const failed = replace("gen-2", { SYNVEDA_FAKE_PITR_BACKUP_FAIL: "1" });
+    assert.equal(failed.status, 57, failed.stderr);
+    const failedCalls = readFileSync(state.log, "utf8");
+    const order = [
+      "<stop> <--timeout> <210> <gateway>",
+      "pg_create_restore_point('synveda.ceremony')",
+      "<run> <--rm> <--no-deps> <kms-rewrap>",
+      "<--start-fast> <--no-expire-auto> <--type=full> <backup>",
+    ].map((marker) => failedCalls.indexOf(marker));
+    assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), failedCalls);
+    assert.equal(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), replacementKey);
+    assert.equal(readFileSync(join(state.secrets, "synveda_kms_key_ref"), "utf8"), "local:replacement-1\n");
+    const record = JSON.parse(readFileSync(join(dirname(state.secrets), "pitr-ceremony.json"), "utf8"));
+    assert.equal(record.replacement_kek_ref, "local:replacement-1");
+    assert.equal(record.replacement_kek_sha256, createHash("sha256").update(replacementKey.trim()).digest("hex"));
+    assert.ok(!JSON.stringify(record).includes(replacementKey.trim()), "the record never holds the key");
+    assert.equal(run(state, "down", inputs.environment).status, 0);
+    const otherCustodian = replace("gen-2", { SYNVEDA_RECOVERY_CUSTODIAN: "ops-escrow-2" });
+    assert.equal(otherCustodian.status, 64, otherCustodian.stderr);
+    assert.match(otherCustodian.stderr, new RegExp(`rerun it with SYNVEDA_RECOVERY_CUSTODIAN=${record.custodian}`));
+    const withoutReplacement = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
+    assert.equal(withoutReplacement.status, 64, withoutReplacement.stderr);
+    assert.match(withoutReplacement.stderr, /the open ceremony replaces the KEK; rerun it with the same replacement/);
+
+    writeFileSync(state.log, "");
+    const finished = replace("gen-2");
+    assert.equal(finished.status, 0, finished.stderr);
+    const rerun = readFileSync(state.log, "utf8");
+    assert.doesNotMatch(rerun, /<kms-rewrap>|pg_create_restore_point/, "an installed replacement means the rewrap finished");
+    assert.match(rerun, /<backup>/);
+    const binding = JSON.parse(readFileSync(join(inputs.custody, "gen-2", "binding.json"), "utf8"));
+    assert.deepEqual(binding.database.kek_refs, ["local:replacement-1"]);
+    assert.equal(binding.ceremony_lsn, record.ceremony_lsn);
+    assert.equal(run(state, "up", inputs.environment).status, 0);
+    assert.equal(run(state, "pitr-backup", inputs.environment).status, 0);
+    assert.doesNotMatch(`${failed.stdout}${failed.stderr}${finished.stdout}${finished.stderr}${failedCalls}${rerun}`,
+      new RegExp(`${replacementKey.trim()}|${installedKey.trim()}`));
+
+    // Uninterrupted, the ceremony recreates the writers that load the KEK.
+    writeFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_FILE, `${"b".repeat(64)}\n`, { mode: 0o600 });
+    writeFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE, "local:replacement-2\n", { mode: 0o600 });
+    writeFileSync(state.log, "");
+    const uninterrupted = replace("gen-3");
+    assert.equal(uninterrupted.status, 0, uninterrupted.stderr);
+    const calls = readFileSync(state.log, "utf8");
+    const rewrap = calls.indexOf("<run> <--rm> <--no-deps> <kms-rewrap>");
+    assert.ok(rewrap > calls.indexOf("pg_create_restore_point('synveda.ceremony')"), calls);
+    assert.ok(calls.indexOf("<--force-recreate> <keycloak> <keycloak-realm-convergence> <worker> <gateway>") > rewrap, calls);
+    assert.match(calls, /compose\.kms-rewrap\.yaml/);
+    assert.ok(!existsSync(join(dirname(state.secrets), "pitr-ceremony.json")));
   } finally {
     rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });
@@ -1893,6 +2046,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
   const source = fixture();
   const target = fixture();
   const caTarget = fixture();
+  const plain = fixture();
   try {
     preparePitrProject(source);
     const inputs = pitrInputs(source);
@@ -1975,16 +2129,45 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
       writeFileSync(join(retiring, name), value, { mode: 0o600 });
       chmodSync(join(retiring, name), 0o600);
     }
-    const rewrap = render(source, "kek-rewrap", {
+    // A PITR source refuses kek-rewrap, so the standalone shape renders apart.
+    assert.equal(run(plain, "up").status, 0);
+    const standalone = render(plain, "kek-rewrap", {
       SYNVEDA_KMS_PREVIOUS_KEY_FILE: join(retiring, "kms_key"),
       SYNVEDA_KMS_PREVIOUS_KEY_REF_FILE: join(retiring, "kms_key_ref"),
-    }).services["kms-rewrap"];
+    });
+    const rewrap = standalone.services["kms-rewrap"];
     assert.deepEqual(rewrap.command, ["kms", "rewrap"]);
     assert.deepEqual(sources(rewrap), [
-      "previous_kms_key", "previous_kms_key_ref", "synveda_gateway_database_url",
-      "synveda_kms_key", "synveda_kms_key_ref",
+      "previous_kms_key", "previous_kms_key_ref", "replacement_kms_key", "replacement_kms_key_ref",
+      "synveda_gateway_database_url",
     ]);
     assert.deepEqual(Object.keys(rewrap.networks), ["synveda-data"]);
+    const rewrapSecrets = (rendered) => Object.fromEntries(
+      ["previous_kms_key", "replacement_kms_key"].map((name) => [name, rendered.secrets[name].file]),
+    );
+    assert.deepEqual(rewrapSecrets(standalone), {
+      previous_kms_key: join(retiring, "kms_key"), replacement_kms_key: join(plain.secrets, "synveda_kms_key"),
+    });
+
+    // Inside a seal ceremony the installed KEK is the one retired.
+    const replacing = join(source.scratch, "render-replacement");
+    privateDirectoryForLifecycleTest(replacing);
+    for (const [name, value] of [["kms_key", `${"8".repeat(64)}\n`], ["kms_key_ref", "local:render-replacement\n"]]) {
+      writeFileSync(join(replacing, name), value, { mode: 0o600 });
+      chmodSync(join(replacing, name), 0o600);
+    }
+    const ceremony = render(source, "pitr-seal", {
+      ...inputs.environment,
+      SYNVEDA_CUSTODY_GENERATION: "render-2",
+      SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(replacing, "kms_key"),
+      SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE: join(replacing, "kms_key_ref"),
+    });
+    assert.deepEqual(sources(ceremony.services["kms-rewrap"]), sources(rewrap));
+    const ceremonySecrets = rewrapSecrets(ceremony);
+    assert.equal(ceremonySecrets.previous_kms_key, join(source.secrets, "synveda_kms_key"));
+    // The rewrap mounts the run's private copy, never the operator's file.
+    assert.match(ceremonySecrets.replacement_kms_key, /\/synveda-pitr\.[^/]+\/replacement-kek\/synveda_kms_key$/);
+    assert.deepEqual(sources(ceremony.services["recovery-custody-seal"]), ["recovery_custody_key"]);
 
     const tenant = "0198f7c4-1c55-7a52-b7c1-6c1f0e2a7d10";
     const lifecycle = render(source, "tenant", {}, ["inventory", "--tenant", tenant]);
@@ -2016,6 +2199,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     }
   } finally {
     rmSync(caTarget.scratch, { recursive: true, force: true });
+    rmSync(plain.scratch, { recursive: true, force: true });
     rmSync(target.scratch, { recursive: true, force: true });
     rmSync(source.scratch, { recursive: true, force: true });
   }
@@ -3023,15 +3207,20 @@ test("down retains data and reset requires exact confirmation", () => {
     assert.equal(existsSync(state.secrets), true);
     assert.equal(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), secret);
 
+    // Reset removes the cluster an open ceremony's position belongs to.
+    const ceremony = join(dirname(state.secrets), "pitr-ceremony.json");
+    writeFileSync(ceremony, "{}\n", { mode: 0o600 });
     const refused = run(state, "reset", { SYNVEDA_FAKE_VOLUME_MODE: "exact" });
     assert.equal(refused.status, 64);
     assert.match(refused.stderr, new RegExp(`SYNVEDA_CONFIRM_RESET=${state.project}`));
+    assert.ok(existsSync(ceremony), "a refused reset keeps the ceremony record");
 
     const reset = run(state, "reset", {
       SYNVEDA_FAKE_VOLUME_MODE: "exact",
       SYNVEDA_CONFIRM_RESET: state.project,
     });
     assert.equal(reset.status, 0, reset.stderr);
+    assert.ok(!existsSync(ceremony));
     assert.equal(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), secret);
     assert.equal(readFileSync(state.issuer, "utf8"), issuer);
     const calls = readFileSync(state.log, "utf8");

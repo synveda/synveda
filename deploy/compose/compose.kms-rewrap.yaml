@@ -1,6 +1,8 @@
-# Rewrap every stored data-key generation under the replacement KEK
-# already installed in the project secrets. The retiring KEK comes from the
-# custodian's files and is mounted only into this one-shot.
+# Rewrap every stored data-key generation from the retiring KEK to its
+# replacement. Standalone, the replacement is already installed in the project
+# secrets and the retiring KEK comes from the custodian's files; inside a PITR
+# seal ceremony the retiring KEK is the installed one and the replacement is
+# installed only after this one-shot succeeds. Both pairs reach only it.
 x-synveda-rewrap-proxy-closure: &synveda-rewrap-proxy-closure
   HTTP_PROXY: ""
   http_proxy: ""
@@ -44,9 +46,9 @@ services:
     secrets:
       - source: synveda_gateway_database_url
         target: database_url
-      - source: synveda_kms_key
+      - source: replacement_kms_key
         target: kms_key
-      - source: synveda_kms_key_ref
+      - source: replacement_kms_key_ref
         target: kms_key_ref
       - source: previous_kms_key
         target: previous_kms_key
@@ -61,6 +63,10 @@ services:
       synveda-data: {}
 
 secrets:
+  replacement_kms_key:
+    file: ${SYNVEDA_KMS_REPLACEMENT_KEY_FILE:?set SYNVEDA_KMS_REPLACEMENT_KEY_FILE}
+  replacement_kms_key_ref:
+    file: ${SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE:?set SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE}
   previous_kms_key:
     file: ${SYNVEDA_KMS_PREVIOUS_KEY_FILE:?set SYNVEDA_KMS_PREVIOUS_KEY_FILE}
   previous_kms_key_ref:
