@@ -152,8 +152,11 @@ test("only a darwin-arm64 leg that never received a runner may leave the CLI cal
   cancelledRun.cli.result = "cancelled";
   assert.ok(ciResult(cancelledRun, legs({ "darwin-arm64": unassigned })).length, "only GitHub's abandoned result is excused");
   const otherFailure = evidence();
+  otherFailure.cli.result = "abandoned";
   otherFailure["build-test"].result = "failure";
-  assert.ok(ciResult(otherFailure, legs({ "darwin-arm64": unassigned })).length, "only the CLI call is excused");
+  assert.deepEqual(ciResult(otherFailure, legs({ "darwin-arm64": unassigned })), [
+    "build-test: required=true, result=failure",
+  ], "only the CLI call is excused");
 });
 test("an intentionally failing required test produces a nonzero CI Result", () => {
   const dir = mkdtempSync(join(tmpdir(), "synveda-ci-failure-"));
