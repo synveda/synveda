@@ -247,25 +247,33 @@ async fn bounded_history(
     Ok(rows)
 }
 
-/// The references generation one may have been provisioned under: `current`,
-/// then, walking `rewraps` (retiring, replacement) newest first, the retiring
-/// reference of each rewrap onto the reference reached so far. A reference
-/// may recur, as when keys return to an earlier KEK.
+/// The references generation one has held: `current`, then, walking `rewraps`
+/// (retiring, replacement) newest first while they connect, each replacement
+/// and the oldest connected rewrap's retiring reference. A rewrap refuses any
+/// generation on a third reference and moves every one on its retiring
+/// reference, so after it generation one sat on its replacement and before it
+/// on either of its two references.
 fn kek_ref_lineage<'a>(current: &'a str, rewraps: &[(&'a str, &'a str)]) -> Vec<&'a str> {
     let mut lineage = vec![current];
-    let mut reached = current;
+    let mut held_before = [current, current];
+    let mut oldest_retiring = None;
     for &(retiring, replacement) in rewraps.iter().rev() {
-        if replacement == reached {
-            lineage.push(retiring);
-            reached = retiring;
+        if !held_before.contains(&replacement) {
+            break;
         }
+        if !lineage.contains(&replacement) {
+            lineage.push(replacement);
+        }
+        held_before = [retiring, replacement];
+        oldest_retiring = Some(retiring);
+    }
+    if let Some(retiring) = oldest_retiring.filter(|retiring| !lineage.contains(retiring)) {
+        lineage.push(retiring);
     }
     lineage
 }
 
-/// The tenant's recorded rewraps, oldest first. Each event covers all the
-/// tenant's generations, so a rewrap that left generation one in place still
-/// extends the lineage; such a tenant already fails custody verification.
+/// The tenant's recorded rewraps, oldest first.
 async fn recorded_rewraps(
     conn: &mut PgConnection,
     tenant: TenantId,
@@ -1076,9 +1084,38 @@ mod lineage_tests {
             ("local:b", "local:c"),
             ("local:c", "local:b"),
         ];
-        assert!(kek_ref_lineage("local:b", &returned).contains(&"local:a"));
+        assert_eq!(
+            kek_ref_lineage("local:b", &returned),
+            ["local:b", "local:c", "local:a"]
+        );
         let rolled_back = [("local:a", "local:b"), ("local:b", "local:a")];
-        assert!(kek_ref_lineage("local:a", &rolled_back).contains(&"local:b"));
+        assert_eq!(
+            kek_ref_lineage("local:a", &rolled_back),
+            ["local:a", "local:b"]
+        );
+    }
+
+    #[test]
+    fn a_rewrap_that_found_generation_one_on_its_replacement_keeps_the_older_references() {
+        // Generation one went A to B; a later generation under C then joined it on B.
+        let mixed = [("local:a", "local:b"), ("local:c", "local:b")];
+        assert_eq!(kek_ref_lineage("local:b", &mixed), ["local:b", "local:a"]);
+        // The other order: generation one went C to B, and A only ever held a later one.
+        let reversed = [("local:c", "local:b"), ("local:a", "local:b")];
+        assert_eq!(
+            kek_ref_lineage("local:b", &reversed),
+            ["local:b", "local:c"]
+        );
+    }
+
+    #[test]
+    fn a_rewrap_that_does_not_connect_ends_the_walk() {
+        let broken = [
+            ("local:a", "local:b"),
+            ("local:x", "local:y"),
+            ("local:b", "local:c"),
+        ];
+        assert_eq!(kek_ref_lineage("local:c", &broken), ["local:c", "local:b"]);
     }
 
     #[test]
