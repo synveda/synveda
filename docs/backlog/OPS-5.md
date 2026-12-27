@@ -247,10 +247,17 @@ and full `verify`.
   sealed gen-3 at `0/3C0000C8`, bound `20261227-115157F` and recreated the
   writers in 4 minutes from start to writers running. Disposable drills
   passed with repository verify: gen-1 to `name:before-kek` (288 s), gen-2
-  to `name:after-kek` (285 s) and gen-3 at latest (283 s). This ran on the
-  branch before the custody root joined the record and before the resolved
-  KEK paths were written back; those changes are covered by planner and
-  lifecycle tests.
+  to `name:after-kek` (285 s) and gen-3 at latest (283 s).
+- Live (2026-12-27, a4seal, final tree): a gen-4 ceremony to
+  `local:a4seal-kek-4`, with the bucket stopped after the install, failed
+  at its backup (49) and kept a record holding the replacement's reference
+  and SHA-256, the images, the custodian and the custody root, never the
+  key. `down` took the lock over; `compose-up` then refused at the fence
+  (78); a rerun with another custodian refused (64) naming the recorded
+  value; the rerun with the opened inputs skipped the rewrap, bound
+  `20261227-122336F` at `0/47000090` and closed the record, and
+  `compose-up` converged. Drills passed with repository verify: gen-3 to
+  `name:before-kek4` (277 s) and gen-4 at latest (278 s).
 
 ### Evidence
 
