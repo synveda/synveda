@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { requiredJobs } from "./ci-result.mjs";
+import { cliTargets, requiredJobs } from "./ci-result.mjs";
 import { sbomGenerator } from "./rust-image-sbom.mjs";
 
 const read = (path) =>
@@ -231,14 +231,7 @@ export function releaseWorkflowFindings(source, shared = workflowSources()) {
     require(!/secrets\.|packages: write|contents: write|docker\/login-action|secrets: inherit/.test(
       text,
     ), "candidate validation must not receive publishing privileges");
-  for (const target of [
-    "darwin-arm64",
-    "darwin-x86_64",
-    "linux-arm64",
-    "linux-x86_64",
-    "windows-arm64",
-    "windows-x86_64",
-  ])
+  for (const target of cliTargets)
     require(shared.cli.includes(
       `target: ${target}\n`,
     ), `missing native client target: ${target}`);
@@ -483,6 +476,11 @@ export function ciWorkflowFindings(source) {
     errors.push(
       "CI Result must run even after failure and inspect actual results",
     );
+  if (
+    !result.includes("    permissions:\n      contents: read\n      actions: read\n") ||
+    !/^ +GH_TOKEN: \$\{\{ github\.token \}\}$/m.test(result) || /: write/.test(result)
+  )
+    errors.push("CI Result must read this run's CLI legs with a read-only token");
   for (const [name, stage] of Object.entries(requiredJobs))
     if (
       !jobBlock(source, name).includes(

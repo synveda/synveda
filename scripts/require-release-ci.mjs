@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { githubApi, runJobs } from "./github-api.mjs";
 
 export function validatedRun(runs, repository, source) {
   const matching = runs
@@ -39,20 +40,11 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   assert.match(repository ?? "", /^[\w.-]+\/[\w.-]+$/);
   assert.match(source ?? "", /^[a-f0-9]{40}$/);
   execFileSync("git", ["merge-base", "--is-ancestor", source, "origin/main"]);
-  const api = (endpoint) =>
-    JSON.parse(
-      execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], {
-        encoding: "utf8",
-        timeout: 60000,
-      }),
-    );
-  const runs = api(
+  const runs = githubApi(
     `repos/${repository}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${source}&per_page=100`,
   ).flatMap((page) => page.workflow_runs);
   const run = validatedRun(runs, repository, source);
-  const jobs = api(
-    `repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
-  ).flatMap((page) => page.jobs);
+  const jobs = runJobs(repository, run.id);
   requireResult(jobs);
   const evidence = `Validated source ${source}: ${run.html_url}\n`;
   console.log(evidence);
