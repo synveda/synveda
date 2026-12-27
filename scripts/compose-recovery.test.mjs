@@ -389,9 +389,8 @@ test("recovery Compose services are private, one-shot, least-mounted and depende
   assert.match(postgres, /COPY --chmod=0555 deploy\/compose\/postgres\/synveda-logical-backup/);
   assert.match(postgres, /COPY --chmod=0555 deploy\/compose\/postgres\/synveda-logical-restore/);
   for (const marker of [
-    "install_recovered_secret synveda_kms_key",
-    "install_recovered_secret synveda_kms_key_ref",
-    "install_recovered_secret keycloak_convergence_admin_password",
+    "for recovered_entry in synveda_kms_key synveda_kms_key_ref keycloak_convergence_admin_password; do",
+    'install_project_secret "$recovered_entry" "$recovery_secrets_dir/$recovered_entry"',
     "stop --timeout 210 gateway worker keycloak-realm-convergence keycloak",
     "run --rm --no-deps database-backup",
     "run --rm --no-deps database-restore",

@@ -16,9 +16,10 @@ custodian key on the isolated restore host. Decisions 2 and 4 cannot run on
 that schedule. Every backup seals its own bundle with the custodian key, and
 nothing expires without an operator. This amendment replaces both decisions
 for scheduled operation. Decisions 2, 3 and 7 are implemented. Decision 1 is
-implemented except that an entry changes before `pitr-seal` rather than
-inside its writer stop, and a cipher passphrase change does not yet start a
-new repository path. Window expiry (4) is implemented on the current
+implemented for the KEK, which now changes inside the seal's writer stop. A
+cipher passphrase change does not yet start a new repository path, and
+database and convergence credentials still change before the seal (see the
+second set of 2026-12-26 notes). Window expiry (4) is implemented on the current
 repository path; removing a superseded path is not. Object lock (5) is not
 implemented. None of it counts as evidence until the object-lock rehearsal
 and the live drill pass.
@@ -225,6 +226,34 @@ Implementation notes (2026-12-26):
   script, since make reports every failure as 2. Neither keeps the project lock, so
   scheduled backups continue.
 
+Implementation notes (2026-12-26, ceremonies):
+- `pitr-seal`, given a replacement KEK pair, replaces the KEK inside its
+  writer stop. After the restore point it runs `synveda kms rewrap` with the
+  installed KEK as the retiring one, then installs the replacement into the
+  project secrets, key before reference, so an installed key shows that the
+  rewrap finished. Before the stop it refuses unless the newest generation
+  escrowed the installed KEK unchanged and the database names only that
+  KEK's reference, so every point before the ceremony keeps a generation
+  that opens it. Writers are recreated so they load the new KEK. Standalone
+  `kek-rewrap` refuses while PITR is enabled or the project keeps a
+  `pgbackrest.conf`.
+- Right after the restore point, the ceremony writes `pitr-ceremony.json`
+  beside `pgbackrest.conf` durably, with the generation, the position and
+  the replacement's reference. While it exists, only `config`, `down`,
+  `reset` and `pitr-seal` run, besides the host commands, which start no
+  containers. A rerun of `pitr-seal` with the same generation starts
+  PostgreSQL alone and finishes from the recorded position. It keeps a backup that started after the position and a
+  generation published with that position, and binds the backup again
+  (pgBackRest annotations are idempotent). It closes the record and leaves
+  the writers for `compose-up`. So the first backup bound to a generation is
+  always the ceremony's own. The earlier recovery, `up` then `pitr-backup`,
+  resumed writes before any backup was bound. `reset` removes the record with
+  its cluster.
+- The owner decided on 2026-12-26 that the ceremony changes only the KEK and
+  the cipher passphrase. No command rotates database or convergence
+  credentials; they change before the seal, and the consequence below about
+  changes made outside the ceremony applies to them.
+
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal
   within about 24 days: up to 22 days until the next expiry, then up to two
@@ -234,8 +263,9 @@ Consequences:
   after any restore.
 - The seal ceremony's writer stop lengthens the yearly KEK replacement's
   outage by the bound backup's duration and extends it to sign-in.
-- A change to an escrowed entry made outside the ceremony stops scheduled
-  backups and marks and raises an alert. Instants from that change to the
+- A change to an escrowed entry made outside the ceremony, which today means
+  a database or convergence credential, stops scheduled backups and marks
+  and raises an alert. Instants from that change to the
   next ceremony hold product and identity commits and can never be restored,
   so the RPO does not hold for them.
 - Anyone who compromises the restore host and has read access to the bucket

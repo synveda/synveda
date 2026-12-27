@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { parsePgbackrestConfig } from "../deploy/compose/scripts/check-pgbackrest-config.mjs";
 import {
+  CEREMONY_FORMAT,
   CUSTODY_ENTRIES,
   DRILL_FORMAT,
   MARK_FORMAT,
@@ -20,6 +21,7 @@ import {
   bindingFacts,
   bindingMac,
   buildGenerationHeader,
+  ceremonyBackupTaken,
   entryDigest,
   generationName,
   listedSegments,
@@ -28,8 +30,10 @@ import {
   parseMetadata,
   plan,
   requireBinding,
+  requireCeremonyResume,
   requireContiguous,
   requireCurrentGeneration,
+  requireKekReplacement,
   requireMarkable,
   requireNewGeneration,
   requireStagedConfig,
@@ -43,6 +47,7 @@ import {
   segment,
   selectBackup,
   serialize,
+  validateCeremonyRecord,
   validateDrillRecord,
   validateGenerationHeader,
   validateOpenedEntries,
@@ -332,10 +337,90 @@ test("a binding verifies only with its own facts, backup and KEK", () => {
 });
 
 test("the new backup is the single unbound full backup since the recorded position", () => {
-  assert.equal(newBackup(parseInfo(infoText([B1, B2])), "0/5000000").label, B2.label);
-  refusal(() => newBackup(parseInfo(infoText([B1])), "0/5000000"), /could not be identified/);
-  refusal(() => newBackup(parseInfo(infoText([B1, B2, B3])), "0/5000000"), /could not be identified/);
-  refusal(() => newBackup(parseInfo(infoText([B1, B3])), "0/7000000"), /could not be identified/);
+  assert.equal(newBackup(parseInfo(infoText([B1, B2])), "0/5000000", GEN_1.name).label, B2.label);
+  refusal(() => newBackup(parseInfo(infoText([B1])), "0/5000000", GEN_1.name), /could not be identified/);
+  refusal(() => newBackup(parseInfo(infoText([B1, B2, B3])), "0/5000000", GEN_1.name), /could not be identified/);
+  refusal(() => newBackup(parseInfo(infoText([B1, B3])), "0/7000000", GEN_2.name), /could not be identified/);
+  // A rerun ceremony binds again the backup its generation already holds.
+  assert.equal(newBackup(parseInfo(infoText([B1, B3])), "0/7000000", GEN_1.name).label, B3.label);
+});
+
+test("a ceremony keeps the backup it took after its position, and only one", () => {
+  assert.equal(ceremonyBackupTaken(parseInfo(infoText([B1, B2])), "0/7000000"), false);
+  assert.equal(ceremonyBackupTaken(parseInfo(infoText([B1, B2, B3])), "0/7000000"), true);
+  assert.equal(ceremonyBackupTaken(parseInfo(infoText([B1, B2])), "0/6000028"), true);
+  refusal(() => ceremonyBackupTaken(parseInfo(infoText([B1, B2, B3])), "0/5000000"), /more than one backup started after the ceremony position/);
+});
+
+const REPLACEMENT = { synveda_kms_key: `${"a".repeat(64)}\n`, synveda_kms_key_ref: "local:ops6\n" };
+
+test("a KEK ceremony retires only the KEK the newest generation escrowed", () => {
+  const replacing = { generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, repository: REPOSITORY, replacement: REPLACEMENT };
+  const sealed = requireKekReplacement(replacing);
+  assert.deepEqual(sealed, { ...GEN_2_ENTRIES, ...REPLACEMENT });
+  assert.deepEqual(Object.keys(sealed), CUSTODY_ENTRIES);
+  assert.doesNotThrow(() => requireNewGeneration([GEN_1, GEN_2], { generation: "gen-3", entry_digest: entryDigest(sealed), repository: REPOSITORY }));
+  refusal(() => requireKekReplacement({ ...replacing, generations: [] }), /seal a generation for the installed KEK before a ceremony replaces it/);
+  refusal(() => requireKekReplacement({ ...replacing, entries: entries() }), /changed after custody generation gen-2 was sealed/);
+  refusal(() => requireKekReplacement({ ...replacing, repository: { ...REPOSITORY, path: "/elsewhere" } }), /repository changed after custody generation gen-2/);
+  for (const name of Object.keys(REPLACEMENT)) {
+    refusal(
+      () => requireKekReplacement({ ...replacing, replacement: { ...REPLACEMENT, [name]: GEN_2_ENTRIES[name] } }),
+      /must both differ from the installed ones/, undefined, name,
+    );
+  }
+});
+
+function ceremony(overrides = {}) {
+  return {
+    format: CEREMONY_FORMAT, source_project: PROJECT, generation: "gen-3", ceremony_lsn: "0/A000090",
+    replacement_kek_ref: "local:ops6", opened_at: "2026-12-26T10:00:00Z", ...overrides,
+  };
+}
+
+test("a ceremony record names one project, generation, position and KEK replacement", () => {
+  assert.deepEqual(validateCeremonyRecord(ceremony()), ceremony());
+  assert.deepEqual(validateCeremonyRecord(ceremony({ replacement_kek_ref: null })), ceremony({ replacement_kek_ref: null }));
+  for (const [label, record] of [
+    ["format", ceremony({ format: "synveda-pitr-ceremony-v0" })],
+    ["project", ceremony({ source_project: "elsewhere" })],
+    ["generation", ceremony({ generation: "Gen 3" })],
+    ["position", ceremony({ ceremony_lsn: "0/XYZ" })],
+    ["reference", ceremony({ replacement_kek_ref: "ops6" })],
+    ["time", ceremony({ opened_at: "2026-12-26 10:00:00" })],
+    ["extra key", { ...ceremony(), backup_label: "20261226-100000F" }],
+  ]) {
+    assert.throws(() => validateCeremonyRecord(record), Refused, label);
+  }
+});
+
+test("a rerun finishes the open ceremony only with its generation and KEK replacement", () => {
+  const resume = {
+    project: PROJECT, generation: "gen-3", generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, replacement: REPLACEMENT,
+  };
+  assert.equal(requireCeremonyResume(ceremony(), resume), "0/A000090");
+  // Installed before the failure: the key and reference are the replacement.
+  assert.equal(requireCeremonyResume(ceremony(), { ...resume, entries: { ...GEN_2_ENTRIES, ...REPLACEMENT } }), "0/A000090");
+  assert.equal(
+    requireCeremonyResume(ceremony({ replacement_kek_ref: null }), { ...resume, replacement: undefined }),
+    "0/A000090",
+  );
+  refusal(() => requireCeremonyResume(ceremony(), { ...resume, project: "synveda-development-acceptance-other" }), /belongs to another source project/);
+  refusal(() => requireCeremonyResume(ceremony(), { ...resume, generation: "gen-4" }), /seals custody generation gen-3; rerun pitr-seal with that generation/, 64);
+  refusal(() => requireCeremonyResume(ceremony(), { ...resume, replacement: undefined }), /replaces the KEK; rerun it with the same replacement/, 64);
+  refusal(
+    () => requireCeremonyResume(ceremony(), { ...resume, replacement: { ...REPLACEMENT, synveda_kms_key_ref: "local:ops7\n" } }),
+    /replaces the KEK; rerun it with the same replacement/, 64,
+  );
+  refusal(() => requireCeremonyResume(ceremony({ replacement_kek_ref: null }), resume), /replaces no KEK/, 64);
+  refusal(
+    () => requireCeremonyResume(ceremony(), { ...resume, entries: { ...GEN_2_ENTRIES, synveda_kms_key_ref: REPLACEMENT.synveda_kms_key_ref } }),
+    /installed KEK reference names the replacement but the installed KEK differs/,
+  );
+  const sealed = generation({ name: "gen-3", ceremonyLsn: "0/A000090", values: GEN_2_ENTRIES });
+  assert.equal(requireCeremonyResume(ceremony(), { ...resume, generations: [GEN_1, GEN_2, sealed] }), "0/A000090");
+  const other = generation({ name: "gen-3", ceremonyLsn: "0/B000090", values: GEN_2_ENTRIES });
+  refusal(() => requireCeremonyResume(ceremony(), { ...resume, generations: [GEN_1, GEN_2, other] }), /gen-3 was sealed by another ceremony/);
 });
 
 test("a mark needs the newest generation's entries and a backup bound to it", () => {
