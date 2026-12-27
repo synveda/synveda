@@ -687,18 +687,26 @@ read it, and a restore host needs every generation's `binding.json`.
 From its restore point until its backup is bound, the ceremony is recorded in
 `pitr-ceremony.json` beside `pgbackrest.conf`. While that file exists, every
 lifecycle action except `config`, `down`, `reset` and `pitr-seal` refuses
-(the host commands never start containers), so nothing starts the writers. A seal that fails after
-the writer stop also keeps the project lock. After a definite Docker failure,
-`down` reports that it takes the lock over; otherwise follow the
-retained-lock steps under
+(the host commands never start containers), so nothing starts the writers. A
+seal that fails after the writer stop also keeps the project lock. After a
+definite Docker failure, `down` reports that it takes the lock over;
+otherwise follow the retained-lock steps under
 [Logical backup and isolated restore](#logical-backup-and-isolated-restore).
-Then run `make compose-pitr-seal` again with the same generation and, if the
-ceremony replaces the KEK, the same replacement files. The rerun starts
-PostgreSQL alone and keeps the recorded position and whatever the failed run
-completed (the rewrap, the backup, the published generation). It finishes
-the rest, closes the record and leaves the writers stopped: run
-`make compose-up`. `reset` removes the record along with the cluster its
-position belongs to.
+While `pitr-ceremony.json` exists, run `make compose-pitr-seal` again with
+the inputs the ceremony opened with: the same generation, custodian,
+custody root and images and, if it replaces the KEK, the same replacement
+files; a refusal names the variable and its recorded value. The record
+holds the replacement's reference and a SHA-256 of its key, never the key.
+The rerun starts PostgreSQL alone and keeps the recorded position and
+whatever the failed run completed (the rewrap, the backup, the published
+generation). It finishes the rest, closes the record and leaves the writers
+stopped: run `make compose-up`. Once the record is gone the generation is
+bound; if only the writer restart failed, free the lock the same way and run
+`make compose-up`, since a second `pitr-seal` with that generation refuses.
+`reset` removes the record along with the cluster its position belongs to.
+Within one run the seal works from a private copy of the replacement files,
+so changing them during the ceremony cannot split the rewrap from the
+install.
 
 ### Scheduled base backups
 

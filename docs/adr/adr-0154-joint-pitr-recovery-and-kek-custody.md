@@ -233,26 +233,34 @@ Implementation notes (2026-12-26, ceremonies):
   project secrets, key before reference, so an installed key shows that the
   rewrap finished. Before the stop it refuses unless the newest generation
   escrowed the installed KEK unchanged and the database names only that
-  KEK's reference, so every point before the ceremony keeps a generation
-  that opens it. Writers are recreated so they load the new KEK. Standalone
+  KEK's reference, so the retiring KEK stays escrowed in a generation. That
+  does not repair an earlier unrestorable interval left by a credential
+  changed before a seal (see the consequences below). Within one run the
+  seal works from a private copy of the replacement files. Writers are
+  recreated so they load the new KEK. Standalone
   `kek-rewrap` refuses while PITR is enabled or the project keeps a
   `pgbackrest.conf`.
 - Right after the restore point, the ceremony writes `pitr-ceremony.json`
-  beside `pgbackrest.conf` durably, with the generation, the position and
-  the replacement's reference. While it exists, only `config`, `down`,
+  beside `pgbackrest.conf` durably, with the generation, the position, the
+  replacement's reference and a SHA-256 of its key, the PostgreSQL and
+  product images, the custodian and the custody root. While it exists, only `config`, `down`,
   `reset` and `pitr-seal` run, besides the host commands, which start no
-  containers. A rerun of `pitr-seal` with the same generation starts
-  PostgreSQL alone and finishes from the recorded position. It keeps a backup that started after the position and a
-  generation published with that position, and binds the backup again
+  containers. A rerun of `pitr-seal` must present those same inputs; it
+  starts PostgreSQL alone and finishes from the recorded position. It keeps
+  a backup that started after the position and a generation published with
+  that position, and binds the backup again
   (pgBackRest annotations are idempotent). It closes the record and leaves
   the writers for `compose-up`. So the first backup bound to a generation is
   always the ceremony's own. The earlier recovery, `up` then `pitr-backup`,
   resumed writes before any backup was bound. `reset` removes the record with
   its cluster.
 - The owner decided on 2026-12-26 that the ceremony changes only the KEK and
-  the cipher passphrase. No command rotates database or convergence
-  credentials; they change before the seal, and the consequence below about
-  changes made outside the ceremony applies to them.
+  the cipher passphrase. Only the KEK change is implemented: the ceremony
+  still reads the passphrase from the existing configuration, and the switch
+  to a new repository path is deferred to the next change. No command
+  rotates database or convergence credentials; they change before the seal,
+  and the consequence below about changes made outside the ceremony applies
+  to them.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal

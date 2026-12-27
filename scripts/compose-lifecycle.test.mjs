@@ -1510,6 +1510,18 @@ test("a KEK replacement runs inside the seal ceremony, installs the KEK after it
     assert.match(sameRef.stderr, /must both differ from the installed ones/);
     const inRepository = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(state.secrets, "synveda_kms_key") });
     assert.equal(inRepository.status, 78, inRepository.stderr);
+    const linkedSecrets = join(state.scratch, "linked-secrets");
+    symlinkSync(state.secrets, linkedSecrets);
+    const throughLink = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(linkedSecrets, "synveda_kms_key") });
+    assert.equal(throughLink.status, 78, throughLink.stderr);
+    assert.match(throughLink.stderr, /held apart from the project secrets/, "a symlinked parent resolves before the checks");
+    const inCustody = join(inputs.custody, "replacement_kms_key");
+    copyFileSync(replacement.SYNVEDA_KMS_REPLACEMENT_KEY_FILE, inCustody);
+    chmodSync(inCustody, 0o600);
+    const custodyHeld = replace("gen-2", { SYNVEDA_KMS_REPLACEMENT_KEY_FILE: inCustody });
+    assert.equal(custodyHeld.status, 78, custodyHeld.stderr);
+    assert.match(custodyHeld.stderr, /held apart from the custody root/);
+    rmSync(inCustody);
     assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>|<kms-rewrap>/, "a refused replacement never stops writers");
 
     // The backup fails after the rewrap and install: the rerun keeps both.
@@ -1528,7 +1540,12 @@ test("a KEK replacement runs inside the seal ceremony, installs the KEK after it
     assert.equal(readFileSync(join(state.secrets, "synveda_kms_key_ref"), "utf8"), "local:replacement-1\n");
     const record = JSON.parse(readFileSync(join(dirname(state.secrets), "pitr-ceremony.json"), "utf8"));
     assert.equal(record.replacement_kek_ref, "local:replacement-1");
+    assert.equal(record.replacement_kek_sha256, createHash("sha256").update(replacementKey.trim()).digest("hex"));
+    assert.ok(!JSON.stringify(record).includes(replacementKey.trim()), "the record never holds the key");
     assert.equal(run(state, "down", inputs.environment).status, 0);
+    const otherCustodian = replace("gen-2", { SYNVEDA_RECOVERY_CUSTODIAN: "ops-escrow-2" });
+    assert.equal(otherCustodian.status, 64, otherCustodian.stderr);
+    assert.match(otherCustodian.stderr, new RegExp(`rerun it with SYNVEDA_RECOVERY_CUSTODIAN=${record.custodian}`));
     const withoutReplacement = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
     assert.equal(withoutReplacement.status, 64, withoutReplacement.stderr);
     assert.match(withoutReplacement.stderr, /the open ceremony replaces the KEK; rerun it with the same replacement/);
@@ -2141,9 +2158,10 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
       SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE: join(replacing, "kms_key_ref"),
     });
     assert.deepEqual(sources(ceremony.services["kms-rewrap"]), sources(rewrap));
-    assert.deepEqual(rewrapSecrets(ceremony), {
-      previous_kms_key: join(source.secrets, "synveda_kms_key"), replacement_kms_key: join(replacing, "kms_key"),
-    });
+    const ceremonySecrets = rewrapSecrets(ceremony);
+    assert.equal(ceremonySecrets.previous_kms_key, join(source.secrets, "synveda_kms_key"));
+    // The rewrap mounts the run's private copy, never the operator's file.
+    assert.match(ceremonySecrets.replacement_kms_key, /\/synveda-pitr\.[^/]+\/replacement-kek\/synveda_kms_key$/);
     assert.deepEqual(sources(ceremony.services["recovery-custody-seal"]), ["recovery_custody_key"]);
 
     const tenant = "0198f7c4-1c55-7a52-b7c1-6c1f0e2a7d10";

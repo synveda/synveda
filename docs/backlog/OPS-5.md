@@ -216,7 +216,16 @@ and full `verify`.
   bound backup.
 - Owner decision (2026-12-26): the ceremony changes only the KEK and the
   cipher passphrase; database and convergence credentials keep "change, then
-  seal", with the documented unrestorable interval.
+  seal", with the documented unrestorable interval. Only the KEK change is
+  implemented here; the passphrase's new repository path is still to do.
+- A rerun must present the inputs the ceremony opened with (generation,
+  replacement KEK by reference and SHA-256, PostgreSQL and product images,
+  custodian, custody root), and one run works from a private copy of the
+  replacement files, resolved through symlinked parents and held apart from
+  the custody root.
+- Open (owner's call): a ceremony that fails the same way on every rerun,
+  for example `kms rewrap` above its 10,000 custody tenants, can be left only
+  by `reset`; nothing abandons a ceremony that has changed nothing yet.
 - Evidence: planner unit tests and fake-Docker lifecycle tests for the KEK
   ceremony, a failed backup and a failed binding followed by `down` and a
   rerun, the fence on `up`, `pitr-backup` and a different generation, and
@@ -229,8 +238,19 @@ and full `verify`.
   first (75). The next `compose-up` stopped at tenant convergence: after any
   KEK rewrap, standalone `kek-rewrap` included, the generation-1
   provisioning witness no longer matches the rewrapped `kek_ref`. That
-  defect predates the ceremony and is fixed separately; the drills of gen-1
-  before the ceremony and gen-2 at latest follow the fix.
+  defect predates the ceremony and is fixed separately (ADR-0064 amendment
+  4).
+- Live (2026-12-27, a4seal, with that fix): `compose-up` after the gen-2
+  rewrap converged, then a gen-2 backup and the `after-kek` mark. An
+  uninterrupted gen-3 ceremony replaced `local:a4seal-kek-2` with
+  `local:a4seal-kek-3` (one deployment and one tenant generation rewrapped),
+  sealed gen-3 at `0/3C0000C8`, bound `20261227-115157F` and recreated the
+  writers in 4 minutes from start to writers running. Disposable drills
+  passed with repository verify: gen-1 to `name:before-kek` (288 s), gen-2
+  to `name:after-kek` (285 s) and gen-3 at latest (283 s). This ran on the
+  branch before the custody root joined the record and before the resolved
+  KEK paths were written back; those changes are covered by planner and
+  lifecycle tests.
 
 ### Evidence
 

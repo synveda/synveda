@@ -508,37 +508,79 @@ export function requireKekReplacement({ generations, entries, repository, replac
 }
 
 export const CEREMONY_FORMAT = "synveda-pitr-ceremony-v1";
-const CEREMONY_KEYS = ["format", "source_project", "generation", "ceremony_lsn", "replacement_kek_ref", "opened_at"];
+const CEREMONY_KEYS = [
+  "format", "source_project", "generation", "ceremony_lsn", "replacement_kek_ref",
+  "replacement_kek_sha256", "postgres_image", "product_image", "custodian", "custody_root", "opened_at",
+];
+const ABSOLUTE_PATH = /^\/[^\n\0]*$/;
 
-// The record names the replacement by its reference alone; resume compares it.
+// The record names the replacement by reference and digest, never by key.
 const replacementKekRef = (replacement) => replacement?.synveda_kms_key_ref.trim() ?? null;
+const replacementKekDigest = (replacement) =>
+  replacement ? createHash("sha256").update(replacement.synveda_kms_key.trim()).digest("hex") : null;
 
 /** The record of a ceremony between its writer stop and its bound backup. */
 export function validateCeremonyRecord(record) {
   exactKeys(record, CEREMONY_KEYS, "ceremony record");
   requireGenerationName(record.source_project, record.generation);
   lsnValue(record.ceremony_lsn);
+  const replacing = record.replacement_kek_ref !== null;
   if (
     record.format !== CEREMONY_FORMAT || !isUtcSecond(record.opened_at) ||
-    !(record.replacement_kek_ref === null || KEK_REF.test(record.replacement_kek_ref))
+    !(replacing ? KEK_REF.test(record.replacement_kek_ref) && HEX64.test(record.replacement_kek_sha256 ?? "")
+      : record.replacement_kek_sha256 === null) ||
+    !IMAGE.test(record.postgres_image ?? "") || !IMAGE.test(record.product_image ?? "") ||
+    !CUSTODIAN.test(record.custodian ?? "") || !ABSOLUTE_PATH.test(record.custody_root ?? "")
   ) refuse("ceremony record was refused");
   return record;
 }
 
+// Inputs a rerun consumes again, by record key, planner argument and the
+// operator's variable.
+const CEREMONY_INPUTS = {
+  postgres_image: { argument: "postgres-image", variable: "SYNVEDA_POSTGRES_IMAGE" },
+  product_image: { argument: "product-image", variable: "SYNVEDA_PRODUCT_IMAGE" },
+  custodian: { argument: "custodian", variable: "SYNVEDA_RECOVERY_CUSTODIAN" },
+  custody_root: { argument: "custody-root", variable: "SYNVEDA_RECOVERY_SECRETS_ROOT" },
+};
+const CEREMONY_INPUT_ARGUMENTS = Object.values(CEREMONY_INPUTS).map(({ argument }) => argument);
+
+/**
+ * What a ceremony consumed when it opened, from its arguments and replacement
+ * pair; a rerun must present the same.
+ */
+export function ceremonyInputs(values, replacement) {
+  return {
+    replacement_kek_ref: replacementKekRef(replacement),
+    replacement_kek_sha256: replacementKekDigest(replacement),
+    ...Object.fromEntries(Object.entries(CEREMONY_INPUTS).map(([key, { argument }]) => [key, values[argument]])),
+  };
+}
+
 /**
  * Returns the open ceremony's position once a rerun names its generation and
- * its KEK replacement; a published generation must be the one it sealed.
+ * presents the inputs it opened with; a published generation must be the one
+ * it sealed.
  */
-export function requireCeremonyResume(record, { project, generation, generations, entries, replacement }) {
+export function requireCeremonyResume(record, { project, generation, generations, entries, replacement, opened }) {
   validateCeremonyRecord(record);
+  const inputs = ceremonyInputs(opened, replacement);
   if (record.source_project !== project) refuse("the open ceremony belongs to another source project");
   if (record.generation !== generation) {
     refuse(`the open ceremony seals custody generation ${record.generation}; rerun pitr-seal with that generation to finish it`, 64);
   }
-  if (record.replacement_kek_ref !== replacementKekRef(replacement)) {
+  if (
+    record.replacement_kek_ref !== inputs.replacement_kek_ref ||
+    record.replacement_kek_sha256 !== inputs.replacement_kek_sha256
+  ) {
     refuse(record.replacement_kek_ref === null
       ? "the open ceremony replaces no KEK; rerun it without a replacement KEK"
       : "the open ceremony replaces the KEK; rerun it with the same replacement KEK and reference", 64);
+  }
+  for (const [key, { variable }] of Object.entries(CEREMONY_INPUTS)) {
+    if (record[key] !== inputs[key]) {
+      refuse(`the open ceremony was opened with another ${variable}; rerun it with ${variable}=${record[key]}`, 64);
+    }
   }
   if (
     replacement && entries.synveda_kms_key_ref === replacement.synveda_kms_key_ref &&
@@ -1118,14 +1160,14 @@ function sealCheck(args) {
 // finds the position and finishes the same generation.
 function ceremonyOpen(args) {
   const { values, replacement } = ceremonyArguments(
-    args, ["record", "project", "generation", "ceremony-lsn", "opened-at"],
+    args, ["record", "project", "generation", "ceremony-lsn", "opened-at", ...CEREMONY_INPUT_ARGUMENTS],
   );
   const record = validateCeremonyRecord({
     format: CEREMONY_FORMAT,
     source_project: values.project,
     generation: values.generation,
     ceremony_lsn: values["ceremony-lsn"],
-    replacement_kek_ref: replacementKekRef(replacement),
+    ...ceremonyInputs(values, replacement),
     opened_at: values["opened-at"],
   });
   // Renamed into place, so a crash never leaves a partial record that fences the project.
@@ -1134,7 +1176,7 @@ function ceremonyOpen(args) {
 
 function ceremonyResume(args) {
   const { values, replacement } = ceremonyArguments(
-    args, ["record", "secret-dir", "config", "ca", "custody-root", "project", "generation"],
+    args, ["record", "secret-dir", "config", "ca", "project", "generation", ...CEREMONY_INPUT_ARGUMENTS],
   );
   const ceremonyLsn = requireCeremonyResume(readJson(values.record), {
     project: values.project,
@@ -1142,6 +1184,7 @@ function ceremonyResume(args) {
     generations: readGenerations(values["custody-root"], values.project),
     entries: projectState(values).entries,
     replacement,
+    opened: values,
   });
   process.stdout.write(`${ceremonyLsn}\n`);
 }

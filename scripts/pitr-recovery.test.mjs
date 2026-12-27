@@ -10,6 +10,7 @@ import test from "node:test";
 import { parsePgbackrestConfig } from "../deploy/compose/scripts/check-pgbackrest-config.mjs";
 import {
   CEREMONY_FORMAT,
+  ceremonyInputs,
   CUSTODY_ENTRIES,
   DRILL_FORMAT,
   MARK_FORMAT,
@@ -371,22 +372,32 @@ test("a KEK ceremony retires only the KEK the newest generation escrowed", () =>
   }
 });
 
-function ceremony(overrides = {}) {
+const OPENED_WITH = {
+  "postgres-image": IMAGES.postgres, "product-image": IMAGES.product, custodian: "ops-escrow-1",
+  "custody-root": "/srv/synveda/custody",
+};
+
+function ceremony(overrides = {}, replacement = REPLACEMENT) {
   return {
     format: CEREMONY_FORMAT, source_project: PROJECT, generation: "gen-3", ceremony_lsn: "0/A000090",
-    replacement_kek_ref: "local:ops6", opened_at: "2026-12-26T10:00:00Z", ...overrides,
+    ...ceremonyInputs(OPENED_WITH, replacement), opened_at: "2026-12-26T10:00:00Z", ...overrides,
   };
 }
 
-test("a ceremony record names one project, generation, position and KEK replacement", () => {
+test("a ceremony record names one project, generation, position and the inputs it opened with", () => {
   assert.deepEqual(validateCeremonyRecord(ceremony()), ceremony());
-  assert.deepEqual(validateCeremonyRecord(ceremony({ replacement_kek_ref: null })), ceremony({ replacement_kek_ref: null }));
+  assert.deepEqual(validateCeremonyRecord(ceremony({}, null)), ceremony({}, null));
   for (const [label, record] of [
     ["format", ceremony({ format: "synveda-pitr-ceremony-v0" })],
     ["project", ceremony({ source_project: "elsewhere" })],
     ["generation", ceremony({ generation: "Gen 3" })],
     ["position", ceremony({ ceremony_lsn: "0/XYZ" })],
     ["reference", ceremony({ replacement_kek_ref: "ops6" })],
+    ["digest without a reference", ceremony({ replacement_kek_ref: null })],
+    ["reference without a digest", ceremony({ replacement_kek_sha256: null })],
+    ["image", ceremony({ postgres_image: "synveda/postgres 17" })],
+    ["custodian", ceremony({ custodian: "-ops" })],
+    ["custody root", ceremony({ custody_root: "custody" })],
     ["time", ceremony({ opened_at: "2026-12-26 10:00:00" })],
     ["extra key", { ...ceremony(), backup_label: "20261226-100000F" }],
   ]) {
@@ -394,33 +405,47 @@ test("a ceremony record names one project, generation, position and KEK replacem
   }
 });
 
-test("a rerun finishes the open ceremony only with its generation and KEK replacement", () => {
-  const resume = {
-    project: PROJECT, generation: "gen-3", generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, replacement: REPLACEMENT,
-  };
-  assert.equal(requireCeremonyResume(ceremony(), resume), "0/A000090");
+test("a rerun finishes the open ceremony only with its generation and the inputs it opened with", () => {
+  const resume = (overrides = {}) => ({
+    project: PROJECT, generation: "gen-3", generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES,
+    replacement: REPLACEMENT, opened: OPENED_WITH, ...overrides,
+  });
+  assert.equal(requireCeremonyResume(ceremony(), resume()), "0/A000090");
   // Installed before the failure: the key and reference are the replacement.
-  assert.equal(requireCeremonyResume(ceremony(), { ...resume, entries: { ...GEN_2_ENTRIES, ...REPLACEMENT } }), "0/A000090");
-  assert.equal(
-    requireCeremonyResume(ceremony({ replacement_kek_ref: null }), { ...resume, replacement: undefined }),
-    "0/A000090",
-  );
-  refusal(() => requireCeremonyResume(ceremony(), { ...resume, project: "synveda-development-acceptance-other" }), /belongs to another source project/);
-  refusal(() => requireCeremonyResume(ceremony(), { ...resume, generation: "gen-4" }), /seals custody generation gen-3; rerun pitr-seal with that generation/, 64);
-  refusal(() => requireCeremonyResume(ceremony(), { ...resume, replacement: undefined }), /replaces the KEK; rerun it with the same replacement/, 64);
+  assert.equal(requireCeremonyResume(ceremony(), resume({ entries: { ...GEN_2_ENTRIES, ...REPLACEMENT } })), "0/A000090");
+  assert.equal(requireCeremonyResume(ceremony({}, null), resume({ replacement: undefined })), "0/A000090");
+  refusal(() => requireCeremonyResume(ceremony(), resume({ project: "synveda-development-acceptance-other" })), /belongs to another source project/);
+  refusal(() => requireCeremonyResume(ceremony(), resume({ generation: "gen-4" })), /seals custody generation gen-3; rerun pitr-seal with that generation/, 64);
+  refusal(() => requireCeremonyResume(ceremony(), resume({ replacement: undefined })), /replaces the KEK; rerun it with the same replacement/, 64);
   refusal(
-    () => requireCeremonyResume(ceremony(), { ...resume, replacement: { ...REPLACEMENT, synveda_kms_key_ref: "local:ops7\n" } }),
+    () => requireCeremonyResume(ceremony(), resume({ replacement: { ...REPLACEMENT, synveda_kms_key_ref: "local:ops7\n" } })),
     /replaces the KEK; rerun it with the same replacement/, 64,
   );
-  refusal(() => requireCeremonyResume(ceremony({ replacement_kek_ref: null }), resume), /replaces no KEK/, 64);
   refusal(
-    () => requireCeremonyResume(ceremony(), { ...resume, entries: { ...GEN_2_ENTRIES, synveda_kms_key_ref: REPLACEMENT.synveda_kms_key_ref } }),
+    () => requireCeremonyResume(ceremony(), resume({ replacement: { ...REPLACEMENT, synveda_kms_key: `${"b".repeat(64)}\n` } })),
+    /replaces the KEK; rerun it with the same replacement/, 64,
+  );
+  refusal(() => requireCeremonyResume(ceremony({}, null), resume()), /replaces no KEK/, 64);
+  refusal(
+    () => requireCeremonyResume(ceremony(), resume({ opened: { ...OPENED_WITH, "postgres-image": "synveda/postgres:17.12-dev" } })),
+    /opened with another SYNVEDA_POSTGRES_IMAGE; rerun it with SYNVEDA_POSTGRES_IMAGE=synveda\/postgres:17.11-pitr-dev/, 64,
+  );
+  refusal(
+    () => requireCeremonyResume(ceremony(), resume({ opened: { ...OPENED_WITH, custodian: "ops-escrow-2" } })),
+    /opened with another SYNVEDA_RECOVERY_CUSTODIAN; rerun it with SYNVEDA_RECOVERY_CUSTODIAN=ops-escrow-1/, 64,
+  );
+  refusal(
+    () => requireCeremonyResume(ceremony(), resume({ opened: { ...OPENED_WITH, "custody-root": "/srv/elsewhere" } })),
+    /opened with another SYNVEDA_RECOVERY_SECRETS_ROOT; rerun it with SYNVEDA_RECOVERY_SECRETS_ROOT=\/srv\/synveda\/custody/, 64,
+  );
+  refusal(
+    () => requireCeremonyResume(ceremony(), resume({ entries: { ...GEN_2_ENTRIES, synveda_kms_key_ref: REPLACEMENT.synveda_kms_key_ref } })),
     /installed KEK reference names the replacement but the installed KEK differs/,
   );
   const sealed = generation({ name: "gen-3", ceremonyLsn: "0/A000090", values: GEN_2_ENTRIES });
-  assert.equal(requireCeremonyResume(ceremony(), { ...resume, generations: [GEN_1, GEN_2, sealed] }), "0/A000090");
+  assert.equal(requireCeremonyResume(ceremony(), resume({ generations: [GEN_1, GEN_2, sealed] })), "0/A000090");
   const other = generation({ name: "gen-3", ceremonyLsn: "0/B000090", values: GEN_2_ENTRIES });
-  refusal(() => requireCeremonyResume(ceremony(), { ...resume, generations: [GEN_1, GEN_2, other] }), /gen-3 was sealed by another ceremony/);
+  refusal(() => requireCeremonyResume(ceremony(), resume({ generations: [GEN_1, GEN_2, other] })), /gen-3 was sealed by another ceremony/);
 });
 
 test("a mark needs the newest generation's entries and a backup bound to it", () => {

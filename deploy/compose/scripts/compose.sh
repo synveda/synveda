@@ -1018,7 +1018,7 @@ compose_cleanup() {
                     echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
                 fi
                 if [ "$action" = pitr-seal ] && [ -e "${pitr_ceremony_record:-}" ]; then
-                    echo "compose: the custody ceremony for generation $custody_generation stays open with the writers stopped; once the lock is free, finish it with make compose-pitr-seal and the same generation and replacement KEK inputs" >&2
+                    echo "compose: the custody ceremony for generation $custody_generation stays open with the writers stopped; once the lock is free, finish it with make compose-pitr-seal and the inputs it opened with: the generation, replacement KEK, images, custodian and custody root" >&2
                 fi
                 if [ "$lifecycle_child_uncertain" != true ] && {
                     [ "$cleanup_status" = "$docker_failure_status" ] || \
@@ -1961,14 +1961,22 @@ canonical_pitr_root() {
 }
 
 # A KEK the operator hands to a lifecycle step stays outside the repository
-# and the project secrets until that step installs or retires it.
+# and the project secrets until that step installs or retires it. Sets
+# operator_kek_key_file and operator_kek_ref_file to the resolved pair.
 require_operator_kek_pair() {
     operator_kek_role=$1
     operator_kek_variable=$2
     shift 2
+    operator_kek_key_file=
+    operator_kek_ref_file=
     for operator_kek_file do
         require_plain_absolute_path "$operator_kek_file" \
             "each of ${operator_kek_variable}_FILE and ${operator_kek_variable}_REF_FILE"
+        operator_kek_parent=$(CDPATH= cd "$(dirname "$operator_kek_file")" 2>/dev/null && pwd -P) || {
+            echo "compose: the $operator_kek_role KEK directory could not be resolved" >&2
+            exit 78
+        }
+        operator_kek_file=$operator_kek_parent/$(basename "$operator_kek_file")
         paths_overlap "$operator_kek_file" "$repo_root" && {
             echo "compose: the $operator_kek_role KEK must be held outside the repository" >&2
             exit 78
@@ -1977,9 +1985,14 @@ require_operator_kek_pair() {
             echo "compose: the $operator_kek_role KEK must be held apart from the project secrets" >&2
             exit 78
         }
+        if [ -z "$operator_kek_key_file" ]; then
+            operator_kek_key_file=$operator_kek_file
+        else
+            operator_kek_ref_file=$operator_kek_file
+        fi
     done
-    require_private_file "$1" "$operator_kek_role-kms-key"
-    require_private_file "$2" "$operator_kek_role-kms-key-ref"
+    require_private_file "$operator_kek_key_file" "$operator_kek_role-kms-key"
+    require_private_file "$operator_kek_ref_file" "$operator_kek_role-kms-key-ref"
 }
 
 previous_kms_key_file=
@@ -1994,6 +2007,8 @@ if [ "$action" = kek-rewrap ]; then
     previous_kms_key_ref_file=${SYNVEDA_KMS_PREVIOUS_KEY_REF_FILE:-}
     require_operator_kek_pair retiring SYNVEDA_KMS_PREVIOUS_KEY \
         "$previous_kms_key_file" "$previous_kms_key_ref_file"
+    previous_kms_key_file=$operator_kek_key_file
+    previous_kms_key_ref_file=$operator_kek_ref_file
     if cmp -s -- "$previous_kms_key_file" "$secret_dir/synveda_kms_key" || \
         cmp -s -- "$previous_kms_key_ref_file" "$secret_dir/synveda_kms_key_ref"; then
         echo "compose: install the replacement KEK and a new reference in the project secrets before kek-rewrap" >&2
@@ -2009,6 +2024,8 @@ if [ "$action" = pitr-seal ] && \
     replacement_kms_key_ref_file=${SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE:-}
     require_operator_kek_pair replacement SYNVEDA_KMS_REPLACEMENT_KEY \
         "$replacement_kms_key_file" "$replacement_kms_key_ref_file"
+    replacement_kms_key_file=$operator_kek_key_file
+    replacement_kms_key_ref_file=$operator_kek_ref_file
 fi
 
 tenant_archive_dir=
@@ -3779,6 +3796,30 @@ bind_pitr_backup() {
     run_pitr_pgbackrest annotate "$@"
 }
 
+# The ceremony checks, rewraps with and installs one private copy of the
+# operator's replacement pair, so a file changed meanwhile cannot split them.
+snapshot_replacement_kek() {
+    for replacement_source in "$replacement_kms_key_file" "$replacement_kms_key_ref_file"; do
+        paths_overlap "$replacement_source" "$pitr_custody_root" && {
+            echo "compose: the replacement KEK must be held apart from the custody root" >&2
+            exit 78
+        }
+    done
+    pitr_stage replacement-kek
+    cp -- "$replacement_kms_key_file" "$pitr_stage_path/synveda_kms_key" && \
+        cp -- "$replacement_kms_key_ref_file" "$pitr_stage_path/synveda_kms_key_ref" && \
+        chmod 600 "$pitr_stage_path/synveda_kms_key" "$pitr_stage_path/synveda_kms_key_ref" || {
+        echo "compose: the replacement KEK could not be staged" >&2
+        exit 70
+    }
+    replacement_kms_key_file=$pitr_stage_path/synveda_kms_key
+    replacement_kms_key_ref_file=$pitr_stage_path/synveda_kms_key_ref
+    require_private_file "$replacement_kms_key_file" staged-replacement-kms-key
+    require_private_file "$replacement_kms_key_ref_file" staged-replacement-kms-key-ref
+    export SYNVEDA_KMS_REPLACEMENT_KEY_FILE=$replacement_kms_key_file
+    export SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE=$replacement_kms_key_ref_file
+}
+
 # Ceremony planner steps, given the replacement KEK pair when there is one.
 run_ceremony_planner() {
     if [ -n "$replacement_kms_key_file" ]; then
@@ -4214,10 +4255,12 @@ case "$action" in
     pitr-seal)
         if [ "$pitr_ceremony_open" = true ]; then
             require_private_file "$pitr_ceremony_record" pitr-ceremony-record
+            [ -z "$replacement_kms_key_file" ] || snapshot_replacement_kek
             run_ceremony_planner ceremony-resume --record "$pitr_ceremony_record" \
                 --secret-dir "$secret_dir" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
                 --custody-root "$pitr_custody_root" --project "$project" \
-                --generation "$custody_generation"
+                --generation "$custody_generation" --postgres-image "$postgres_image" \
+                --product-image "$product_image" --custodian "$custodian"
             pitr_ceremony_lsn=$bounded_output
             docker_mutation_uncertain=true
             # Teardown may have taken the failed ceremony's lock over; start
@@ -4232,8 +4275,10 @@ case "$action" in
         else
             [ ! -e "$pitr_custody_dir" ] && [ ! -L "$pitr_custody_dir" ] || {
                 echo "compose: custody generation $custody_generation already exists; generations are never overwritten" >&2
+                echo "compose: if its ceremony bound a backup and only the writer restart failed, free the lock and run make compose-up" >&2
                 exit 73
             }
+            [ -z "$replacement_kms_key_file" ] || snapshot_replacement_kek
             prepare_asset_contract "$@"
             prove_assets_converged
             run_resolver_preflight
@@ -4264,7 +4309,10 @@ case "$action" in
             pitr_ceremony_lsn=$pitr_point_lsn
             run_ceremony_planner ceremony-open --record "$pitr_ceremony_record" \
                 --project "$project" --generation "$custody_generation" \
-                --ceremony-lsn "$pitr_ceremony_lsn" --opened-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                --ceremony-lsn "$pitr_ceremony_lsn" --postgres-image "$postgres_image" \
+                --product-image "$product_image" --custodian "$custodian" \
+                --custody-root "$pitr_custody_root" \
+                --opened-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         fi
         docker_mutation_phase=compose-pitr-ceremony
         complete_pitr_ceremony "$@"

@@ -587,9 +587,10 @@ Keycloak databases. The source lifecycle now has these pieces:
   proves replay reached the planned WAL. It runs with archiving off and leaves a guard that
   blocks archiving into the source repository.
 - `kek-rewrap` replaces the KEK by compare-and-set with content-free audit.
-  With PITR it refuses: `pitr-seal` replaces the KEK inside its writer stop,
-  and a ceremony that fails stays recorded, fencing the writers, until a
-  rerun finishes it from the recorded position.
+  With PITR it refuses: `pitr-seal` replaces the KEK inside its writer stop.
+  A ceremony that fails before its backup is bound stays recorded, fencing
+  the writers, until a rerun with the same inputs finishes it from the
+  recorded position.
 - `pitr-drill.sh` restores into a disposable target, then runs `pitr-verify`,
   a `verify` of every retained backup, outside the timed restore. It records
   both results, the restore's duration and generation age.
