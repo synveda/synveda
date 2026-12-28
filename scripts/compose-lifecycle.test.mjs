@@ -1733,7 +1733,12 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
     const marker = JSON.parse(readFileSync(join(target.runtime, "pitr-restored.json"), "utf8"));
     assert.deepEqual(
       { format: marker.format, generation: marker.generation, backup_label: marker.backup_label },
-      { format: "synveda-pitr-restored-v2", generation: "gen-1", backup_label: "20261022-181700F" },
+      { format: "synveda-pitr-restored-v3", generation: "gen-1", backup_label: "20261022-181700F" },
+    );
+    const sourceStorage = { endpoint: "s3.example.test", bucket: "backup-bucket", path: "/synveda/test-project" };
+    assert.deepEqual(
+      { repository: marker.repository, sources: marker.source_repositories },
+      { repository: sourceStorage, sources: [sourceStorage] },
     );
 
     const archived = run(target, "pitr-backup", inputs.environment);

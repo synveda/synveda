@@ -77,10 +77,12 @@ the drill's full-repository `verify` and window expiry on the current
 repository path are implemented in source (see Implemented, 2026-12-23 and
 2026-12-26). Still to do:
 - a new repository path, switched inside the seal's writer stop, when the
-  cipher passphrase changes; expiry on the superseded path until its
-  removal, which needs the source to keep that path's passphrase until then
-  (owner decision, 2026-12-26); drill records that name the path they
-  verified; and an archive guard that knows every generation's path;
+  cipher passphrase or the repository locator changes, from a replacement
+  `pgbackrest.conf`; a marker on the superseded path; expiry on that path
+  until its removal, which needs the source to keep its passphrase until
+  then (owner decision, 2026-12-26); the drill's full verify of each
+  superseded path still in the window; and refusing an in-place locator edit
+  once a generation exists (see Implemented, 2026-12-28);
 - a local object-lock rehearsal;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
   bound, and `--process-max` is not set, because a standalone verify on a
@@ -263,6 +265,34 @@ and full `verify`.
   `20261227-122336F` at `0/47000090` and closed the record, and
   `compose-up` converged. Drills passed with repository verify: gen-3 to
   `name:before-kek4` (277 s) and gen-4 at latest (278 s).
+
+### Implemented (2026-12-28, source): every generation's repository path
+
+- Owner decisions (2026-12-28): the cipher change lands in two PRs, this
+  one working with one path per project; the operator presents a replacement
+  `pgbackrest.conf`; any path, bucket or endpoint change goes through the
+  ceremony; the weekly drill verifies each superseded path still in the
+  window.
+- `pitr-expire` reads the custody root, refuses (78) when the configured
+  repository is not the newest generation's, and authorises only on the
+  newest pass of a generation on that repository, while the newest record
+  on any repository must still be a pass. The record's generation names the
+  path its drill verified, so drill records keep their format.
+- The restore marker (`synveda-pitr-restored-v3`) lists every generation's
+  repository, and the archive guard refuses a target path equal to, inside
+  or holding any of them on the same endpoint and bucket.
+- A configured repository path has one spelling; sealed locators keep
+  theirs and compare canonically. A seal refuses a path nested in or holding
+  another generation's.
+- Evidence: planner unit tests (overlap, path grammar, nested seals, expiry,
+  marker and guard) and the fake-Docker restore and expiry lifecycle tests.
+- Live (2026-12-28, a4seal): `compose-up` converged on gen-4's rewrapped
+  KEK. A drill of gen-4 at latest passed with repository verify (282 s) and
+  kept its target, whose marker listed `/synveda/a4seal`; `pitr-backup` on
+  that target refused (78) naming the overlap. `pitr-expire` read the
+  custody root and was authorised by that drill's record, removing no
+  backup; a newer pass naming a generation the custody root does not hold
+  left the next run waiting (75).
 
 ### Evidence
 

@@ -25,6 +25,9 @@ const ALLOWED = new Set([
 
 export class ConfigRefused extends Error {}
 
+// One spelling per path: no empty segment and no trailing slash.
+export const REPOSITORY_PATH = /^(?=.{2,129}$)\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*$/;
+
 function refuse() {
   throw new ConfigRefused("pgBackRest S3 configuration was refused");
 }
@@ -81,7 +84,7 @@ export function parsePgbackrestConfig(source, caPresent) {
     if (!options.has(key)) refuse();
   }
   const repoPath = options.get("repo1-path");
-  if (!/^\/[A-Za-z0-9][A-Za-z0-9/_-]{0,127}$/.test(repoPath)) refuse();
+  if (!REPOSITORY_PATH.test(repoPath)) refuse();
   const caPath = options.get("repo1-storage-ca-file");
   if (caPath !== undefined && caPath !==
       "/var/run/postgresql/pgbackrest-ca.pem") refuse();
