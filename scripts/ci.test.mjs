@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { changedPaths, selectChanges, selectForEvent, stages } from "./ci-select.mjs";
-import { ciResult, cliTargets, requiredJobs } from "./ci-result.mjs";
+import { ciResult, cliTargets, requiredJobs, unassignedDarwinLegs } from "./ci-result.mjs";
 
 const all = () => selectChanges(undefined);
 function evidence(selected = all()) {
@@ -123,7 +123,7 @@ test("only declared skips pass; failed, cancelled, missing and unknown results b
   delete missing.cli;
   assert.ok(ciResult(missing).length);
 });
-test("only a darwin-arm64 leg that never received a runner may leave the CLI call without a result", () => {
+test("only darwin legs that never received a runner may leave the CLI call without a result", () => {
   const unassigned = { conclusion: "cancelled", runner_name: null, steps: [] };
   const legs = (changes = {}, runAttempt = 1) => cliTargets.map((target) => ({
     name: `CLI / ${target}`, conclusion: "success", runner_name: "GitHub Actions 1", steps: [{ name: "Set up job" }],
@@ -132,15 +132,21 @@ test("only a darwin-arm64 leg that never received a runner may leave the CLI cal
   const needs = evidence();
   needs.cli.result = "abandoned";
   assert.deepEqual(ciResult(needs, legs({ "darwin-arm64": unassigned })), []);
+  assert.deepEqual(ciResult(needs, legs({ "darwin-x86_64": unassigned })), []);
+  const bothDarwin = legs({ "darwin-arm64": unassigned, "darwin-x86_64": unassigned });
+  assert.deepEqual(ciResult(needs, bothDarwin), []);
+  assert.deepEqual(unassignedDarwinLegs(bothDarwin), ["CLI / darwin-arm64", "CLI / darwin-x86_64"]);
   for (const [label, cliJobs] of [
     ["no legs read", []],
     ["every leg passed but the call failed", legs()],
     ["darwin-arm64 ran and failed", legs({ "darwin-arm64": { conclusion: "failure" } })],
+    ["darwin-x86_64 ran and failed beside an unassigned darwin-arm64", legs({ "darwin-arm64": unassigned, "darwin-x86_64": { conclusion: "failure" } })],
     ["darwin-arm64 cancelled after starting", legs({ "darwin-arm64": { ...unassigned, steps: [{ name: "Set up job" }] } })],
     ["another leg never started", legs({ "darwin-arm64": unassigned, "linux-arm64": unassigned })],
     ["a leg missing", legs({ "darwin-arm64": unassigned }).filter((job) => job.name !== "CLI / windows-arm64")],
     ["an unexpected failed leg", [...legs({ "darwin-arm64": unassigned }), { name: "CLI / servers", conclusion: "failure" }]],
     ["an earlier attempt ran and failed", [...legs({ "darwin-arm64": { conclusion: "failure" } }), ...legs({ "darwin-arm64": unassigned }, 2)]],
+    ["an earlier darwin-x86_64 attempt ran and failed", [...legs({ "darwin-x86_64": { conclusion: "failure" } }), ...legs({ "darwin-x86_64": unassigned }, 2)]],
     ["an earlier attempt ran steps without a runner name", [
       ...legs({ "darwin-arm64": { conclusion: "failure", runner_name: null } }), ...legs({ "darwin-arm64": unassigned }, 2),
     ]],

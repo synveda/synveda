@@ -24,18 +24,22 @@ export const cliTargets = [
   "darwin-arm64", "darwin-x86_64", "linux-arm64", "linux-x86_64", "windows-arm64", "windows-x86_64",
 ];
 
-// Hosted macOS arm64 runners are scarce: a darwin-arm64 leg GitHub never
-// started is the one gap tolerated here, unless an earlier attempt of it ran
-// and failed. cliJobs holds every attempt of every CLI leg.
+// Hosted macOS runners are scarce: a darwin leg GitHub never started is the
+// one gap tolerated here, unless an earlier attempt of it ran and failed.
+// cliJobs holds every attempt of every CLI leg.
+const cliLeg = (target) => `CLI / ${target}`;
+const darwinLegs = new Set(cliTargets.filter((target) => target.startsWith("darwin-")).map(cliLeg));
 const isUnassigned = (job) =>
-  job.name === "CLI / darwin-arm64" && job.conclusion === "cancelled" && !job.runner_name && !job.steps?.length;
-const cliLegs = JSON.stringify(cliTargets.map((target) => `CLI / ${target}`).sort());
-export function onlyDarwinArm64Unassigned(cliJobs) {
+  darwinLegs.has(job.name) && job.conclusion === "cancelled" && !job.runner_name && !job.steps?.length;
+const cliLegs = JSON.stringify(cliTargets.map(cliLeg).sort());
+/** The darwin legs excused for never receiving a runner; empty when nothing may be excused. */
+export function unassignedDarwinLegs(cliJobs) {
   const latest = Object.values(Object.groupBy(cliJobs, (job) => job.name))
     .map((attempts) => attempts.reduce((newest, job) => (job.run_attempt > newest.run_attempt ? job : newest)));
-  return JSON.stringify(latest.map((job) => job.name).sort()) === cliLegs &&
-    latest.some(isUnassigned) && latest.every((job) => job.conclusion === "success" || isUnassigned(job)) &&
-    !cliJobs.some((job) => job.name === "CLI / darwin-arm64" && job.conclusion !== "success" && !isUnassigned(job));
+  const excusable = JSON.stringify(latest.map((job) => job.name).sort()) === cliLegs &&
+    latest.every((job) => job.conclusion === "success" || isUnassigned(job)) &&
+    !cliJobs.some((job) => darwinLegs.has(job.name) && job.conclusion !== "success" && !isUnassigned(job));
+  return excusable ? latest.filter(isUnassigned).map((job) => job.name).sort() : [];
 }
 
 export function ciResult(needs, cliJobs = []) {
@@ -62,7 +66,7 @@ export function ciResult(needs, cliJobs = []) {
     const result = needs[job]?.result;
     if (result === "success") continue;
     if (result === "skipped" && selected[stage] === "false") continue;
-    if (job === "cli" && result === "abandoned" && selected.cli === "true" && onlyDarwinArm64Unassigned(cliJobs))
+    if (job === "cli" && result === "abandoned" && selected.cli === "true" && unassignedDarwinLegs(cliJobs).length)
       continue;
     errors.push(
       `${job}: required=${selected[stage] ?? "unknown"}, result=${result ?? "missing"}`,
@@ -90,8 +94,9 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     const cliJobs = ["success", "skipped"].includes(needs.cli?.result) ? [] : cliRunJobs();
     const errors = ciResult(needs, cliJobs);
     if (errors.length) throw new Error(errors.join("\n"));
-    if (needs.cli?.result === "abandoned" && onlyDarwinArm64Unassigned(cliJobs))
-      console.log("::warning::CI Result excused CLI / darwin-arm64, which never received a hosted runner; Release still requires it.");
+    const excused = unassignedDarwinLegs(cliJobs);
+    if (excused.length)
+      console.log(`::warning::CI Result excused ${excused.join(", ")}, which never received a hosted runner; Release still requires every leg.`);
     console.log(
       "CI Result: all selected checks passed; every skip was expected.",
     );
