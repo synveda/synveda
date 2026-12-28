@@ -583,12 +583,14 @@ async fn compose_runtime_logins_are_distinct_and_rls_enforced() {
         "a conflicting rerun must not change admitted state"
     );
 
-    let local_kms = synveda_crypto::LocalKms::from_hex(
-        &"45".repeat(32),
-        "local:cpr45-convergence-test".to_owned(),
-    )
-    .expect("construct fixture KMS");
-    let ring = synveda_store::keys::KeyRing::new(synveda_crypto::Kms::Local(local_kms));
+    let fixture_kms = |hex: &str, key_ref: &str| {
+        synveda_crypto::LocalKms::from_hex(&hex.repeat(32), key_ref.to_owned())
+            .expect("construct fixture KMS")
+    };
+    let ring = synveda_store::keys::KeyRing::new(synveda_crypto::Kms::Local(fixture_kms(
+        "45",
+        "local:cpr45-convergence-test",
+    )));
     let key_scope = synveda_crypto::KeyScope::Tenant(converged_id);
 
     // The key commit can win immediately before the process disappears.
@@ -603,11 +605,7 @@ async fn compose_runtime_logins_are_distinct_and_rls_enforced() {
             .is_empty(),
         "the crash fixture must begin with the key/evidence gap"
     );
-    let wrong_local_kms = synveda_crypto::LocalKms::from_hex(
-        &"46".repeat(32),
-        "local:cpr45-convergence-test".to_owned(),
-    )
-    .expect("construct wrong fixture KMS");
+    let wrong_local_kms = fixture_kms("46", "local:cpr45-convergence-test");
     for refusing_ring in [
         synveda_store::keys::KeyRing::new(synveda_crypto::Kms::Disabled),
         synveda_store::keys::KeyRing::new(synveda_crypto::Kms::Local(wrong_local_kms)),
@@ -839,6 +837,70 @@ async fn compose_runtime_logins_are_distinct_and_rls_enforced() {
             .iter()
             .any(|event| event.payload["version"] == 1),
         "generation-1 evidence must be repaired without deleting history"
+    );
+
+    // A KEK rewrap moves generation 1 to the replacement reference; its
+    // witness keeps the reference it was provisioned under.
+    let rewrapped_id = TenantId::new();
+    let rewrapped_suffix = rewrapped_id.to_string();
+    crate::converge_tenant(
+        &migrator,
+        &database_roles,
+        rewrapped_id,
+        &format!(
+            "cpr45-rewrapped-{}",
+            &rewrapped_suffix[rewrapped_suffix.len() - 12..]
+        ),
+        "rewrapped key tenant",
+        TenantStatus::Active,
+    )
+    .await
+    .expect("admit rewrapped key fixture tenant");
+    crate::keys::provision_quietly_with_ring(&migrator, rewrapped_id, &ring)
+        .await
+        .expect("provision before the KEK rewrap");
+    let keks = crate::rewrap::Keks {
+        previous: fixture_kms("45", "local:cpr45-convergence-test"),
+        target: fixture_kms("46", "local:cpr45-replacement-test"),
+    };
+    assert_eq!(
+        crate::rewrap::rewrap_tenant(&migrator, &keks, rewrapped_id)
+            .await
+            .expect("rewrap the fixture tenant"),
+        (1, 1)
+    );
+    let replacement_ring =
+        synveda_store::keys::KeyRing::new(synveda_crypto::Kms::Local(keks.target));
+    assert_eq!(
+        crate::keys::provision_quietly_with_ring(&migrator, rewrapped_id, &replacement_ring)
+            .await
+            .expect("converge after a KEK rewrap"),
+        1
+    );
+    let rewrapped_events = tenant_key_provision_events(&runtime, rewrapped_id).await;
+    assert_eq!(
+        rewrapped_events.len(),
+        1,
+        "a rewrap needs no second witness"
+    );
+    assert_eq!(
+        rewrapped_events[0].payload["kek_ref"], "local:cpr45-convergence-test",
+        "the witness keeps the reference generation 1 was provisioned under"
+    );
+    append_fixture_key_provision_event(
+        &migrator,
+        rewrapped_id,
+        serde_json::json!({
+            "version": 1,
+            "kek_ref": "local:unrelated-authority",
+        }),
+    )
+    .await;
+    assert!(
+        crate::keys::provision_quietly_with_ring(&migrator, rewrapped_id, &replacement_ring)
+            .await
+            .is_err(),
+        "a reference no recorded rewrap leads from still fails closed"
     );
 
     let suffix_source = TenantId::new().to_string();

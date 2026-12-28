@@ -15,7 +15,7 @@ use sqlx::PgConnection;
 use synveda_types::{Error, Result, TenantId};
 
 use crate::canonical::{canonical_event, truncate_to_micros};
-use crate::event::{Actor, AuditAction, AuditEvent};
+use crate::event::{Actor, ActorKind, AuditAction, AuditEvent, Outcome};
 use crate::query::{EventFilter, search};
 
 /// Counts appended events, labelled by action and outcome. Emitted here;
@@ -41,6 +41,9 @@ const EVENT_DOMAIN: &[u8] = b"synveda-audit-event-v1";
 const GENESIS_DOMAIN: &[u8] = b"synveda-audit-genesis-v1";
 /// Rows fetched per round while verifying — bounds memory on long chains.
 const VERIFY_PAGE: i64 = 1024;
+/// Matching rows the witness convergence inspects before it refuses, so
+/// corrupt or adversarial history cannot make it unbounded work.
+const WITNESS_HISTORY_LIMIT: usize = 4_096;
 
 /// The hash a tenant's chain starts from. Including the tenant id means a
 /// chain (or its prefix) cannot be transplanted between tenants and still
@@ -86,7 +89,9 @@ pub struct TenantKeyProvisionedWitness {
     pub occurred_at: DateTime<Utc>,
     /// The OS-attributed subject running break-glass key provisioning.
     pub break_glass_subject: String,
-    /// The authoritative KEK reference stored with generation one.
+    /// The authoritative KEK reference stored with generation one. A witness
+    /// naming a reference that recorded KEK rewraps replaced by this one
+    /// still satisfies it.
     pub kek_ref: String,
     /// Optional trace correlation for this attempt.
     pub trace_id: Option<String>,
@@ -133,7 +138,10 @@ pub async fn append(
 /// cannot both observe absence. Actor subject, occurrence time and trace id
 /// describe an attempt rather than the idempotent business fact. Historic
 /// duplicate exact witnesses are accepted but never extended; a candidate
-/// whose payload only contains the requested shape fails closed.
+/// whose payload only contains the requested shape fails closed. A KEK
+/// rewrap moves generation one to a new reference but never the witness, so a
+/// witness naming a reference the tenant's recorded rewraps lead from is
+/// exact too (ADR-0064 amendment 4).
 ///
 /// This intentionally narrow API is the only exception to ADR-0019's normal
 /// same-transaction mutation/audit rule. The external KMS effect cannot join
@@ -155,25 +163,14 @@ pub async fn append_tenant_key_provisioned_once(
         actor: Actor::break_glass(witness.break_glass_subject.clone()),
         action: AuditAction::TenantKeyProvisioned,
         resource: format!("tenant {tenant} key"),
-        outcome: crate::event::Outcome::Success,
-        payload: serde_json::json!({
-            "version": 1,
-            "kek_ref": witness.kek_ref,
-        }),
+        outcome: Outcome::Success,
+        payload: provision_payload(&witness.kek_ref),
         trace_id: witness.trace_id.clone(),
     };
-    append_once(conn, tenant, &event).await
-}
-
-async fn append_once(
-    conn: &mut PgConnection,
-    tenant: TenantId,
-    event: &AuditEvent,
-) -> Result<TenantKeyProvisionedAppend> {
     let head = lock_head(conn, tenant).await?;
-    match existing_exact_witness(conn, tenant, event).await? {
+    match existing_exact_witness(conn, tenant, &event, &witness.kek_ref).await? {
         None => {
-            let appended = append_locked(conn, tenant, event, head).await?;
+            let appended = append_locked(conn, tenant, &event, head).await?;
             metrics::counter!(
                 TENANT_KEY_PROVISION_WITNESSES_TOTAL,
                 "result" => "appended",
@@ -199,14 +196,130 @@ async fn append_once(
     }
 }
 
+fn provision_payload(kek_ref: &str) -> Value {
+    serde_json::json!({ "version": 1, "kek_ref": kek_ref })
+}
+
+const REWRAP_FROM_KEK_REF: &str = "from_kek_ref";
+const REWRAP_KEK_REF: &str = "kek_ref";
+
+/// The payload of a `tenant.key.rewrapped` event. Witness convergence reads
+/// its references back, so the producer builds it here.
+#[must_use]
+pub fn tenant_key_rewrapped_payload(
+    from_kek_ref: &str,
+    kek_ref: &str,
+    generations_rewrapped: usize,
+    generations_total: usize,
+) -> Value {
+    serde_json::json!({
+        REWRAP_FROM_KEK_REF: from_kek_ref,
+        REWRAP_KEK_REF: kek_ref,
+        "generations_rewrapped": generations_rewrapped,
+        "generations_total": generations_total,
+    })
+}
+
+fn witness_refused(message: &str) -> Error {
+    metrics::counter!(
+        TENANT_KEY_PROVISION_WITNESSES_TOTAL,
+        "result" => "inconsistent",
+    )
+    .increment(1);
+    Error::Conflict {
+        message: message.to_owned(),
+    }
+}
+
+/// Every row matching `filter`, oldest first, refused past
+/// [`WITNESS_HISTORY_LIMIT`].
+async fn bounded_history(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    filter: &EventFilter,
+    exceeded: &str,
+) -> Result<Vec<StoredEvent>> {
+    let limit = i64::try_from(WITNESS_HISTORY_LIMIT + 1).expect("the history limit fits i64");
+    let rows = search(conn, tenant, filter, 0, limit).await?.items;
+    if rows.len() > WITNESS_HISTORY_LIMIT {
+        return Err(witness_refused(exceeded));
+    }
+    Ok(rows)
+}
+
+/// The references generation one has held: `current`, then, walking `rewraps`
+/// (retiring, replacement) newest first while they connect, each replacement
+/// and the oldest connected rewrap's retiring reference. A rewrap refuses any
+/// generation on a third reference and moves every one on its retiring
+/// reference, so after it generation one sat on its replacement and before it
+/// on either of its two references.
+fn kek_ref_lineage<'a>(current: &'a str, rewraps: &[(&'a str, &'a str)]) -> Vec<&'a str> {
+    let mut lineage = vec![current];
+    let mut held_before = [current, current];
+    let mut oldest_retiring = None;
+    for &(retiring, replacement) in rewraps.iter().rev() {
+        if !held_before.contains(&replacement) {
+            break;
+        }
+        if !lineage.contains(&replacement) {
+            lineage.push(replacement);
+        }
+        held_before = [retiring, replacement];
+        oldest_retiring = Some(retiring);
+    }
+    if let Some(retiring) = oldest_retiring.filter(|retiring| !lineage.contains(retiring)) {
+        lineage.push(retiring);
+    }
+    lineage
+}
+
+/// The tenant's recorded rewraps, oldest first.
+async fn recorded_rewraps(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    resource: &str,
+) -> Result<Vec<(String, String)>> {
+    let filter = EventFilter {
+        actions: vec![AuditAction::TenantKeyRewrapped],
+        outcome: Some(Outcome::Success),
+        resource: Some(resource.to_owned()),
+        ..EventFilter::default()
+    };
+    let events = bounded_history(
+        conn,
+        tenant,
+        &filter,
+        "audit key rewrap history exceeds the bounded history",
+    )
+    .await?;
+    let mut rewraps = Vec::with_capacity(events.len());
+    for event in &events {
+        let reference = |name: &str| event.payload.get(name).and_then(Value::as_str);
+        match (
+            event.actor_kind == ActorKind::BreakGlass.as_str(),
+            reference(REWRAP_FROM_KEK_REF),
+            reference(REWRAP_KEK_REF),
+        ) {
+            (true, Some(retiring), Some(replacement)) => {
+                rewraps.push((retiring.to_owned(), replacement.to_owned()));
+            }
+            // Skipping only narrows what convergence accepts.
+            _ => tracing::warn!(
+                tenant.id = %tenant,
+                audit.seq = event.seq,
+                "a tenant key rewrap event does not name its references and is ignored"
+            ),
+        }
+    }
+    Ok(rewraps)
+}
+
 async fn existing_exact_witness(
     conn: &mut PgConnection,
     tenant: TenantId,
     event: &AuditEvent,
+    kek_ref: &str,
 ) -> Result<Option<i64>> {
-    const PAGE_SIZE: i64 = 64;
-    const MAX_CANDIDATES: usize = 4_096;
-
     let filter = EventFilter {
         actions: vec![event.action],
         outcome: Some(event.outcome),
@@ -217,57 +330,44 @@ async fn existing_exact_witness(
         payload_contains: Some(serde_json::json!({ "version": 1 })),
         ..EventFilter::default()
     };
-    let mut after = 0;
-    let mut first_seq = None;
-    let mut inspected = 0usize;
-
-    loop {
-        let page = search(conn, tenant, &filter, after, PAGE_SIZE).await?;
-        if page
-            .items
+    let candidates = bounded_history(
+        conn,
+        tenant,
+        &filter,
+        "audit idempotency witness exceeds the bounded history",
+    )
+    .await?;
+    let mut accepted = vec![event.payload.clone()];
+    if candidates
+        .iter()
+        .any(|candidate| !exact_witness(candidate, event, &accepted))
+    {
+        // Read under the head lock, which a rewrap's own audit append takes.
+        let rewraps = recorded_rewraps(conn, tenant, &event.resource).await?;
+        let rewraps: Vec<(&str, &str)> = rewraps
             .iter()
-            .any(|candidate| !exact_witness(candidate, event))
+            .map(|(retiring, replacement)| (retiring.as_str(), replacement.as_str()))
+            .collect();
+        accepted = kek_ref_lineage(kek_ref, &rewraps)
+            .into_iter()
+            .map(provision_payload)
+            .collect();
+        if candidates
+            .iter()
+            .any(|candidate| !exact_witness(candidate, event, &accepted))
         {
-            metrics::counter!(
-                TENANT_KEY_PROVISION_WITNESSES_TOTAL,
-                "result" => "inconsistent",
-            )
-            .increment(1);
-            return Err(Error::Conflict {
-                message: "audit idempotency witness is inconsistent".to_owned(),
-            });
+            return Err(witness_refused("audit idempotency witness is inconsistent"));
         }
-        if first_seq.is_none() {
-            first_seq = page.items.first().map(|candidate| candidate.seq);
-        }
-        inspected = inspected
-            .checked_add(page.items.len())
-            .ok_or_else(|| Error::Internal {
-                message: "audit idempotency witness count overflowed".to_owned(),
-            })?;
-        if inspected > MAX_CANDIDATES {
-            metrics::counter!(
-                TENANT_KEY_PROVISION_WITNESSES_TOTAL,
-                "result" => "inconsistent",
-            )
-            .increment(1);
-            return Err(Error::Conflict {
-                message: "audit idempotency witness exceeds the bounded history".to_owned(),
-            });
-        }
-        let Some(cursor) = page.next_cursor else {
-            return Ok(first_seq);
-        };
-        after = cursor;
     }
+    Ok(candidates.first().map(|candidate| candidate.seq))
 }
 
-fn exact_witness(existing: &StoredEvent, event: &AuditEvent) -> bool {
+fn exact_witness(existing: &StoredEvent, event: &AuditEvent, accepted: &[Value]) -> bool {
     existing.actor_kind == event.actor.kind.as_str()
         && existing.action == event.action.as_str()
         && existing.resource == event.resource
         && existing.outcome == event.outcome.as_str()
-        && existing.payload == event.payload
+        && accepted.contains(&existing.payload)
 }
 
 async fn lock_head(conn: &mut PgConnection, tenant: TenantId) -> Result<LockedHead> {
@@ -962,5 +1062,67 @@ mod tests {
         );
         assert_eq!(current.head_seq, appended.seq);
         assert_eq!(current.head_hash, appended.hash);
+    }
+}
+
+#[cfg(test)]
+mod lineage_tests {
+    use super::kek_ref_lineage;
+
+    #[test]
+    fn a_chain_of_rewraps_leads_back_to_the_provisioning_reference() {
+        assert_eq!(
+            kek_ref_lineage("local:c", &[("local:a", "local:b"), ("local:b", "local:c")]),
+            ["local:c", "local:b", "local:a"]
+        );
+    }
+
+    #[test]
+    fn keys_returning_to_an_earlier_reference_keep_the_older_ones() {
+        let returned = [
+            ("local:a", "local:b"),
+            ("local:b", "local:c"),
+            ("local:c", "local:b"),
+        ];
+        assert_eq!(
+            kek_ref_lineage("local:b", &returned),
+            ["local:b", "local:c", "local:a"]
+        );
+        let rolled_back = [("local:a", "local:b"), ("local:b", "local:a")];
+        assert_eq!(
+            kek_ref_lineage("local:a", &rolled_back),
+            ["local:a", "local:b"]
+        );
+    }
+
+    #[test]
+    fn a_rewrap_that_found_generation_one_on_its_replacement_keeps_the_older_references() {
+        // Generation one went A to B; a later generation under C then joined it on B.
+        let mixed = [("local:a", "local:b"), ("local:c", "local:b")];
+        assert_eq!(kek_ref_lineage("local:b", &mixed), ["local:b", "local:a"]);
+        // The other order: generation one went C to B, and A only ever held a later one.
+        let reversed = [("local:c", "local:b"), ("local:a", "local:b")];
+        assert_eq!(
+            kek_ref_lineage("local:b", &reversed),
+            ["local:b", "local:c"]
+        );
+    }
+
+    #[test]
+    fn a_rewrap_that_does_not_connect_ends_the_walk() {
+        let broken = [
+            ("local:a", "local:b"),
+            ("local:x", "local:y"),
+            ("local:b", "local:c"),
+        ];
+        assert_eq!(kek_ref_lineage("local:c", &broken), ["local:c", "local:b"]);
+    }
+
+    #[test]
+    fn a_rewrap_onto_another_reference_extends_nothing() {
+        assert_eq!(
+            kek_ref_lineage("local:c", &[("local:a", "local:b")]),
+            ["local:c"]
+        );
     }
 }

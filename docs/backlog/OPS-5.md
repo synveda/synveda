@@ -133,6 +133,11 @@ and full `verify`.
 - `kek-rewrap` stops the gateway and worker. It runs `synveda kms rewrap`,
   which rewraps every deployment and tenant generation by compare-and-set and
   records content-free `tenant.key.rewrapped` events, then resumes and smokes.
+  Fixed 2026-12-27 (ADR-0064 amendment 4): after a rewrap, tenant convergence
+  refused the generation-1 provisioning witness, which keeps the reference
+  generation 1 was provisioned under, so the next `up` failed. Convergence
+  now accepts a witness naming a reference the tenant's recorded rewraps lead
+  from. The live KEK ceremony on 2026-12-26 found it.
 - `recovery-verify` now refuses any key generation on a KEK reference the
   custody set does not hold.
 - `deploy/compose/scripts/pitr-drill.sh` runs one disposable restore drill. It
