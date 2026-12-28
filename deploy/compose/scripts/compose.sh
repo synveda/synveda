@@ -780,7 +780,8 @@ custody_generation=
 custody_key_file=
 custodian=
 if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
-    [ "$action" = pitr-mark ] || [ "$action" = pitr-restore ]; then
+    [ "$action" = pitr-mark ] || [ "$action" = pitr-restore ] || \
+    [ "$action" = pitr-expire ]; then
     pitr_source_project=$project
     if [ "$action" = pitr-restore ]; then
         pitr_source_project=${SYNVEDA_RESTORE_SOURCE_PROJECT:-}
@@ -3958,7 +3959,8 @@ expire_pitr_window() {
     run_pitr_pgbackrest info "$@" > "$pitr_work_dir/before.json"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-claim \
         --info "$pitr_work_dir/before.json" --drill-root "$pitr_drill_root" \
-        --claim "$pitr_expiry_claim" --project "$project" \
+        --claim "$pitr_expiry_claim" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
+        --custody-root "$pitr_custody_root" --project "$project" \
         --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     read -r pitr_drill_target pitr_drilled_label pitr_retention_options <<PLANNED
 $bounded_output
@@ -4060,7 +4062,8 @@ run_pitr_restore() {
     # volume, credential change or restore marker.
     plan_pitr_restore "$@"
     run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" restored-marker \
-        --opened-dir "$pitr_opened_stage" --backup-label "$pitr_restore_set" \
+        --opened-dir "$pitr_opened_stage" --custody-root "$pitr_custody_root" \
+        --project "$pitr_source_project" --backup-label "$pitr_restore_set" \
         --restored-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --output "$pitr_restored_marker"
     for pitr_entry in synveda_kms_key synveda_kms_key_ref \
         keycloak_convergence_admin_password keycloak_database_password \

@@ -10,7 +10,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
+import { REPOSITORY_PATH, readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
 
 export const HEADER_FORMAT = "synveda-pitr-custody-v2";
 const ENTRY_DIGEST_LABEL = "synveda pitr custody entries v1";
@@ -466,22 +466,60 @@ function newestGeneration(generations) {
 const locatorKey = ({ private_ca: _ca, ...locator }) => JSON.stringify(locator);
 const sameRepository = (left, right) => locatorKey(left) === locatorKey(right);
 
-/** Requires the project's entries and repository to match the newest sealed generation. */
-export function requireCurrentGeneration(generations, entries, repository) {
+/** The storage a repository locator names, without how a host reaches it. */
+const storageOf = ({ endpoint, bucket, path }) => ({ endpoint, bucket, path });
+
+function sameStorage(left, right) {
+  return left.endpoint === right.endpoint && left.bucket === right.bucket && left.path === right.path;
+}
+
+const holdsPath = (outer, inner) => inner === outer || inner.startsWith(`${outer}/`);
+
+/** Whether two repositories share an endpoint and bucket and one path holds the other. */
+export function overlappingStorage(left, right) {
+  return left.endpoint === right.endpoint && left.bucket === right.bucket &&
+    (holdsPath(left.path, right.path) || holdsPath(right.path, left.path));
+}
+
+function validateStorage(storage, label) {
+  exactKeys(storage, ["endpoint", "bucket", "path"], label);
+  if (
+    typeof storage.endpoint !== "string" || storage.endpoint === "" ||
+    typeof storage.bucket !== "string" || storage.bucket === "" ||
+    typeof storage.path !== "string" || !REPOSITORY_PATH.test(storage.path)
+  ) refuse(`${label} was refused`);
+}
+
+const distinctStorages = (storages) =>
+  [...new Map(storages.map(storageOf).map((storage) => [JSON.stringify(storage), storage])).values()];
+
+/** Requires the project's repository to match the newest sealed generation's. */
+export function requireCurrentRepository(generations, repository) {
   const newest = newestGeneration(generations);
-  if (entryDigest(entries) !== newest.header.entry_digest) {
-    refuse(`escrowed entries changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
-  }
   if (!sameRepository(repository, newest.header.repository)) {
     refuse(`the repository changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
   }
   return newest;
 }
 
+/** Requires the project's entries and repository to match the newest sealed generation. */
+export function requireCurrentGeneration(generations, entries, repository) {
+  const newest = newestGeneration(generations);
+  if (entryDigest(entries) !== newest.header.entry_digest) {
+    refuse(`escrowed entries changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
+  }
+  return requireCurrentRepository(generations, repository);
+}
+
 /** Refuses a seal that would not start a newer generation with changed entries or repository. */
 export function requireNewGeneration(generations, { generation, entry_digest: digest, repository, ceremony_lsn: ceremonyLsn }) {
   if (generations.some((other) => other.header.generation === generation)) {
     refuse("custody generation name already exists; generations are never overwritten", 73);
+  }
+  const nested = generations.find((other) =>
+    overlappingStorage(other.header.repository, repository) && !sameStorage(other.header.repository, repository));
+  if (nested) {
+    refuse(`repository path ${repository.path} overlaps ${nested.header.repository.path} of custody generation ${nested.header.generation}; give each repository its own path`);
   }
   if (generations.length === 0) return;
   const newest = newestGeneration(generations);
@@ -869,6 +907,7 @@ export function validateDrillRecord(record) {
   const passed = record.result === "passed";
   if (
     !PROJECT.test(record.source_project) || !PROJECT.test(record.target_project) ||
+    !IDENTIFIER.test(record.generation) ||
     !isUtcSecond(record.started_at) || !isUtcSecond(record.finished_at) ||
     !["passed", "failed"].includes(record.result) ||
     !["passed", "failed", "skipped"].includes(record.repository_verify) ||
@@ -911,9 +950,16 @@ function windowAnchor(backups, windowStart) {
 
 const windowStartAt = (now) => epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
 
-/** The drill pass that authorises one expiry run. */
-export function authorisingDrill({ records, project, info, now, claim }) {
+/**
+ * The drill pass that authorises one expiry run: the newest pass of a
+ * generation on the configured repository, which must be the newest
+ * generation's. The newest record on any repository must itself be a pass.
+ * A drill reads exactly its generation's repository, because restore refuses
+ * any other.
+ */
+export function authorisingDrill({ records, project, info, now, claim, repository, generations }) {
   requireRepositoryAvailable(info);
+  requireCurrentRepository(generations, repository);
   if (claim?.checked_at === null) {
     refuse(`the expiry drill ${claim.drill_target_project} authorised did not pass its checks; compare the backups pitr-expiry.json lists with info, then remove it to resume`);
   }
@@ -934,29 +980,36 @@ export function authorisingDrill({ records, project, info, now, claim }) {
   if (newest.result !== "passed") {
     refuse(`the newest drill, ${newest.target_project}, failed; expiry waits for a passing drill`, EXPIRY_WAITS);
   }
-  if (nowSeconds - epochSeconds(newest.passed_at) > DRILL_PASS_SECONDS) {
-    refuse("the newest drill passed more than eight days ago; expiry waits for a passing drill", EXPIRY_WAITS);
+  const onRepository = new Set(generations
+    .filter((generation) => sameStorage(generation.header.repository, repository))
+    .map((generation) => generation.header.generation));
+  const passing = ordered.findLast((drill) => drill.result === "passed" && onRepository.has(drill.generation));
+  if (!passing) {
+    refuse(`no drill has passed on the current repository path ${repository.path}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+  }
+  if (nowSeconds - epochSeconds(passing.passed_at) > DRILL_PASS_SECONDS) {
+    refuse("the newest drill of the current repository path passed more than eight days ago; expiry waits for a passing drill", EXPIRY_WAITS);
   }
   const backups = byLabel(info);
-  if (!backups.some((entry) => entry.label === newest.backup_label)) {
-    refuse(`drill-verified backup ${newest.backup_label} is not in the repository; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+  if (!backups.some((entry) => entry.label === passing.backup_label)) {
+    refuse(`drill-verified backup ${passing.backup_label} is not in the repository; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
   }
   // pgBackRest removes every full backup older than the anchor it keeps.
   const windowStart = windowStartAt(now);
   if (backups.some((entry) => stopSeconds(entry) < windowStart)) {
     const anchor = windowAnchor(backups, windowStart);
-    if (newest.backup_label < anchor.label) {
-      refuse(`drill-verified backup ${newest.backup_label} is older than the window's anchor ${anchor.label}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
+    if (passing.backup_label < anchor.label) {
+      refuse(`drill-verified backup ${passing.backup_label} is older than the window's anchor ${anchor.label}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
     }
     // Restore selects only backups bound to a custody generation.
     if (!boundGeneration(anchor)) {
       refuse(`full backup ${anchor.label}, bound to no custody generation, would anchor the window; expiry waits until a bound backup does`, EXPIRY_WAITS);
     }
   }
-  if (claim && newest.finished_at <= claim.drill_finished_at) {
+  if (claim && passing.finished_at <= claim.drill_finished_at) {
     refuse(`no drill has passed since drill ${claim.drill_target_project} authorised the last expiry; expiry waits for the next passing drill`, EXPIRY_WAITS);
   }
-  return newest;
+  return passing;
 }
 
 /**
@@ -1084,9 +1137,18 @@ function readGenerations(root, project) {
     });
 }
 
-function projectState(values) {
+function configuredOptions(values) {
   const caPresent = values.ca === "true";
-  const options = readPgbackrestConfig(values.config, caPresent);
+  return { caPresent, options: readPgbackrestConfig(values.config, caPresent) };
+}
+
+function projectRepository(values) {
+  const { caPresent, options } = configuredOptions(values);
+  return repositoryLocator(options, caPresent);
+}
+
+function projectState(values) {
+  const { caPresent, options } = configuredOptions(values);
   return { entries: currentEntries(values["secret-dir"], options), repository: repositoryLocator(options, caPresent) };
 }
 
@@ -1104,8 +1166,7 @@ function sealHeader(args) {
     "info", "metadata", "config", "ca", "secret-dir", "custody-root", "project", "generation",
     "tenant-id", "custodian", "created-at", "ceremony-lsn", "output",
   ]);
-  const caPresent = values.ca === "true";
-  const options = readPgbackrestConfig(values.config, caPresent);
+  const { caPresent, options } = configuredOptions(values);
   const header = buildGenerationHeader({
     info: readInfo(values.info),
     metadata: parseMetadata(readBounded(values.metadata, 8192)),
@@ -1293,8 +1354,8 @@ function restoreInputs(values) {
 function boundRestoreInputs(values) {
   const inputs = restoreInputs(values);
   const secrets = validateOpenedEntries(values["opened-dir"], inputs.header);
-  const caPresent = values.ca === "true";
-  requireSameRepository(inputs.header, readPgbackrestConfig(values.config, caPresent), caPresent, secrets.pgbackrest_cipher_pass);
+  const { caPresent, options } = configuredOptions(values);
+  requireSameRepository(inputs.header, options, caPresent, secrets.pgbackrest_cipher_pass);
   return {
     ...inputs,
     kek: secrets.synveda_kms_key,
@@ -1324,46 +1385,66 @@ function replayCheck(args) {
   requireReplayReached(values.through, values.replay);
 }
 
-export const RESTORED_FORMAT = "synveda-pitr-restored-v2";
-
-function sameStorage(left, right) {
-  return left.endpoint === right.endpoint && left.bucket === right.bucket && left.path === right.path;
-}
+export const RESTORED_FORMAT = "synveda-pitr-restored-v3";
 
 const RESTORED_KEYS = {
-  // Projects restored before custody generations keep their marker.
+  // Projects restored before custody generations, or before the marker listed
+  // every generation's repository, keep their marker.
   "synveda-pitr-restored-v1": ["format", "source_project", "backup_id", "repository", "restored_at"],
-  [RESTORED_FORMAT]: ["format", "source_project", "generation", "backup_label", "repository", "restored_at"],
+  "synveda-pitr-restored-v2": ["format", "source_project", "generation", "backup_label", "repository", "restored_at"],
+  [RESTORED_FORMAT]: [
+    "format", "source_project", "generation", "backup_label", "repository", "source_repositories", "restored_at",
+  ],
 };
 
-/** Refuses archiving from a restored project into the repository it came from. */
-export function requireOwnRepository(marker, options) {
+function validateRestoredMarker(marker) {
   if (!Object.hasOwn(RESTORED_KEYS, marker?.format ?? "")) refuse("restore marker format was refused");
   exactKeys(marker, RESTORED_KEYS[marker.format], "restore marker");
-  if (sameStorage(marker.repository, repositoryLocator(options, false))) {
-    refuse(`this project was restored from ${marker.source_project}; give it its own repository path before archiving`);
+  validateStorage(marker.repository, "restore marker repository");
+  if (marker.format === RESTORED_FORMAT) {
+    const sources = marker.source_repositories;
+    if (!Array.isArray(sources)) refuse("restore marker repositories were refused");
+    for (const source of sources) validateStorage(source, "restore marker repository");
+    if (!sources.some((source) => sameStorage(source, marker.repository))) {
+      refuse("restore marker repositories omit the restored generation's");
+    }
+  }
+}
+
+/** Refuses archiving from a restored project into any repository its source's generations name. */
+export function requireOwnRepository(marker, options) {
+  validateRestoredMarker(marker);
+  const target = repositoryLocator(options, false);
+  const sources = marker.format === RESTORED_FORMAT ? marker.source_repositories : [marker.repository];
+  const shared = sources.find((source) => overlappingStorage(source, target));
+  if (shared) {
+    refuse(`this project was restored from ${marker.source_project}, whose repository path ${shared.path} overlaps this one; give it its own repository path before archiving`);
   }
 }
 
 function restoredMarker(args) {
-  const values = argumentsFor(args, ["opened-dir", "backup-label", "restored-at", "output"]);
-  const header = validateGenerationHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024));
+  const values = argumentsFor(args, ["opened-dir", "custody-root", "project", "backup-label", "restored-at", "output"]);
+  const header = validateGenerationHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024), { project: values.project });
   if (!UTC_SECOND.test(values["restored-at"])) refuse("restore time was refused");
   if (!LABEL.test(values["backup-label"])) refuse("backup label was refused");
-  const { endpoint, bucket, path } = header.repository;
-  writeDurable(values.output, serialize({
+  const marker = {
     format: RESTORED_FORMAT,
     source_project: header.source_project,
     generation: header.generation,
     backup_label: values["backup-label"],
-    repository: { endpoint, bucket, path },
+    repository: storageOf(header.repository),
+    source_repositories: distinctStorages(
+      readGenerations(values["custody-root"], values.project).map((generation) => generation.header.repository),
+    ),
     restored_at: values["restored-at"],
-  }));
+  };
+  validateRestoredMarker(marker);
+  writeDurable(values.output, serialize(marker));
 }
 
 function archiveGuard(args) {
   const values = argumentsFor(args, ["config", "ca", "marker"]);
-  requireOwnRepository(readJson(values.marker), readPgbackrestConfig(values.config, values.ca === "true"));
+  requireOwnRepository(readJson(values.marker), configuredOptions(values).options);
 }
 
 function repositoryCheck(args) {
@@ -1397,7 +1478,7 @@ function drillRecordNames(directory) {
 // The claim is written before pgBackRest runs, so a failed expiry spends its
 // pass and waits for the next drill: storage, never recoverability.
 function expiryClaim(args) {
-  const values = argumentsFor(args, ["info", "drill-root", "claim", "project", "now"]);
+  const values = argumentsFor(args, ["info", "drill-root", "claim", "config", "ca", "custody-root", "project", "now"]);
   if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
   const info = readInfo(values.info);
   const drill = authorisingDrill({
@@ -1406,6 +1487,8 @@ function expiryClaim(args) {
     info,
     now: values.now,
     claim: existsSync(values.claim) ? validateExpiryClaim(readJson(values.claim), values.project) : undefined,
+    repository: projectRepository(values),
+    generations: readGenerations(values["custody-root"], values.project),
   });
   writeDurable(values.claim, serialize({
     format: EXPIRY_FORMAT,

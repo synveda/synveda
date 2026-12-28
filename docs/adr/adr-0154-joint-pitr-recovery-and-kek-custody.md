@@ -213,9 +213,6 @@ Implementation notes (2026-12-26):
   bound backup that ended before the window began. Expiry waits while
   pgBackRest's own anchor is unbound or newer than the drill-verified
   backup, which pgBackRest would otherwise remove.
-- A drill record does not name the repository path it verified; with one
-  path per project the label and the source's configuration identify it.
-  Binding records to a path lands with per-cipher paths.
 - The invariants are a lower bound. The anchor is the newest full backup
   that ended before the window began, else the oldest backup; it, every newer
   backup and the drill-verified backup must remain. The window is measured
@@ -261,6 +258,29 @@ Implementation notes (2026-12-26, ceremonies):
   rotates database or convergence credentials; they change before the seal,
   and the consequence below about changes made outside the ceremony applies
   to them.
+
+Implementation notes (2026-12-28, repository paths):
+- The owner decided on 2026-12-28 that the cipher change lands in two parts;
+  the first, implemented, works with one path per project. A drill reads
+  exactly its generation's repository, because restore refuses any other, so
+  a drill record needs no path of its own: expiry looks the generation up in
+  the custody root. Expiry refuses when the configured repository is not the
+  newest generation's, as scheduled backups do, and authorises only on the
+  newest pass of a generation on that repository, while the newest record on
+  any repository must still be a pass.
+- The restore marker (`synveda-pitr-restored-v3`) lists the repository of
+  every generation in the custody root, and the archive guard refuses a
+  target path equal to, inside or holding any of them on the same endpoint
+  and bucket. A path the source starts after the restore is not in the
+  marker.
+- A repository path has one spelling: no empty segment and no trailing
+  slash. A seal refuses a path that holds or lies inside another
+  generation's path on the same endpoint and bucket.
+- The owner also decided that any change of path, bucket or endpoint goes
+  through the ceremony, from a replacement `pgbackrest.conf`; that an
+  in-place locator edit followed by a seal is refused once a generation
+  exists, in the change that adds the ceremony route; and that the weekly
+  drill verifies each superseded path still in the window.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal

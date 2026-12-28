@@ -25,6 +25,7 @@ import {
   ceremonyBackupTaken,
   entryDigest,
   generationName,
+  overlappingStorage,
   listedSegments,
   newBackup,
   parseInfo,
@@ -139,6 +140,14 @@ const GEN_2_ENTRIES = entries({ keycloak_database_password: `${"8".repeat(64)}\n
 const GEN_1 = generation();
 const GEN_2 = generation({ name: "gen-2", ceremonyLsn: "0/9000050", values: GEN_2_ENTRIES });
 const REPOSITORY = GEN_2.header.repository;
+const SOURCE_STORAGE = { endpoint: REPOSITORY.endpoint, bucket: REPOSITORY.bucket, path: REPOSITORY.path };
+const EARLIER_STORAGE = { ...SOURCE_STORAGE, path: "/synveda/source-earlier" };
+/** A generation sealed on an earlier repository path, before gen-1. */
+const EARLIER_GEN = (() => {
+  const { header } = generation({ name: "gen-0", ceremonyLsn: "0/1000100" });
+  const moved = { ...header, repository: { ...header.repository, path: EARLIER_STORAGE.path } };
+  return { header: moved, name: generationName(moved) };
+})();
 
 function backup({ label, segmentNumber, annotation }) {
   const wal = `0000000100000000000000${segmentNumber.toString(16).toUpperCase().padStart(2, "0")}`;
@@ -317,6 +326,9 @@ test("scheduled backups and new seals follow the newest generation and its entri
   const unchanged = generation({ name: "gen-2", ceremonyLsn: "0/9000050" }).header;
   refusal(() => requireNewGeneration([GEN_1], unchanged), /entries and repository are unchanged since custody generation gen-1/);
   assert.doesNotThrow(() => requireNewGeneration([GEN_1], { ...unchanged, repository: moved }));
+  for (const path of ["/synveda/source/next", "/synveda"]) {
+    refusal(() => requireNewGeneration([GEN_1], { ...unchanged, repository: { ...REPOSITORY, path } }), /overlaps \/synveda\/source of custody generation gen-1; give each repository its own path/);
+  }
   refusal(() => requireNewGeneration([GEN_1, GEN_2], generation({ name: "gen-2" }).header), /never overwritten/);
   refusal(() => requireNewGeneration([GEN_2], generation({ name: "gen-3", ceremonyLsn: "0/8000000" }).header), /precedes the newest/);
 });
@@ -570,21 +582,46 @@ test("a target repository configuration must name the escrowed repository and pa
   refusal(() => requireSameRepository(header, OPTIONS, false, `${"d".repeat(48)}\n`), /passphrase differs/);
 });
 
-test("a restored project keeps its marker across the custody format change", () => {
-  const repository = { endpoint: "s3.example.test", bucket: "recovery-bucket", path: "/synveda/source" };
-  const own = parsePgbackrestConfig(CONFIG.replace("repo1-path=/synveda/source", "repo1-path=/synveda/target"), false);
+test("repositories overlap on one endpoint and bucket when one path holds the other", () => {
+  const at = (path, bucket = "recovery-bucket") => ({ endpoint: "s3.example.test", bucket, path });
+  for (const [left, right] of [["/synveda/source", "/synveda/source"], ["/synveda", "/synveda/source"]]) {
+    assert.equal(overlappingStorage(at(left), at(right)), true, `${left} ${right}`);
+    assert.equal(overlappingStorage(at(right), at(left)), true, `${right} ${left}`);
+  }
+  for (const [left, right] of [["/synveda/source", "/synveda/source-2"], ["/synveda/source", "/synveda/target"]]) {
+    assert.equal(overlappingStorage(at(left), at(right)), false, `${left} ${right}`);
+  }
+  assert.equal(overlappingStorage(at("/synveda/source"), at("/synveda/source", "other-bucket")), false);
+  assert.equal(overlappingStorage(at("/synveda/source"), { ...at("/synveda/source"), endpoint: "s3.other.test" }), false);
+});
+
+test("a restored project archives only outside every repository its source's generations name", () => {
+  const repository = SOURCE_STORAGE;
+  const config = (path) => parsePgbackrestConfig(CONFIG.replace("repo1-path=/synveda/source", `repo1-path=${path}`), false);
+  const own = config("/synveda/target");
   const v1 = {
     format: "synveda-pitr-restored-v1", source_project: PROJECT, backup_id: "gen-1", repository,
     restored_at: "2026-10-22T18:30:00Z",
   };
   const v2 = {
-    format: RESTORED_FORMAT, source_project: PROJECT, generation: "gen-1", backup_label: B1.label, repository,
+    format: "synveda-pitr-restored-v2", source_project: PROJECT, generation: "gen-1", backup_label: B1.label, repository,
     restored_at: "2026-10-22T18:30:00Z",
   };
-  for (const marker of [v1, v2]) {
+  const v3 = {
+    format: RESTORED_FORMAT, source_project: PROJECT, generation: "gen-1", backup_label: B1.label, repository,
+    source_repositories: [repository, EARLIER_STORAGE], restored_at: "2026-10-22T18:30:00Z",
+  };
+  for (const marker of [v1, v2, v3]) {
     assert.doesNotThrow(() => requireOwnRepository(marker, own));
-    refusal(() => requireOwnRepository(marker, OPTIONS), /give it its own repository path/);
+    refusal(() => requireOwnRepository(marker, OPTIONS), /repository path \/synveda\/source overlaps this one; give it its own repository path/);
+    refusal(() => requireOwnRepository(marker, config("/synveda/source/target")), /give it its own repository path/);
   }
+  refusal(() => requireOwnRepository(v3, config("/synveda/source-earlier")), /repository path \/synveda\/source-earlier overlaps/);
+  for (const sources of [[EARLIER_STORAGE], []]) {
+    refusal(() => requireOwnRepository({ ...v3, source_repositories: sources }, own), /omit the restored generation's/);
+  }
+  refusal(() => requireOwnRepository({ ...v3, source_repositories: {} }, own), /restore marker repositories were refused/);
+  refusal(() => requireOwnRepository({ ...v3, repository: { ...repository, path: "relative" } }, own), /restore marker repository was refused/);
   refusal(() => requireOwnRepository({ ...v2, format: "synveda-pitr-restored-v9" }, own), /restore marker format was refused/);
 });
 
@@ -629,6 +666,26 @@ test("the planning commands refuse retired generations and never echo repository
     const retired = planWith();
     assert.equal(retired.status, 78, retired.stderr);
     assert.match(retired.stderr, /custody generation gen-0 uses a retired format; move it out of the custody root/);
+  } finally {
+    for (const dir of [opened, custody, work]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a restore marker lists the repository of every generation in the custody root", () => {
+  const opened = openedDirectory();
+  const custody = custodyRoot([EARLIER_GEN, GEN_1, GEN_2]);
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-marker-"));
+  try {
+    const marker = join(work, "pitr-restored.json");
+    const written = spawnSync(process.execPath, [
+      TOOL, "restored-marker", "--opened-dir", opened, "--custody-root", custody, "--project", PROJECT,
+      "--backup-label", B1.label, "--restored-at", "2026-10-22T18:30:00Z", "--output", marker,
+    ], { encoding: "utf8" });
+    assert.equal(written.status, 0, written.stderr);
+    const recorded = JSON.parse(readFileSync(marker, "utf8"));
+    assert.equal(recorded.format, RESTORED_FORMAT);
+    assert.deepEqual(recorded.repository, SOURCE_STORAGE);
+    assert.deepEqual(recorded.source_repositories, [EARLIER_STORAGE, SOURCE_STORAGE]);
   } finally {
     for (const dir of [opened, custody, work]) rmSync(dir, { recursive: true, force: true });
   }
@@ -695,7 +752,9 @@ test("a full-repository verify must validate every backup info lists", () => {
 test("expiry waits, with its own status, until a fresh drill pass names a current backup", () => {
   const info = parseInfo(RETAINED_INFO);
   const now = "2026-12-27T08:00:00Z";
-  const authorise = (records, extra = {}) => authorisingDrill({ records, project: PROJECT, info, now, ...extra });
+  const authorise = (records, extra = {}) => authorisingDrill({
+    records, project: PROJECT, info, now, repository: REPOSITORY, generations: [EARLIER_GEN, GEN_1], ...extra,
+  });
   const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z" };
   const older = drill({ target_project: "synveda-development-acceptance-drill-0", finished_at: "2026-12-19T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "skipped", repository_verify_seconds: null, backup_label: null });
   assert.equal(authorise([older, drill()]).target_project, "synveda-development-acceptance-drill-1");
@@ -707,8 +766,16 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
   const fortnight = { now: "2027-01-11T08:00:00Z" };
   const recent = (label) => drill({ backup_label: label, started_at: "2027-01-10T07:50:00Z", finished_at: "2027-01-10T08:00:00Z", passed_at: "2027-01-10T08:00:00Z" });
   assert.equal(authorise([recent("20261225-084015F")], { ...fortnight, info: boundInfo(["20261225-084015F"]) }).backup_label, "20261225-084015F");
+  // A newer pass of a generation on an earlier path, or of one the custody root
+  // does not hold, neither authorises nor hides the current path's pass.
+  const elsewhere = drill({ generation: "gen-0", target_project: "synveda-development-acceptance-drill-4", finished_at: "2026-12-26T10:00:00Z", passed_at: "2026-12-26T10:00:00Z" });
+  const unheld = drill({ generation: "gen-9", target_project: "synveda-development-acceptance-drill-5", finished_at: "2026-12-26T11:00:00Z", passed_at: "2026-12-26T11:00:00Z" });
+  assert.equal(authorise([drill(), elsewhere, unheld]).target_project, "synveda-development-acceptance-drill-1");
   for (const [label, run, pattern] of [
     ["no record", () => authorise([]), /no drill record for .*expiry waits/],
+    ["only a superseded path passed", () => authorise([elsewhere]), /no drill has passed on the current repository path \/synveda\/source/],
+    ["only an unheld generation passed", () => authorise([unheld]), /no drill has passed on the current repository path/],
+    ["newest failure on an earlier path", () => authorise([drill(), { ...failed, generation: "gen-0" }]), /newest drill, synveda-development-acceptance-drill-2, failed/],
     ["newest failed", () => authorise([drill(), failed]), /newest drill, synveda-development-acceptance-drill-2, failed/],
     ["stale pass", () => authorise([drill()], { now: "2027-01-03T08:20:01Z" }), /more than eight days ago/],
     ["expired backup", () => authorise([drill({ backup_label: "20261201-000000F" })]), /20261201-000000F is not in the repository/],
@@ -722,12 +789,15 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
     ["other project", [drill({ source_project: "synveda-development-acceptance-other" })], /another project's record/],
     ["future", [drill({ finished_at: "2026-12-27T08:05:01Z", passed_at: "2026-12-27T08:05:01Z" })], /dated in the future/],
     ["retired format", [{ format: "synveda-pitr-drill-v2" }], /synveda-pitr-drill-v2 is retired or unknown/],
+    ["malformed generation", [drill({ generation: "../gen-1" })], /drill record was refused/],
     ["same second", [drill(), drill({ target_project: "synveda-development-acceptance-drill-3" })], /same second/],
     ["pass without verify", [drill({ repository_verify: "skipped" })], /drill record was refused/],
     ["failure with a pass time", [drill({ result: "failed" })], /drill record was refused/],
     ["no format", [drill({ format: null })], /drill record was refused/],
     ["impossible date", [drill({ finished_at: "2026-99-99T08:20:00Z", passed_at: "2026-99-99T08:20:00Z" })], /drill record was refused/],
   ]) refusal(() => authorise(records), pattern, 78, label);
+  // Expiry runs only on the repository the newest generation names, as backups do.
+  refusal(() => authorise([drill()], { repository: { ...REPOSITORY, path: "/synveda/edited" } }), /repository changed after custody generation gen-1 was sealed/, 78);
   assert.doesNotThrow(() => validateDrillRecord(drill({ finished_at: "2026-12-27T08:05:00Z", passed_at: "2026-12-27T08:05:00Z" })));
 });
 
@@ -766,6 +836,7 @@ test("expiry must keep the window's anchor, every newer backup and contiguous WA
 
 test("expiry-claim spends one drill pass and expiry-check reports what remains", () => {
   const work = mkdtempSync(join(tmpdir(), "synveda-pitr-expiry-"));
+  const custody = custodyRoot([GEN_1]);
   try {
     const drills = join(work, "drills");
     const claimFile = join(work, "pitr-expiry.json");
@@ -776,8 +847,10 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
     writeFileSync(join(work, "before"), RETAINED_INFO);
     writeFileSync(join(work, "after"), JSON.stringify([retainedOnly(["20261225-084015F"])]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
     writeFileSync(join(work, "listing"), listing([23, 24, 25]));
+    writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
     const claim = () => spawnSync(process.execPath, [
       TOOL, "expiry-claim", "--info", join(work, "before"), "--drill-root", drills, "--claim", claimFile,
+      "--config", join(work, "pgbackrest.conf"), "--ca", "false", "--custody-root", custody,
       "--project", PROJECT, "--now", "2026-12-27T08:00:00Z",
     ], { encoding: "utf8" });
     const claimed = claim();
@@ -813,7 +886,7 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
     assert.equal(unsettled.status, 78, unsettled.stderr);
     assert.match(unsettled.stderr, /drill synveda-development-acceptance-drill-2 authorised did not pass its checks/);
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    for (const dir of [work, custody]) rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -840,11 +913,9 @@ case "$1" in
   pitr-verify) exit "$DRILL_VERIFY_STATUS" ;;
 esac`);
   const results = join(root, "results");
-  const custody = join(root, "custody", "gen-1");
+  const custody = custodyRoot([GEN_1]);
   mkdirSync(results, { mode: 0o700 });
   chmodSync(results, 0o700);
-  mkdirSync(custody, { recursive: true });
-  writeFileSync(join(custody, "binding.json"), '{"created_at":"2026-10-22T18:15:00Z"}\n');
   writeFileSync(join(root, "restore-pgbackrest.conf"), CONFIG);
   const drillWith = (suffix, restoreStatus, verifyStatus) => spawnSync(join(scripts, "pitr-drill.sh"), [], {
     encoding: "utf8",
@@ -859,12 +930,12 @@ esac`);
       SYNVEDA_PITR_DRILL_IPV4_POOL: "10.231.47.0/24",
       SYNVEDA_PITR_DRILL_RESULT_ROOT: results,
       SYNVEDA_PITR_DRILL_REPOSITORY_CONFIG: join(root, "restore-pgbackrest.conf"),
-      SYNVEDA_RECOVERY_SECRETS_ROOT: join(root, "custody"),
+      SYNVEDA_RECOVERY_SECRETS_ROOT: custody,
     },
   });
   const record = (suffix) => JSON.parse(readFileSync(join(results, `gen-1-${suffix}.json`), "utf8"));
   const calls = (suffix) => readFileSync(join(root, `${suffix}.calls`), "utf8").trim().split("\n");
-  return { root, results, drillWith, record, calls };
+  return { root, custody, results, drillWith, record, calls };
 }
 
 test("a drill passes only when the restore and the untimed full verify pass, and its record authorises expiry", () => {
@@ -874,7 +945,8 @@ test("a drill passes only when the restore and the untimed full verify pass, and
   writeFileSync(join(harness.root, "info"), JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
   const claim = () => spawnSync(process.execPath, [
     TOOL, "expiry-claim", "--info", join(harness.root, "info"), "--drill-root", harness.results,
-    "--claim", join(harness.root, "pitr-expiry.json"), "--project", PROJECT, "--now", utcSecond(Date.now()),
+    "--claim", join(harness.root, "pitr-expiry.json"), "--config", join(harness.root, "restore-pgbackrest.conf"),
+    "--ca", "false", "--custody-root", harness.custody, "--project", PROJECT, "--now", utcSecond(Date.now()),
   ], { encoding: "utf8" });
   try {
     const passed = harness.drillWith("acceptance-drill-t1", 0, 0);
@@ -914,8 +986,9 @@ test("a drill passes only when the restore and the untimed full verify pass, and
     const skipped = harness.record("acceptance-drill-t3");
     assert.deepEqual([skipped.repository_verify, skipped.repository_verify_seconds, skipped.backup_label], ["skipped", null, null]);
     assert.doesNotMatch(readFileSync(join(harness.results, "pitr-drill.prom"), "utf8"), /repository_verify/);
+
     assert.deepEqual(readdirSync(harness.results).filter((name) => name.startsWith(".")), []);
   } finally {
-    rmSync(harness.root, { recursive: true, force: true });
+    for (const dir of [harness.root, harness.custody]) rmSync(dir, { recursive: true, force: true });
   }
 });

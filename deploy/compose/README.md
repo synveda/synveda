@@ -642,7 +642,9 @@ pg1-path=/var/lib/postgresql/data
 
 For supported AWS instance credentials, replace the two static key lines with
 `repo1-s3-key-type=auto`. Use a unique non-root `repo1-path` per source
-project. A private S3-compatible endpoint may also need
+project, written without an empty segment or a trailing slash. A seal refuses
+a path that holds or lies inside another generation's path on the same
+endpoint and bucket. A private S3-compatible endpoint may also need
 `repo1-s3-uri-style=path` and `repo1-storage-port`. For a private CA, put a
 mode-0600 `pgbackrest-ca.pem` beside `pgbackrest.conf` and add
 `repo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem`. TLS
@@ -795,11 +797,13 @@ the tenant audit/key verifier, which requires every key generation to name and
 open under the escrowed KEK, and the wrong-key refusal. Finally it starts the
 private graph and completes browser login. The proxy publishes no host port.
 
-The target records `pitr-restored.json` beside its configuration. A restored
-cluster keeps the source system identifier, so every later PITR action that
-can start PostgreSQL on that project is refused until its `pgbackrest.conf`
-names another repository path. `config`, `down`, `reset` and
-`restore-acceptance` stay available.
+The target records `pitr-restored.json` beside its configuration, with the
+repository of every generation in the custody root. A restored cluster keeps
+the source system identifier, so every later PITR action that can start
+PostgreSQL on that project is refused until its `pgbackrest.conf` names a
+path that neither holds nor lies inside any of those paths on the same
+endpoint and bucket. `config`, `down`, `reset` and `restore-acceptance` stay
+available.
 A second restore into the same project is refused: reset it with its exact
 confirmation and choose a fresh project. Refusals name the cause without
 credentials or content:
@@ -899,9 +903,15 @@ deploy/compose/scripts/compose.sh pitr-expire
 ```
 
 Copy each drill record to that mode-0700 directory by your own route; it
-holds this source project's records only. `pitr-expire` reads the newest
-record by `finished_at`. It must be a pass at most eight days old, naming a
-backup still in `info`, and finished after the last pass an expiry spent.
+holds this source project's records only. `pitr-expire` reads the same
+custody root as `pitr-backup` (`SYNVEDA_RECOVERY_SECRETS_ROOT`), and refuses
+when the configured repository is not the newest generation's. A drill reads
+exactly its generation's repository, because restore refuses any other, so
+the record's generation names the path it verified. The newest record by
+`finished_at` must be a pass. The authorising record is the newest pass of a
+generation on the configured repository; a generation the custody root does
+not hold never authorises. It must be at most eight days old, name a backup
+still in `info`, and have finished after the last pass an expiry spent.
 
 pgBackRest's time retention (14 days, archive retention unset, never `--set`)
 keeps the newest full backup that ended before the window began, every newer
@@ -923,7 +933,8 @@ superseded is not implemented yet.
 
 Alert on the script's exit status (`make compose-pitr-expire` reports every
 failure as 2). It exits 75 while expiry waits: no record, the newest drill
-failed, the pass is older than eight days, names a backup no longer in the
+failed, no drill of a generation on the configured repository has passed,
+the pass is older than eight days, names a backup no longer in the
 repository or older than the anchor, is no newer than the last spent pass,
 or the anchor is unbound. It exits 65 when a backup or WAL the window needs
 is missing after expiry. Neither keeps the project lock, so the next
