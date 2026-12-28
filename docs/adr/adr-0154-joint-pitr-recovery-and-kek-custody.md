@@ -273,9 +273,13 @@ Implementation notes (2026-12-28, repository paths):
   target path equal to, inside or holding any of them on the same endpoint
   and bucket. A path the source starts after the restore is not in the
   marker.
-- A repository path has one spelling: no empty segment and no trailing
-  slash. A seal refuses a path that holds or lies inside another
-  generation's path on the same endpoint and bucket.
+- A configured repository path has one spelling: no empty segment and no
+  trailing slash. Locators sealed earlier stay readable, and comparisons use
+  each path's canonical spelling, since pgBackRest drops a trailing slash and
+  refuses an empty segment. A seal refuses a path that holds or lies
+  inside another generation's path on the same endpoint and bucket. Expiry
+  matches a generation to the configured repository by its whole locator,
+  port included.
 - The owner also decided that any change of path, bucket or endpoint goes
   through the ceremony, from a replacement `pgbackrest.conf`; that an
   in-place locator edit followed by a seal is refused once a generation

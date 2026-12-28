@@ -281,8 +281,9 @@ and full `verify`.
 - The restore marker (`synveda-pitr-restored-v3`) lists every generation's
   repository, and the archive guard refuses a target path equal to, inside
   or holding any of them on the same endpoint and bucket.
-- A repository path has one spelling, and a seal refuses a path nested in
-  or holding another generation's.
+- A configured repository path has one spelling; sealed locators keep
+  theirs and compare canonically. A seal refuses a path nested in or holding
+  another generation's.
 - Evidence: planner unit tests (overlap, path grammar, nested seals, expiry,
   marker and guard) and the fake-Docker restore and expiry lifecycle tests.
 - Live (2026-12-28, a4seal): `compose-up` converged on gen-4's rewrapped

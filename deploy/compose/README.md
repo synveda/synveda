@@ -644,7 +644,9 @@ For supported AWS instance credentials, replace the two static key lines with
 `repo1-s3-key-type=auto`. Use a unique non-root `repo1-path` per source
 project, written without an empty segment or a trailing slash. A seal refuses
 a path that holds or lies inside another generation's path on the same
-endpoint and bucket. A private S3-compatible endpoint may also need
+endpoint and bucket. A path sealed earlier with a trailing slash names the
+same repository as its canonical spelling, so rewriting the config needs no
+new seal. A private S3-compatible endpoint may also need
 `repo1-s3-uri-style=path` and `repo1-storage-port`. For a private CA, put a
 mode-0600 `pgbackrest-ca.pem` beside `pgbackrest.conf` and add
 `repo1-storage-ca-file=/var/run/postgresql/pgbackrest-ca.pem`. TLS

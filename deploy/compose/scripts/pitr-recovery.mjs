@@ -461,24 +461,31 @@ function newestGeneration(generations) {
   return newest;
 }
 
+// Locators sealed before a path had one spelling may end in a slash, which
+// pgBackRest drops, so comparisons read each path in its canonical spelling.
+const canonicalPath = (path) => `/${path.split("/").filter((segment) => segment !== "").join("/")}`;
+
 // Trust is local to each host: the same repository may be reached through a
 // different verified CA path.
-const locatorKey = ({ private_ca: _ca, ...locator }) => JSON.stringify(locator);
+const locatorKey = ({ private_ca: _ca, ...locator }) =>
+  JSON.stringify({ ...locator, path: canonicalPath(locator.path) });
 const sameRepository = (left, right) => locatorKey(left) === locatorKey(right);
 
 /** The storage a repository locator names, without how a host reaches it. */
 const storageOf = ({ endpoint, bucket, path }) => ({ endpoint, bucket, path });
+const storageKey = (storage) => JSON.stringify([storage.endpoint, storage.bucket, canonicalPath(storage.path)]);
 
 function sameStorage(left, right) {
-  return left.endpoint === right.endpoint && left.bucket === right.bucket && left.path === right.path;
+  return storageKey(left) === storageKey(right);
 }
 
 const holdsPath = (outer, inner) => inner === outer || inner.startsWith(`${outer}/`);
 
 /** Whether two repositories share an endpoint and bucket and one path holds the other. */
 export function overlappingStorage(left, right) {
+  const [leftPath, rightPath] = [canonicalPath(left.path), canonicalPath(right.path)];
   return left.endpoint === right.endpoint && left.bucket === right.bucket &&
-    (holdsPath(left.path, right.path) || holdsPath(right.path, left.path));
+    (holdsPath(leftPath, rightPath) || holdsPath(rightPath, leftPath));
 }
 
 function validateStorage(storage, label) {
@@ -486,12 +493,13 @@ function validateStorage(storage, label) {
   if (
     typeof storage.endpoint !== "string" || storage.endpoint === "" ||
     typeof storage.bucket !== "string" || storage.bucket === "" ||
-    typeof storage.path !== "string" || !REPOSITORY_PATH.test(storage.path)
+    typeof storage.path !== "string" || !storage.path.startsWith("/") || storage.path.length > 129 ||
+    !REPOSITORY_PATH.test(canonicalPath(storage.path))
   ) refuse(`${label} was refused`);
 }
 
 const distinctStorages = (storages) =>
-  [...new Map(storages.map(storageOf).map((storage) => [JSON.stringify(storage), storage])).values()];
+  [...new Map(storages.map(storageOf).map((storage) => [storageKey(storage), storage])).values()];
 
 /** Requires the project's repository to match the newest sealed generation's. */
 export function requireCurrentRepository(generations, repository) {
@@ -950,6 +958,13 @@ function windowAnchor(backups, windowStart) {
 
 const windowStartAt = (now) => epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
 
+// Records are ordered by finish time, so a tie would leave the choice to file order.
+function requireDistinctFinishTimes(ordered) {
+  if (ordered.length > 1 && ordered.at(-2).finished_at === ordered.at(-1).finished_at) {
+    refuse("two drill records finished in the same second; keep one");
+  }
+}
+
 /**
  * The drill pass that authorises one expiry run: the newest pass of a
  * generation on the configured repository, which must be the newest
@@ -969,10 +984,8 @@ export function authorisingDrill({ records, project, info, now, claim, repositor
   }
   if (drills.length === 0) refuse(`no drill record for ${project}; expiry waits for a passing pitr-drill.sh`, EXPIRY_WAITS);
   const ordered = drills.toSorted((left, right) => left.finished_at.localeCompare(right.finished_at));
-  const newest = ordered[ordered.length - 1];
-  if (ordered.length > 1 && ordered[ordered.length - 2].finished_at === newest.finished_at) {
-    refuse("two drill records finished in the same second; keep one");
-  }
+  requireDistinctFinishTimes(ordered);
+  const newest = ordered.at(-1);
   const nowSeconds = epochSeconds(now);
   if (epochSeconds(newest.finished_at) > nowSeconds + CLOCK_SKEW_SECONDS) {
     refuse(`drill record of ${newest.target_project} is dated in the future; check the restore host's clock`);
@@ -981,12 +994,14 @@ export function authorisingDrill({ records, project, info, now, claim, repositor
     refuse(`the newest drill, ${newest.target_project}, failed; expiry waits for a passing drill`, EXPIRY_WAITS);
   }
   const onRepository = new Set(generations
-    .filter((generation) => sameStorage(generation.header.repository, repository))
+    .filter((generation) => sameRepository(generation.header.repository, repository))
     .map((generation) => generation.header.generation));
-  const passing = ordered.findLast((drill) => drill.result === "passed" && onRepository.has(drill.generation));
+  const passes = ordered.filter((drill) => drill.result === "passed" && onRepository.has(drill.generation));
+  const passing = passes.at(-1);
   if (!passing) {
     refuse(`no drill has passed on the current repository path ${repository.path}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
   }
+  requireDistinctFinishTimes(passes);
   if (nowSeconds - epochSeconds(passing.passed_at) > DRILL_PASS_SECONDS) {
     refuse("the newest drill of the current repository path passed more than eight days ago; expiry waits for a passing drill", EXPIRY_WAITS);
   }

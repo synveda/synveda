@@ -329,6 +329,11 @@ test("scheduled backups and new seals follow the newest generation and its entri
   for (const path of ["/synveda/source/next", "/synveda"]) {
     refusal(() => requireNewGeneration([GEN_1], { ...unchanged, repository: { ...REPOSITORY, path } }), /overlaps \/synveda\/source of custody generation gen-1; give each repository its own path/);
   }
+  // pgBackRest drops a trailing slash, so a generation sealed with one is the
+  // canonical spelling's repository.
+  const legacySpelling = { ...GEN_1, header: { ...GEN_1.header, repository: { ...REPOSITORY, path: "/synveda/source/" } } };
+  assert.doesNotThrow(() => requireCurrentGeneration([legacySpelling], entries(), REPOSITORY));
+  refusal(() => requireNewGeneration([legacySpelling], { ...unchanged, repository: REPOSITORY }), /entries and repository are unchanged/);
   refusal(() => requireNewGeneration([GEN_1, GEN_2], generation({ name: "gen-2" }).header), /never overwritten/);
   refusal(() => requireNewGeneration([GEN_2], generation({ name: "gen-3", ceremonyLsn: "0/8000000" }).header), /precedes the newest/);
 });
@@ -584,7 +589,8 @@ test("a target repository configuration must name the escrowed repository and pa
 
 test("repositories overlap on one endpoint and bucket when one path holds the other", () => {
   const at = (path, bucket = "recovery-bucket") => ({ endpoint: "s3.example.test", bucket, path });
-  for (const [left, right] of [["/synveda/source", "/synveda/source"], ["/synveda", "/synveda/source"]]) {
+  // Locators sealed before paths had one spelling compare by their canonical spelling.
+  for (const [left, right] of [["/synveda/source", "/synveda/source"], ["/synveda", "/synveda/source"], ["/synveda/source/", "/synveda//source/target"]]) {
     assert.equal(overlappingStorage(at(left), at(right)), true, `${left} ${right}`);
     assert.equal(overlappingStorage(at(right), at(left)), true, `${right} ${left}`);
   }
@@ -623,6 +629,9 @@ test("a restored project archives only outside every repository its source's gen
   refusal(() => requireOwnRepository({ ...v3, source_repositories: {} }, own), /restore marker repositories were refused/);
   refusal(() => requireOwnRepository({ ...v3, repository: { ...repository, path: "relative" } }, own), /restore marker repository was refused/);
   refusal(() => requireOwnRepository({ ...v2, format: "synveda-pitr-restored-v9" }, own), /restore marker format was refused/);
+  const legacy = { ...v2, repository: { ...repository, path: "/synveda/source/" } };
+  assert.doesNotThrow(() => requireOwnRepository(legacy, own));
+  refusal(() => requireOwnRepository(legacy, OPTIONS), /repository path \/synveda\/source\/ overlaps this one/);
 });
 
 function custodyRoot(generations) {
@@ -798,6 +807,12 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
   ]) refusal(() => authorise(records), pattern, 78, label);
   // Expiry runs only on the repository the newest generation names, as backups do.
   refusal(() => authorise([drill()], { repository: { ...REPOSITORY, path: "/synveda/edited" } }), /repository changed after custody generation gen-1 was sealed/, 78);
+  // Another S3 service on the same host, bucket and path is another repository.
+  const otherPort = { ...EARLIER_GEN, header: { ...EARLIER_GEN.header, repository: { ...REPOSITORY, port: 8335 } } };
+  refusal(() => authorise([drill({ generation: "gen-0" })], { generations: [otherPort, GEN_1] }), /no drill has passed on the current repository path/, 75);
+  // Two passes on the configured repository in the same second are refused, even when a later drill ran on another repository.
+  const tied = drill({ target_project: "synveda-development-acceptance-drill-6", backup_label: "20261225-002103F" });
+  refusal(() => authorise([drill(), tied, elsewhere]), /same second/, 78);
   assert.doesNotThrow(() => validateDrillRecord(drill({ finished_at: "2026-12-27T08:05:00Z", passed_at: "2026-12-27T08:05:00Z" })));
 });
 
