@@ -4054,7 +4054,12 @@ case "\${2:-}" in
   */sync-paths.mjs)
     synced=$(shift 2; printf '%s' "$*")
     printf '%s\n' "$synced" >> "$SYNVEDA_TEST_SYNC_LOG"
-    case "$synced" in \${SYNVEDA_TEST_SYNC_REFUSE:-}) exit 73 ;; esac
+    case "$synced" in \${SYNVEDA_TEST_SYNC_REFUSE:-})
+      # Lets the first SYNVEDA_TEST_SYNC_REFUSE_SKIP matching flushes through.
+      printf x >> "$SYNVEDA_TEST_SYNC_LOG.matched"
+      [ "$(wc -c < "$SYNVEDA_TEST_SYNC_LOG.matched")" -gt "\${SYNVEDA_TEST_SYNC_REFUSE_SKIP:-0}" ] && exit 73
+      ;;
+    esac
     ;;
 esac
 exec "$SYNVEDA_TEST_REAL_NODE" "$@"
@@ -4115,7 +4120,40 @@ exec "$SYNVEDA_TEST_REAL_NODE" "$@"
     synced = syncCalls();
     assert.ok(synced.some((paths) => /\/\.synveda-apalis-secret-stage\.[^/ ]+\/apalis_owner_password /.test(paths)));
 
+    // The demo extension rolls back only the files this run linked, even
+    // after the same run committed the Apalis pair.
+    rmSync(join(fresh.secrets, "keycloak_demo_member_password"));
+    rmSync(join(fresh.secrets, "keycloak_demo_viewer_password"));
+    rmSync(`${syncLog}.matched`, { force: true });
+    const unsyncedDemo = spawnSync(GENERATOR, ["--if-missing"], {
+      cwd: ROOT,
+      env: { ...fresh.env, SYNVEDA_TEST_SYNC_REFUSE: fresh.secrets, SYNVEDA_TEST_SYNC_REFUSE_SKIP: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(unsyncedDemo.status, 73, unsyncedDemo.stderr);
+    assert.equal(syncCalls().at(-1), fresh.secrets);
+    assert.match(syncCalls().at(-2), /\/\.synveda-demo-secret-stage\.[^/ ]+\/keycloak_demo_member_password /);
+    assert.ok(existsSync(join(fresh.secrets, "apalis_owner_password")), "the committed pair stays");
+    assert.deepEqual(
+      ["admin", "approver", "member", "viewer"].map((role) => existsSync(join(fresh.secrets, `keycloak_demo_${role}_password`))),
+      [true, true, false, false],
+    );
+    assert.deepEqual(leftoverStages(fresh.projectRoot), []);
+
+    // A private directory whose creation flush fails is removed, so the next
+    // run creates and flushes it again; a refused stage flush then leaves no
+    // set and no stage.
     const refused = projectEnv("syncrefused");
+    const authorityCreation = `${refused.authority}/.synveda-private-directory ${refused.authority} ${refused.projectRoot}`;
+    const unsyncedDirectory = spawnSync(GENERATOR, [], {
+      cwd: ROOT,
+      env: { ...refused.env, SYNVEDA_TEST_SYNC_REFUSE: authorityCreation },
+      encoding: "utf8",
+    });
+    assert.equal(unsyncedDirectory.status, 73, unsyncedDirectory.stderr);
+    assert.match(unsyncedDirectory.stderr, /generated secrets could not be synced/);
+    assert.equal(existsSync(refused.authority), false);
+    writeFileSync(syncLog, "");
     const unsyncedSet = spawnSync(GENERATOR, [], {
       cwd: ROOT,
       env: { ...refused.env, SYNVEDA_TEST_SYNC_REFUSE: "*.synveda-secret-stage.*" },
@@ -4123,6 +4161,7 @@ exec "$SYNVEDA_TEST_REAL_NODE" "$@"
     });
     assert.equal(unsyncedSet.status, 73, unsyncedSet.stderr);
     assert.match(unsyncedSet.stderr, /generated secrets could not be synced/);
+    assert.ok(syncCalls().includes(authorityCreation), syncCalls().join("\n"));
     assert.equal(existsSync(refused.secrets), false);
     assert.deepEqual(leftoverStages(refused.projectRoot), []);
   } finally {
