@@ -843,6 +843,46 @@ export function validateSupersededPath(record) {
   return record;
 }
 
+const SUPERSEDED_LEAVES = ["path.json", "pgbackrest.conf"];
+
+function requirePrivateNode(path, isDirectory, label) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (
+    !stat || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 ||
+    (isDirectory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+  ) refuse(`${label} metadata was refused`);
+}
+
+/**
+ * The repository paths ceremonies moved away from. Each names a sealed
+ * generation and successor, and its stored configuration names that
+ * generation's repository, apart from the installed one.
+ */
+export function readSupersededPaths({ root, project, generations, repository, caPresent }) {
+  if (!lstatSync(root, { throwIfNoEntry: false })) return [];
+  requirePrivateNode(root, true, "superseded path root");
+  const sealed = new Map(generations.map((generation) => [generation.header.generation, generation]));
+  return readdirSync(root).sort().map((name) => {
+    const directory = `${root}/${name}`;
+    requirePrivateNode(directory, true, `superseded path ${name}`);
+    const leaves = readdirSync(directory).sort();
+    if (JSON.stringify(leaves) !== JSON.stringify(SUPERSEDED_LEAVES)) refuse(`superseded path ${name} holds unexpected files`);
+    for (const leaf of leaves) requirePrivateNode(`${directory}/${leaf}`, false, `superseded path ${name}`);
+    const record = validateSupersededPath(readJson(`${directory}/path.json`));
+    if (record.source_project !== project || record.generation !== name) refuse(`superseded path ${name} was refused`);
+    const generation = sealed.get(name);
+    if (!generation || !sealed.has(record.successor_generation)) {
+      refuse(`superseded path ${name} names a custody generation the custody root lacks; once its bucket path is dealt with, move pitr-superseded/${name} out of the project`);
+    }
+    const stored = repositoryLocator(readPgbackrestConfig(`${directory}/pgbackrest.conf`, caPresent), caPresent);
+    if (!sameRepository(stored, generation.header.repository)) {
+      refuse(`the stored configuration of superseded path ${name} names another repository than custody generation ${name}`);
+    }
+    if (overlappingStorage(stored, repository)) refuse(`superseded path ${name} overlaps the installed repository`);
+    return { generation: name, record, repository: storageOf(stored) };
+  });
+}
+
 /** Whether a ceremony already took its backup, which starts after its position. */
 export function ceremonyBackupTaken(info, sinceLsn) {
   const taken = backupsSince(info, sinceLsn);
@@ -1002,13 +1042,14 @@ export function plan({ set, listing, verifyReport, ...inputs }) {
   return { set, type: "name", target: mark.name, through_wal: mark.wal };
 }
 
-export const DRILL_FORMAT = "synveda-pitr-drill-v3";
+export const DRILL_FORMAT = "synveda-pitr-drill-v4";
 const DRILL_KEYS = [
   "format", "source_project", "generation", "backup_label", "target_project", "recovery_target",
   "started_at", "finished_at", "passed_at", "duration_seconds", "repository_verify",
   "repository_verify_seconds", "result", "exit_status", "cleanup_status", "generation_created_at",
-  "generation_age_seconds",
+  "generation_age_seconds", "superseded_verify",
 ];
+const SUPERSEDED_VERIFY_KEYS = ["generation", "result", "seconds"];
 const EXPIRY_FORMAT = "synveda-pitr-expiry-v1";
 const EXPIRY_KEYS = [
   "format", "source_project", "drill_target_project", "drill_backup_label", "drill_finished_at", "claimed_at",
@@ -1032,7 +1073,15 @@ const isUtcSecond = (value) =>
   new Date(Date.parse(value)).toISOString() === value.replace("Z", ".000Z");
 const nonNegative = (value) => Number.isSafeInteger(value) && value >= 0;
 
-/** Validates one `pitr-drill.sh` record; a pass names its backup and a clean full verify. */
+function validSupersededVerify(entry) {
+  exactKeys(entry, SUPERSEDED_VERIFY_KEYS, "superseded path verify");
+  return IDENTIFIER.test(entry.generation) && ["passed", "failed"].includes(entry.result) && nonNegative(entry.seconds);
+}
+
+/**
+ * Validates one `pitr-drill.sh` record; a pass names its backup and a clean
+ * full verify. Superseded paths are verified only after a passing restore.
+ */
 export function validateDrillRecord(record) {
   if (record?.format !== DRILL_FORMAT) {
     refuse(typeof record?.format === "string"
@@ -1040,6 +1089,12 @@ export function validateDrillRecord(record) {
       : "drill record was refused");
   }
   exactKeys(record, DRILL_KEYS, "drill record");
+  const supersededVerify = record.superseded_verify;
+  if (
+    !Array.isArray(supersededVerify) || !supersededVerify.every(validSupersededVerify) ||
+    new Set(supersededVerify.map((entry) => entry.generation)).size !== supersededVerify.length ||
+    (record.result !== "passed" && supersededVerify.length > 0)
+  ) refuse("drill record was refused");
   const passed = record.result === "passed";
   if (
     !PROJECT.test(record.source_project) || !PROJECT.test(record.target_project) ||
@@ -1100,7 +1155,7 @@ function requireDistinctFinishTimes(ordered) {
  * A drill reads exactly its generation's repository, because restore refuses
  * any other.
  */
-export function authorisingDrill({ records, project, info, now, claim, repository, generations }) {
+export function authorisingDrill({ records, project, info, now, claim, repository, generations, supersededPaths }) {
   requireRepositoryAvailable(info);
   requireCurrentRepository(generations, repository);
   if (claim?.checked_at === null) {
@@ -1152,7 +1207,19 @@ export function authorisingDrill({ records, project, info, now, claim, repositor
   if (claim && passing.finished_at <= claim.drill_finished_at) {
     refuse(`no drill has passed since drill ${claim.drill_target_project} authorised the last expiry; expiry waits for the next passing drill`, EXPIRY_WAITS);
   }
+  requireSupersededVerified(passing, supersededPaths);
   return passing;
+}
+
+// A superseded path still holds earlier generations' backups, so no path
+// expires until the authorising drill verified every one.
+function requireSupersededVerified(drill, supersededPaths) {
+  for (const { generation } of supersededPaths) {
+    const verify = drill.superseded_verify.find((entry) => entry.generation === generation);
+    if (verify?.result !== "passed") {
+      refuse(`drill ${drill.target_project} did not verify the superseded repository path of ${generation} (${verify ? "failed" : "not presented"}); expiry on every path waits for a drill that does`, EXPIRY_WAITS);
+    }
+  }
 }
 
 /**
@@ -1480,6 +1547,13 @@ function supersededRecord(args) {
   const directory = `${values["superseded-root"]}/${superseded}`;
   privateDirectory(values["superseded-root"]);
   privateDirectory(directory);
+  // A rerun rewrites its own record; a reset reuses generation names.
+  if (lstatSync(`${directory}/path.json`, { throwIfNoEntry: false })) {
+    const recorded = validateSupersededPath(readJson(`${directory}/path.json`));
+    if (recorded.successor_generation !== record.generation) {
+      refuse(`pitr-superseded/${superseded} already records successor ${recorded.successor_generation}; move it out of the project before this ceremony`, 73);
+    }
+  }
   writeDurable(`${directory}/pgbackrest.conf`, readBounded(values.config, PGBACKREST_CONFIG_LIMIT), { replace: true });
   writeDurable(`${directory}/path.json`, serialize(path), { replace: true });
 }
@@ -1582,8 +1656,8 @@ const RESTORE_INPUTS = [
   "config", "ca", "postgres-image", "product-image",
 ];
 
-/** The opened generation and everything selection reads, validated. */
-function restoreInputs(values) {
+/** The opened generation's header, matched to its binding record. */
+function openedGeneration(values) {
   const header = validateGenerationHeader(readJson(`${values["opened-dir"]}/header.json`, 16 * 1024), {
     project: values.project, tenantId: values["tenant-id"], generation: values.generation,
   });
@@ -1592,6 +1666,12 @@ function restoreInputs(values) {
   const bound = generations.find((generation) => generation.header.generation === values.generation);
   if (!bound) refuse(`custody generation ${values.generation} has no binding record in the custody root`);
   if (bound.name !== name) refuse("the generation's binding record differs from its sealed header");
+  return { header, name, generations };
+}
+
+/** The opened generation and everything selection reads, validated. */
+function restoreInputs(values) {
+  const { header, name, generations } = openedGeneration(values);
   const markName = markTarget(values.target);
   if (markName && !existsSync(`${values["marks-dir"]}/${markName}.json`)) {
     refuse(`restore mark ${markName} is not recorded; list the marks root and choose a recorded mark`, 64);
@@ -1606,17 +1686,30 @@ function restoreInputs(values) {
   };
 }
 
+// The opened entries, once the configuration names the generation's
+// repository and opens it with the escrowed passphrase.
+function requireOpenedRepository(values, header) {
+  const secrets = validateOpenedEntries(values["opened-dir"], header);
+  const { caPresent, options } = configuredOptions(values);
+  requireSameRepository(header, options, caPresent, secrets.pgbackrest_cipher_pass);
+  return secrets;
+}
+
 /** Selection inputs plus the opened entries, checked against the repository configuration. */
 function boundRestoreInputs(values) {
   const inputs = restoreInputs(values);
-  const secrets = validateOpenedEntries(values["opened-dir"], inputs.header);
-  const { caPresent, options } = configuredOptions(values);
-  requireSameRepository(inputs.header, options, caPresent, secrets.pgbackrest_cipher_pass);
+  const secrets = requireOpenedRepository(values, inputs.header);
   return {
     ...inputs,
     kek: secrets.synveda_kms_key,
     images: { postgres: values["postgres-image"], product: values["product-image"] },
   };
+}
+
+// A superseded path is verified only through its generation's repository.
+function generationRepositoryCheck(args) {
+  const values = argumentsFor(args, ["opened-dir", "custody-root", "project", "generation", "tenant-id", "config", "ca"]);
+  requireOpenedRepository(values, openedGeneration(values).header);
 }
 
 // Selection proves the binding, images and repository before the long verify.
@@ -1734,17 +1827,25 @@ function drillRecordNames(directory) {
 // The claim is written before pgBackRest runs, so a failed expiry spends its
 // pass and waits for the next drill: storage, never recoverability.
 function expiryClaim(args) {
-  const values = argumentsFor(args, ["info", "drill-root", "claim", "config", "ca", "custody-root", "project", "now"]);
+  const values = argumentsFor(args, [
+    "info", "drill-root", "claim", "config", "ca", "custody-root", "superseded-root", "project", "now",
+  ]);
   if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
   const info = readInfo(values.info);
+  const generations = readGenerations(values["custody-root"], values.project);
+  const { caPresent, options } = configuredOptions(values);
+  const repository = repositoryLocator(options, caPresent);
   const drill = authorisingDrill({
     records: drillRecordNames(values["drill-root"]).map((name) => readJson(`${values["drill-root"]}/${name}`, 16 * 1024)),
     project: values.project,
     info,
     now: values.now,
     claim: existsSync(values.claim) ? validateExpiryClaim(readJson(values.claim), values.project) : undefined,
-    repository: projectRepository(values),
-    generations: readGenerations(values["custody-root"], values.project),
+    repository,
+    generations,
+    supersededPaths: readSupersededPaths({
+      root: values["superseded-root"], project: values.project, generations, repository, caPresent,
+    }),
   });
   writeDurable(values.claim, serialize({
     format: EXPIRY_FORMAT,
@@ -1788,6 +1889,7 @@ function main(argv) {
     "superseded-record": supersededRecord,
     "superseded-close": supersededClose,
     "staged-config-check": stagedConfigCheck,
+    "generation-repository-check": generationRepositoryCheck,
     "seal-header": sealHeader,
     "generation-check": generationCheck,
     "mark-check": markCheck,

@@ -21,7 +21,7 @@ require_backup_set() {
     esac
 }
 
-[ "$(id -u)" -eq 0 ] && [ "$#" -ge 1 ] || refuse "usage: synveda-pgbackrest-repository {info|verify SET|archive-list ID|restore SET default|restore SET name TARGET}" 64
+[ "$(id -u)" -eq 0 ] && [ "$#" -ge 1 ] || refuse "usage: synveda-pgbackrest-repository {info|verify SET|verify-all|archive-list ID|restore SET default|restore SET name TARGET}" 64
 [ -f /run/secrets/pgbackrest_conf ] && [ ! -L /run/secrets/pgbackrest_conf ] || refuse "repository configuration was refused"
 install -o postgres -g postgres -m 0400 \
     /run/secrets/pgbackrest_conf /var/run/postgresql/pgbackrest.conf
@@ -39,6 +39,9 @@ set -- --config=/var/run/postgresql/pgbackrest.conf --stanza=synveda \
 case "$action:$#" in
     info:7)
         exec gosu postgres pgbackrest "$@" --log-level-console=off --output=json info
+        ;;
+    verify-all:7)
+        exec gosu postgres pgbackrest "$@" --log-level-console=off --output=text --verbose verify
         ;;
     verify:8)
         backup_set=$8

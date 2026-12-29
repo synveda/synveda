@@ -73,14 +73,14 @@ What these values require of the current mechanism:
 The drill cadence and custodian key rows above also changed on 2026-12-21.
 [ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
 Custody generations, scheduled bound backups, restore under generations,
-the drill's full-repository `verify` and window expiry on the current
-repository path are implemented in source (see Implemented, 2026-12-23 and
-2026-12-26). Still to do:
-- expiry on a superseded repository path until its removal, which needs
-  the source to keep its passphrase until then (owner decision, 2026-12-26),
-  and the drill's full verify of each superseded path still in the window;
-  a production repository move waits for both (see Implemented, 2026-12-29,
-  repository move);
+the drill's full-repository `verify`, window expiry on the current
+repository path and the drill's verify of each superseded path are
+implemented in source (see Implemented, 2026-12-23, 2026-12-26 and
+2026-12-29). Still to do:
+- expiry and removal of a superseded repository path, which needs the
+  source to keep its passphrase until then (owner decision, 2026-12-26); a
+  production repository move waits for it (see Implemented, 2026-12-29,
+  superseded path verify);
 - a local object-lock rehearsal;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
   bound, and `--process-max` is not set, because a standalone verify on a
@@ -263,6 +263,46 @@ and full `verify`.
   `20261227-122336F` at `0/47000090` and closed the record, and
   `compose-up` converged. Drills passed with repository verify: gen-3 to
   `name:before-kek4` (277 s) and gen-4 at latest (278 s).
+
+### Implemented (2026-12-29, source): superseded path verify
+
+- Owner decisions (2026-12-29): expiry and removal of superseded paths land
+  after this verify, in two PRs; a failed or missing superseded verify holds
+  expiry on every path (75) but leaves the drill passed; a path eligible for
+  removal will not need a passing verify; in a chain of moves, a path is
+  removed only once the current path alone covers the window.
+- `pitr-drill.sh` takes `SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR`, holding
+  only `<generation>.conf` files (78 otherwise, before the restore). After a
+  passing restore and full verify it runs `pitr-verify` per file with
+  `SYNVEDA_PITR_VERIFY_GENERATION` and `SYNVEDA_PITR_VERIFY_CONFIG_FILE`:
+  the generation's custody bundle is opened, the staged configuration must
+  name that generation's repository with the escrowed passphrase, and a
+  `pitr-path` one-shot runs `info` and a `verify` without `--set` (the new
+  `verify-all` arm). Drill record `synveda-pitr-drill-v4` adds
+  `superseded_verify`, and expiry refuses v3 records as retired. The textfile
+  gains per-generation success and duration gauges.
+- `pitr-expire` reads `pitr-superseded/` before any claim: each record must
+  name a generation and successor the custody root holds (78), its stored
+  configuration must name that generation's repository and not overlap the
+  installed one, and the authorising drill must list a passing verify of
+  every path (75). `superseded-record` refuses a record another successor
+  wrote (73), which a reset into a new custody root could leave.
+- Evidence: planner unit tests (record v4 and the retired v3, the hold, the
+  path reader's refusals including an orphan record, the generation check,
+  the record collision, and the drill's name refusals, verify loop, record
+  and textfile) and fake-Docker lifecycle tests (verify mode after a move
+  and from a restored target, a corrupt path, a configuration of another
+  path refused before any one-shot, the hold, and the real-Compose render
+  of `pitr-path` beside the custody opener).
+- Live (2026-12-29, a4seal, final tree): gen-6 drills at latest presented
+  the configurations `pitr-superseded/` kept for gen-4 (`/synveda/a4seal`)
+  and gen-5 (`/synveda/a4seal-5`). With gen-5's passphrase edited, the drill
+  passed in 290 s; gen-4's path verified 13 full backups in 15 s and gen-5
+  was refused in 2 s because its passphrase differs from the escrowed one.
+  With both as kept, the drill passed in 284 s and gen-5's path verified 2
+  backups in 5 s. On the source, `pitr-expire` refused a v3 record as
+  retired (78), held on the drill that failed gen-5 (75), and expired on the
+  drill that verified both (0, nothing yet outside the window).
 
 ### Implemented (2026-12-29, source): repository move
 

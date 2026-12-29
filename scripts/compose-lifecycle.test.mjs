@@ -516,10 +516,18 @@ case " $* " in
   *" -T pitr-path info "*)
     if [ -n "\${SYNVEDA_FAKE_PITR_PATH_INFO:-}" ]; then
       cat "$SYNVEDA_FAKE_PITR_PATH_INFO"
+    elif [ -n "\${SYNVEDA_FAKE_PITR_SUPERSEDED_PATH:-}" ] &&
+      grep -qx "repo1-path=$SYNVEDA_FAKE_PITR_SUPERSEDED_PATH" "$SYNVEDA_PITR_PATH_CONFIG_FILE"; then
+      # A superseded path keeps the state the project read before its move.
+      cat "$SYNVEDA_FAKE_PITR_INFO"
     else
       printf '%s\\n' '[{"archive":[],"backup":[],"cipher":"aes-256-cbc","db":[],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":1,"message":"missing stanza path"}}],"status":{"code":1,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"missing stanza path"}}]'
     fi
     exit 0
+    ;;
+  *" -T pitr-path verify-all "*)
+    fake-pitr-repository verify-all "$SYNVEDA_FAKE_PITR_INFO"
+    exit "\${SYNVEDA_FAKE_PITR_PATH_VERIFY_STATUS:-0}"
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" stanza-create "*)
     [ "$fake_pitr_info" != "\${SYNVEDA_FAKE_PITR_STANZA_FAIL_INFO:-none}" ] || exit 57
@@ -1236,6 +1244,18 @@ function prepareRepositoryMove(state) {
   return { inputs, installed, staged, original, held, replacementConfig, moved, environment, seal };
 }
 
+// A passing pitr-drill.sh record of a generation, finished secondsAgo ago.
+function writeDrillRecord(drills, { project, generation, backupLabel, name, secondsAgo, supersededVerify = [] }) {
+  const finishedAt = new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  writeFileSync(join(drills, `${generation}-${name}.json`), `${JSON.stringify({
+    format: "synveda-pitr-drill-v4", source_project: project, generation, backup_label: backupLabel,
+    target_project: `synveda-development-${name}`, recovery_target: "latest", started_at: finishedAt,
+    finished_at: finishedAt, passed_at: finishedAt, duration_seconds: 600, repository_verify: "passed",
+    repository_verify_seconds: 30, result: "passed", exit_status: 0, cleanup_status: 0,
+    generation_created_at: "2026-10-22T18:15:00Z", generation_age_seconds: 1, superseded_verify: supersededVerify,
+  })}\n`);
+}
+
 function writePitrState(path, stanza) {
   writeFileSync(path, JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'), { mode: 0o600 });
   return path;
@@ -1821,6 +1841,23 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
     assert.equal(verifiedTarget.status, 0, verifiedTarget.stderr);
     assert.match(verifiedTarget.stdout, /the archive and all 3 full backups are valid/);
     assert.doesNotMatch(readFileSync(target.log, "utf8"), /<up>|<restart>|<stop>|<--set=/);
+    // The drill verifies a generation's own path from the restored target too.
+    const presented = join(target.scratch, "presented");
+    privateDirectoryForLifecycleTest(presented);
+    copyFileSync(join(source.runtime, "pgbackrest.conf"), join(presented, "gen-1.conf"));
+    chmodSync(join(presented, "gen-1.conf"), 0o600);
+    writeFileSync(target.log, "");
+    const verifiedPath = run(target, "pitr-verify", {
+      ...restore, SYNVEDA_PITR_VERIFY_GENERATION: "gen-1", SYNVEDA_PITR_VERIFY_CONFIG_FILE: join(presented, "gen-1.conf"),
+      SYNVEDA_FAKE_PITR_SUPERSEDED_PATH: "/synveda/test-project",
+    });
+    assert.equal(verifiedPath.status, 0, verifiedPath.stderr);
+    assert.match(verifiedPath.stdout, new RegExp(
+      `repository verify passed for the superseded path of ${source.project}/gen-1: the archive and all 3 full backups are valid`,
+    ));
+    const pathCalls = readFileSync(target.log, "utf8");
+    assert.match(pathCalls, /<recovery-custody-open>[\s\S]*<pitr-path> <info>[\s\S]*<pitr-path> <verify-all>/);
+    assert.doesNotMatch(pathCalls, /<up>|<restart>|<stop>|<pitr-repository>/);
     const drillRoot = join(target.scratch, "drills");
     privateDirectoryForLifecycleTest(drillRoot);
     const expired = run(target, "pitr-expire", { ...restore, SYNVEDA_PITR_DRILL_RESULT_ROOT: drillRoot });
@@ -1895,15 +1932,10 @@ test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pa
     assert.ok(!existsSync(lock), "a waiting expiry frees the project lock");
 
     const backups = pitrState(inputs).backup.map((entry) => entry.label);
-    const second = (offset) => new Date(Date.now() + offset * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-    const drillRecord = (name, finishedAt) => writeFileSync(join(drills, `gen-1-${name}.json`), `${JSON.stringify({
-      format: "synveda-pitr-drill-v3", source_project: state.project, generation: "gen-1", backup_label: backups.at(-1),
-      target_project: `synveda-development-${name}`, recovery_target: "latest", started_at: finishedAt,
-      finished_at: finishedAt, passed_at: finishedAt, duration_seconds: 600, repository_verify: "passed",
-      repository_verify_seconds: 30, result: "passed", exit_status: 0, cleanup_status: 0,
-      generation_created_at: "2026-10-22T18:15:00Z", generation_age_seconds: 1,
-    })}\n`);
-    drillRecord("acceptance-drill-1", second(-3600));
+    const drillRecord = (name, secondsAgo) => writeDrillRecord(drills, {
+      project: state.project, generation: "gen-1", backupLabel: backups.at(-1), name, secondsAgo,
+    });
+    drillRecord("acceptance-drill-1", 3600);
     writeFileSync(state.log, "");
     const expired = run(state, "pitr-expire", expiry);
     assert.equal(expired.status, 0, expired.stderr);
@@ -1925,14 +1957,14 @@ test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pa
     assert.equal(again.status, 75, again.stderr);
     assert.match(again.stderr, /since drill synveda-development-acceptance-drill-1 authorised the last expiry/);
 
-    drillRecord("acceptance-drill-2", second(-1800));
+    drillRecord("acceptance-drill-2", 1800);
     const gap = join(state.scratch, "gap");
     writeFileSync(gap, pitrListing([1, 2, 3]));
     const broken = run(state, "pitr-expire", { ...expiry, SYNVEDA_FAKE_PITR_LISTING: gap });
     assert.equal(broken.status, 65, broken.stderr);
     assert.match(broken.stderr, /archived WAL is incomplete/);
     assert.ok(!existsSync(lock), "a broken window alerts without blocking the next backup");
-    drillRecord("acceptance-drill-3", second(-900));
+    drillRecord("acceptance-drill-3", 900);
     const unsettled = run(state, "pitr-expire", expiry);
     assert.equal(unsettled.status, 78, unsettled.stderr);
     assert.match(unsettled.stderr, /drill synveda-development-acceptance-drill-2 authorised did not pass its checks/);
@@ -2037,6 +2069,68 @@ test("a seal ceremony moves the repository inside the writer stop and resumes on
     assert.equal(closed.successor_backup_label, bound.label);
     assert.match(closed.successor_backup_stopped_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     assert.equal(pitrState(inputs).backup.at(-1).label, superseded.marker_backup_label, "the superseded path keeps its backups");
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a superseded path is verified through its generation's custody bundle and holds expiry on every path until a drill verifies it", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    const { inputs, held, replacementConfig, environment, seal } = prepareRepositoryMove(state);
+    assert.equal(seal("gen-2", { SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig }).status, 0);
+    const supersededRoot = join(dirname(state.secrets), "pitr-superseded");
+    // The drill host holds a copy of the configuration the source kept.
+    const presented = join(held, "gen-1.conf");
+    copyFileSync(join(supersededRoot, "gen-1", "pgbackrest.conf"), presented);
+    chmodSync(presented, 0o600);
+    const pathEnvironment = { ...environment, SYNVEDA_FAKE_PITR_SUPERSEDED_PATH: "/synveda/test-project" };
+    const verify = (extra = {}) => run(state, "pitr-verify", {
+      ...pathEnvironment, SYNVEDA_PITR_VERIFY_GENERATION: "gen-1", SYNVEDA_PITR_VERIFY_CONFIG_FILE: presented, ...extra,
+    });
+
+    writeFileSync(state.log, "");
+    const verified = verify();
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.match(verified.stdout, /repository verify passed for the superseded path of .*\/gen-1: the archive and all 2 full backups are valid/);
+    const calls = readFileSync(state.log, "utf8");
+    assert.ok(calls.indexOf("<recovery-custody-open>") < calls.indexOf("<pitr-path> <info>"), calls);
+    assert.match(calls, /<run> <--rm> <--no-deps> <-T> <pitr-path> <verify-all>/);
+    assert.doesNotMatch(calls, /<pgbackrest>.*<verify>/, "the installed path is not verified");
+    const corrupt = verify({ SYNVEDA_FAKE_PITR_PATH_VERIFY_STATUS: "1" });
+    assert.equal(corrupt.status, 78, corrupt.stderr);
+    assert.match(corrupt.stderr, /repository verification found corrupt or unreadable backup material/);
+    writeFileSync(state.log, "");
+    const mismatched = verify({ SYNVEDA_PITR_VERIFY_CONFIG_FILE: replacementConfig });
+    assert.equal(mismatched.status, 78, mismatched.stderr);
+    assert.match(mismatched.stderr, /names a different repository than the custody set/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<pitr-path>/);
+    const half = run(state, "pitr-verify", { ...pathEnvironment, SYNVEDA_PITR_VERIFY_GENERATION: "gen-1" });
+    assert.equal(half.status, 64, half.stderr);
+    assert.match(half.stderr, /sets SYNVEDA_PITR_VERIFY_GENERATION .* and SYNVEDA_PITR_VERIFY_CONFIG_FILE together/);
+
+    assert.equal(run(state, "pitr-backup", environment).status, 0);
+    const drills = join(state.scratch, "drills");
+    privateDirectoryForLifecycleTest(drills);
+    const expiry = { ...environment, SYNVEDA_PITR_DRILL_RESULT_ROOT: drills };
+    const label = pitrState(inputs, environment.SYNVEDA_FAKE_PITR_MOVED_INFO).backup.at(-1).label;
+    const drillRecord = (name, secondsAgo, supersededVerify) => writeDrillRecord(drills, {
+      project: state.project, generation: "gen-2", backupLabel: label, name, secondsAgo, supersededVerify,
+    });
+    drillRecord("acceptance-drill-1", 3600, []);
+    writeFileSync(state.log, "");
+    const held75 = run(state, "pitr-expire", expiry);
+    assert.equal(held75.status, 75, held75.stderr);
+    assert.match(held75.stderr, /did not verify the superseded repository path of gen-1 \(not presented\); expiry on every path waits/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<expire>/);
+    assert.ok(!existsSync(lock), "a held expiry frees the project lock");
+
+    drillRecord("acceptance-drill-2", 1800, [{ generation: "gen-1", result: "passed", seconds: 12 }]);
+    const expired = run(state, "pitr-expire", expiry);
+    assert.equal(expired.status, 0, expired.stderr);
+    assert.match(expired.stdout, /authorised by drill synveda-development-acceptance-drill-2/);
   } finally {
     rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });
@@ -2251,6 +2345,7 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     preparePitrProject(source);
     const inputs = pitrInputs(source);
     assert.equal(run(source, "up", { SYNVEDA_PITR_ENABLED: "true" }).status, 0);
+    const sealedConfig = readFileSync(join(source.runtime, "pgbackrest.conf"), "utf8");
     const render = (state, action, extra, args = []) => {
       const capture = join(state.scratch, `render-${action}-${randomBytes(3).toString("hex")}`);
       privateDirectoryForLifecycleTest(capture);
@@ -2392,6 +2487,21 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     }
     assert.match(move.secrets.pgbackrest_path_conf.file, /\/synveda-pitr\.[^/]+\/replacement-config\/pgbackrest\.conf$/);
     assert.deepEqual(move.services.postgres.command, seal.services.postgres.command);
+
+    // A drill verifies a superseded path through the same one-shot, beside the
+    // custody opener for the generation that names it.
+    const presenting = join(source.scratch, "render-superseded");
+    privateDirectoryForLifecycleTest(presenting);
+    writeFileSync(join(presenting, "render-1.conf"), sealedConfig, { mode: 0o600 });
+    const verifying = render(source, "pitr-verify", {
+      ...inputs.environment,
+      SYNVEDA_PITR_VERIFY_GENERATION: "render-1",
+      SYNVEDA_PITR_VERIFY_CONFIG_FILE: join(presenting, "render-1.conf"),
+      SYNVEDA_FAKE_PITR_SUPERSEDED_PATH: /^repo1-path=(.*)$/m.exec(sealedConfig)[1],
+    });
+    assert.deepEqual(sources(verifying.services["pitr-path"]), ["pgbackrest_path_conf"]);
+    assert.match(verifying.secrets.pgbackrest_path_conf.file, /\/synveda-pitr\.[^/]+\/superseded-config\/pgbackrest\.conf$/);
+    assert.deepEqual(sources(verifying.services["recovery-custody-open"]), sources(seal.services["recovery-custody-open"]));
 
     const tenant = "0198f7c4-1c55-7a52-b7c1-6c1f0e2a7d10";
     const lifecycle = render(source, "tenant", {}, ["inventory", "--tenant", tenant]);

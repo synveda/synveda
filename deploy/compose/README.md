@@ -873,7 +873,7 @@ disposable `acceptance-drill-*` project. Once that restore passes, it runs
 `pitr-verify` against the target: a `verify` of every retained backup and the
 whole archive, outside the timed restore. Then it removes only that project.
 It refuses a target that already holds a restore. It writes a JSON record
-(`synveda-pitr-drill-v3`) and a Prometheus textfile `pitr-drill.prom` into
+(`synveda-pitr-drill-v4`) and a Prometheus textfile `pitr-drill.prom` into
 `SYNVEDA_PITR_DRILL_RESULT_ROOT`. The record names the restored backup label,
 the full verify's result and duration and, for a pass, the pass time. The
 textfile has the result, the restore's duration (first command to browser
@@ -881,6 +881,22 @@ login), the full verify's result and duration, generation age, last-success
 time and whether the target was removed, which `reset` decides. A drill passes
 only when both the restore and the full verify pass. A failed `down` or `reset` prints both commands' output on stderr; a target
 the drill could not remove is also named there, and the drill exits non-zero.
+
+After a [repository move](#repository-move), the source keeps each superseded
+path's configuration in `pitr-superseded/<generation>/pgbackrest.conf`.
+Copy each to `<generation>.conf` in a mode-0700 directory on the restore host
+and name it in `SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR`; anything else in
+that directory is refused with 78 before the restore. After a passing restore
+and full verify, the drill runs `pitr-verify` once per file with
+`SYNVEDA_PITR_VERIFY_GENERATION` and `SYNVEDA_PITR_VERIFY_CONFIG_FILE`. That
+opens the generation's custody bundle, requires the configuration to name the
+generation's repository with the escrowed passphrase, and verifies every
+backup and the archive on that path through a `pitr-path` one-shot. The
+record lists each path's result and duration in `superseded_verify`, and the
+textfile has `synveda_pitr_drill_superseded_verify_success` and
+`synveda_pitr_drill_superseded_verify_duration_seconds` per generation. A
+failed superseded verify leaves the drill passed and its exit status 0; it is
+named on stderr and holds expiry on the source (exit 75).
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
@@ -890,6 +906,7 @@ SYNVEDA_PITR_DRILL_IPV4_POOL=10.231.47.0/24 \
 SYNVEDA_PITR_DRILL_RESULT_ROOT=/var/lib/synveda-drills \
 SYNVEDA_PITR_DRILL_REPOSITORY_CONFIG=/custodian/restore-pgbackrest.conf \
 SYNVEDA_RECOVERY_CUSTODY_KEY_FILE=/custodian/synveda-custody.key \
+SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR=/custodian/superseded \
 deploy/compose/scripts/pitr-drill.sh
 ```
 
@@ -923,6 +940,13 @@ generation on the configured repository; a generation the custody root does
 not hold never authorises. It must be at most eight days old, name a backup
 still in `info`, and have finished after the last pass an expiry spent.
 
+Every superseded path in `pitr-superseded/` still holds earlier generations'
+backups, so the authorising record must list a passing verify of each one;
+otherwise no path expires (exit 75). A superseded record whose generation or
+successor the custody root does not hold, for example after a `reset` into a
+new custody root, is refused with 78: deal with its bucket path, then move
+`pitr-superseded/<generation>` out of the project runtime.
+
 pgBackRest's time retention (14 days, archive retention unset, never `--set`)
 keeps the newest full backup that ended before the window began, every newer
 one, and the WAL from the oldest kept backup on. Restore starts only from a
@@ -938,22 +962,25 @@ window began (or the oldest, in a repository younger than the window), every
 newer backup and the drill-verified backup to remain, with contiguous WAL
 from the oldest retained backup to the newest backup's stop. Only then does
 it mark the claim checked. Expiry runs only on the repository path the
-project's configuration names; removing a path a new cipher passphrase
-superseded is not implemented yet.
+project's configuration names; expiring and removing superseded paths is not
+implemented yet.
 
 Alert on the script's exit status (`make compose-pitr-expire` reports every
 failure as 2). It exits 75 while expiry waits: no record, the newest drill
 failed, no drill of a generation on the configured repository has passed,
 the pass is older than eight days, names a backup no longer in the
 repository or older than the anchor, is no newer than the last spent pass,
-or the anchor is unbound. It exits 65 when a backup or WAL the window needs
+did not verify every superseded path, or the anchor is unbound. It exits 65 when a backup or WAL the window needs
 is missing after expiry. Neither keeps the project lock, so the next
 scheduled backup still runs. While a claim is not marked checked (expiry
 failed or exited 65), every later run is refused with 78: compare the
 backups `pitr-expiry.json` lists with `info`, then remove the file. A record
 in an older format, a malformed record or another project's record is also
-refused with 78: move it out of the directory. Drill records written before
-`synveda-pitr-drill-v3` lack the full verify and never authorise expiry.
+refused with 78: move it out of the directory. That includes drill records
+written before `synveda-pitr-drill-v4`, which list no superseded path verify.
+Upgrade the source and restore hosts together: until both run this release,
+`pitr-expire` refuses the other's records with 78, and after the old records
+are moved out it waits (75) for the next drill.
 
 ### KEK replacement
 
@@ -1018,9 +1045,9 @@ repository path, and the move happens inside a seal ceremony. Edited in
 place, an endpoint, port, bucket or path is refused before any writer stops;
 a passphrase no longer opens the path's metadata, so the seal's stanza check
 fails before the writer stop. Do not move a
-production source's repository yet: until the follow-up release, the
-superseded path is neither verified by the drill nor expired, so it grows
-and its backups go unchecked.
+production source's repository yet: the drill verifies a superseded path and
+it holds expiry until verified, but until the follow-up release it is never
+expired or removed, so it grows.
 
 1. Write the complete replacement `pgbackrest.conf` to a mode-0600 file
    outside the repository, the project runtime and the custody root. Give it

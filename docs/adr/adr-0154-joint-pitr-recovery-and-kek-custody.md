@@ -20,7 +20,8 @@ implemented for the KEK, which now changes inside the seal's writer stop. A
 cipher passphrase change does not yet start a new repository path, and
 database and convergence credentials still change before the seal (see the
 second set of 2026-12-26 notes). Window expiry (4) is implemented on the current
-repository path; removing a superseded path is not. Object lock (5) is not
+repository path, and drills verify superseded paths, which hold expiry until
+verified; expiring and removing a superseded path is not. Object lock (5) is not
 implemented. None of it counts as evidence until the object-lock rehearsal
 and the live drill pass.
 
@@ -309,6 +310,25 @@ Implementation notes (2026-12-29, repository move):
   the installed file tells a rerun which side of the switch it is on.
 - The owner accepted on 2026-12-28 that a restored target's marker covers
   only the source paths known at its restore, as a documented limit.
+
+Implementation notes (2026-12-29, superseded path verify):
+- The owner split the follow-up on 2026-12-29: drill verification of
+  superseded paths and the hold first, then their expiry and removal. A
+  failed or missing superseded verify holds expiry on every path but leaves
+  the drill passed, since the restore host cannot know which paths are still
+  live. A path eligible for removal will not need a passing verify, and in a
+  chain of moves a path is removed only once the current path alone covers
+  the window.
+- The drill presents each superseded path's configuration as
+  `<generation>.conf`. The generation's custody bundle is opened, and the
+  configuration must name that generation's repository with the escrowed
+  passphrase before a `pitr-path` one-shot verifies every backup and the
+  archive on the path. Drill record v4 lists each result, and expiry
+  refuses v3 records as retired, with no compatibility reader.
+- `pitr-expire` reads `pitr-superseded/` before it spends a pass: every
+  record must name generations the custody root holds and a configuration
+  for that generation's repository apart from the installed one, and the
+  authorising drill must have verified every path.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal
