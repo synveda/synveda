@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1188,6 +1189,8 @@ function drillHarness() {
   stub("generate-issuer.sh", ":");
   stub("compose.sh", `${target}
 echo "$1\${SYNVEDA_PITR_VERIFY_GENERATION:+ $SYNVEDA_PITR_VERIFY_GENERATION \${SYNVEDA_PITR_VERIFY_CONFIG_FILE##*/}}" >> "$DRILL_CALLS"
+# compose.sh refuses any other spelling of an operator path.
+case "\${SYNVEDA_PITR_VERIFY_CONFIG_FILE:-}" in *//*) exit 64 ;; esac
 case "$1" in
   pitr-restore)
     [ "$DRILL_RESTORE_STATUS" = 0 ] || exit "$DRILL_RESTORE_STATUS"
@@ -1255,6 +1258,13 @@ test("a drill verifies each presented superseded path after a passing restore an
     assert.match(metrics, /^synveda_pitr_drill_superseded_verify_success\{generation="gen-x"\} 0$/m);
     assert.match(metrics, /^synveda_pitr_drill_superseded_verify_duration_seconds\{generation="gen-x"\} \d+$/m);
 
+    // A trailing slash on the directory reaches compose.sh as one plain path.
+    const slashed = harness.drillWith("acceptance-drill-s3", 0, 0, {
+      ...superseded, SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR: `${configs}//`,
+    });
+    assert.equal(slashed.status, 0, slashed.stderr);
+    assert.deepEqual(harness.record("acceptance-drill-s3").superseded_verify.map(({ result }) => result), ["passed", "failed"]);
+
     const unrestored = harness.drillWith("acceptance-drill-s2", 69, 0, superseded);
     assert.equal(unrestored.status, 69, unrestored.stderr);
     assert.deepEqual(harness.calls("acceptance-drill-s2"), ["pitr-restore", "down", "reset"]);
@@ -1269,6 +1279,20 @@ test("a drill verifies each presented superseded path after a passing restore an
       assert.equal(existsSync(join(harness.root, `acceptance-drill-r${index}.calls`)), false);
       rmSync(join(configs, name));
     }
+    // 64 configurations of 64-character names keep the record under expiry's 16 KiB read.
+    for (let index = 0; index < 63; index += 1) {
+      writeFileSync(join(configs, `${String(index).padStart(2, "0")}${"g".repeat(62)}.conf`), CONFIG, { mode: 0o600 });
+    }
+    rmSync(join(configs, "gen-x.conf"));
+    const most = harness.drillWith("acceptance-drill-m1", 0, 0, { ...superseded, DRILL_FAILED_SUPERSEDED: "" });
+    assert.equal(most.status, 0, most.stderr);
+    assert.equal(harness.record("acceptance-drill-m1").superseded_verify.length, 64);
+    assert.ok(statSync(join(harness.results, "gen-1-acceptance-drill-m1.json")).size < 16 * 1024);
+    writeFileSync(join(configs, "gen-x.conf"), CONFIG, { mode: 0o600 });
+    const tooMany = harness.drillWith("acceptance-drill-m2", 0, 0, superseded);
+    assert.equal(tooMany.status, 78, tooMany.stderr);
+    assert.match(tooMany.stderr, /holds more than 64 configurations/);
+    assert.equal(existsSync(join(harness.root, "acceptance-drill-m2.calls")), false);
   } finally {
     for (const dir of [harness.root, harness.custody]) rmSync(dir, { recursive: true, force: true });
   }

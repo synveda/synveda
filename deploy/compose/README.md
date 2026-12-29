@@ -886,7 +886,7 @@ After a [repository move](#repository-move), the source keeps each superseded
 path's configuration in `pitr-superseded/<generation>/pgbackrest.conf`.
 Copy each to `<generation>.conf` in a mode-0700 directory on the restore host
 and name it in `SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR`; anything else in
-that directory is refused with 78 before the restore. After a passing restore
+that directory, or more than 64 files, is refused with 78 before the restore. After a passing restore
 and full verify, the drill runs `pitr-verify` once per file with
 `SYNVEDA_PITR_VERIFY_GENERATION` and `SYNVEDA_PITR_VERIFY_CONFIG_FILE`. That
 opens the generation's custody bundle, requires the configuration to name the

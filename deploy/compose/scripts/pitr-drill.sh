@@ -51,9 +51,26 @@ case "$keep_target" in true|false) ;; *) refuse "SYNVEDA_PITR_DRILL_KEEP must be
 binding=$custody_root/$generation/binding.json
 [ -f "$binding" ] && [ ! -L "$binding" ] || refuse "custody generation $generation has no binding record" 78
 # Each <generation>.conf is the configuration pitr-superseded/<generation>
-# keeps on the source; the generation's custody bundle must open it.
+# keeps on the source; the generation's custody bundle must open it. The
+# record holds one entry per file, so their number stays inside the size
+# expiry reads.
+max_superseded_configs=64
 if [ -n "$superseded_config_dir" ]; then
-    case "$superseded_config_dir" in /*) ;; *) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR must be absolute" ;; esac
+    # compose.sh accepts one spelling of each path.
+    while :; do
+        case "$superseded_config_dir" in
+            /*/) superseded_config_dir=${superseded_config_dir%/} ;;
+            *) break ;;
+        esac
+    done
+    case "$superseded_config_dir" in
+        /) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR path was refused" ;;
+        /*) ;;
+        *) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR must be absolute" ;;
+    esac
+    case "$superseded_config_dir" in
+        *//*|*/./*|*/../*|*/.|*/..|*[[:space:]]*) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR path was refused" ;;
+    esac
     [ -d "$superseded_config_dir" ] && [ ! -L "$superseded_config_dir" ] && \
         [ "$(mode_of "$superseded_config_dir")" = 700 ] || \
         refuse "superseded configuration directory must be an existing mode-0700 directory" 78
@@ -75,6 +92,9 @@ if [ -n "$superseded_config_dir" ]; then
             refuse "superseded configuration $superseded_name is not a regular file" 78
         superseded_generations="$superseded_generations $superseded_generation"
     done
+    set -- $superseded_generations
+    [ "$#" -le "$max_superseded_configs" ] || \
+        refuse "superseded configuration directory holds more than $max_superseded_configs configurations" 78
 fi
 
 runtime=${SYNVEDA_COMPOSE_RUNTIME:-development}
