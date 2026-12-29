@@ -970,9 +970,10 @@ failure as 2). It exits 75 while expiry waits: no record, the newest drill
 failed, no drill of a generation on the configured repository has passed,
 the pass is older than eight days, names a backup no longer in the
 repository or older than the anchor, is no newer than the last spent pass,
-did not verify every superseded path, or the anchor is unbound. It exits 65 when a backup or WAL the window needs
-is missing after expiry. Neither keeps the project lock, so the next
-scheduled backup still runs. While a claim is not marked checked (expiry
+or did not verify every superseded path, or the anchor is unbound.
+
+It exits 65 when a backup or WAL the window needs is missing after expiry.
+Neither keeps the project lock, so the next scheduled backup still runs. While a claim is not marked checked (expiry
 failed or exited 65), every later run is refused with 78: compare the
 backups `pitr-expiry.json` lists with `info`, then remove the file. A record
 in an older format, a malformed record or another project's record is also
