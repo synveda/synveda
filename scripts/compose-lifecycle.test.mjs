@@ -208,7 +208,8 @@ switch (command) {
     break;
   case "backup": {
     const at = next + 1;
-    const time = 1792692960 + 60 * stanza.backup.length;
+    // Backups default to 2026-10-22, long outside the window; a run may date them otherwise.
+    const time = Number(process.env.SYNVEDA_FAKE_PITR_BACKUP_EPOCH ?? 1792692960) + 60 * stanza.backup.length;
     stanza.backup.push({
       archive: { start: wal(at), stop: wal(at) }, backrest: { format: 5, version: "2.60.2" },
       database: { id: 1, "repo-key": 1 }, error: false,
@@ -512,13 +513,42 @@ if [ -n "\${SYNVEDA_FAKE_PITR_MOVED_PATH:-}" ] &&
   grep -qx "repo1-path=$SYNVEDA_FAKE_PITR_MOVED_PATH" "$SYNVEDA_FAKE_PITR_STAGED_CONFIG"; then
   fake_pitr_info=$SYNVEDA_FAKE_PITR_MOVED_INFO
 fi
+# A superseded path keeps the state the project read before its move.
+fake_superseded_path() {
+  [ -n "\${SYNVEDA_FAKE_PITR_SUPERSEDED_PATH:-}" ] &&
+    grep -qx "repo1-path=$SYNVEDA_FAKE_PITR_SUPERSEDED_PATH" "$SYNVEDA_PITR_PATH_CONFIG_FILE"
+}
 case " $* " in
+  *" -T pitr-path expire "*)
+    fake_superseded_path || exit 64
+    fake-pitr-repository expire "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    exit 0
+    ;;
+  *" -T pitr-path archive-list "*)
+    fake_superseded_path || exit 64
+    cat "$SYNVEDA_FAKE_PITR_LISTING"
+    exit 0
+    ;;
+  *" -T pitr-path remove "*)
+    fake_superseded_path || exit 64
+    # stanza-delete leaves the path reporting missing stanza data; a stop
+    # part way leaves the same report over data files.
+    printf '%s\n' '[{"archive":[],"backup":[],"cipher":"aes-256-cbc","db":[],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":3,"message":"missing stanza data"}}],"status":{"code":3,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"missing stanza data"}}]' > "$SYNVEDA_FAKE_PITR_INFO"
+    exit 0
+    ;;
+  *" -T pitr-path list "*)
+    fake_superseded_path || exit 64
+    if [ "\${SYNVEDA_FAKE_PITR_REMOVE_PARTIAL:-0}" = 0 ]; then
+      printf '%s\n' '{".":{"type":"path"},"archive/synveda/17-1/0000000100000000/":{"type":"file","size":0,"time":1}}'
+    else
+      printf '%s\n' '{"archive/synveda/17-1/0000000100000000/000000010000000000000004-ab.gz":{"type":"file","size":16512,"time":1}}'
+    fi
+    exit 0
+    ;;
   *" -T pitr-path info "*)
     if [ -n "\${SYNVEDA_FAKE_PITR_PATH_INFO:-}" ]; then
       cat "$SYNVEDA_FAKE_PITR_PATH_INFO"
-    elif [ -n "\${SYNVEDA_FAKE_PITR_SUPERSEDED_PATH:-}" ] &&
-      grep -qx "repo1-path=$SYNVEDA_FAKE_PITR_SUPERSEDED_PATH" "$SYNVEDA_PITR_PATH_CONFIG_FILE"; then
-      # A superseded path keeps the state the project read before its move.
+    elif fake_superseded_path; then
       cat "$SYNVEDA_FAKE_PITR_INFO"
     else
       printf '%s\\n' '[{"archive":[],"backup":[],"cipher":"aes-256-cbc","db":[],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":1,"message":"missing stanza path"}}],"status":{"code":1,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"missing stanza path"}}]'
@@ -1102,6 +1132,12 @@ function recoveryRoots(state) {
   };
 }
 
+/** Requires each marker, a literal or a pattern, to appear in `calls` after the one before it. */
+function assertCallOrder(calls, markers) {
+  const positions = markers.map((marker) => typeof marker === "string" ? calls.indexOf(marker) : calls.search(marker));
+  assert.ok(positions.every((index, position) => index >= 0 && (position === 0 || index > positions[position - 1])), calls);
+}
+
 function privateDirectoryForLifecycleTest(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   chmodSync(path, 0o700);
@@ -1288,7 +1324,7 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
     assert.match(calls, /compose\.postgres\.pitr\.yaml/);
     assert.match(calls, /compose\.recovery-custody\.yaml/);
     assert.match(calls, /<--pg1-user=synveda_owner> .*<stanza-create>/);
-    const order = [
+    assertCallOrder(calls, [
       "<stanza-create>",
       "<check>",
       "<stop> <--timeout> <210> <gateway> <worker> <keycloak-realm-convergence> <keycloak>",
@@ -1298,8 +1334,7 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
       "<recovery-custody-open>",
       "<--repo=1> <--set=20261022-181700F> <--annotation=synveda-generation=",
       "<--no-recreate> <keycloak> <keycloak-realm-convergence> <worker> <gateway>",
-    ].map((marker) => calls.indexOf(marker));
-    assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), calls);
+    ]);
     assert.doesNotMatch(calls, /<--pg1-path=[^>]*>[^\n]*<annotate>/);
     const generation = join(inputs.custody, "gen-1");
     assert.deepEqual(readdirSync(generation).sort(), ["binding.json", "custody.svrc"]);
@@ -1618,13 +1653,12 @@ test("a KEK replacement runs inside the seal ceremony, installs the KEK after it
     const failed = replace("gen-2", { SYNVEDA_FAKE_PITR_BACKUP_FAIL: "1" });
     assert.equal(failed.status, 57, failed.stderr);
     const failedCalls = readFileSync(state.log, "utf8");
-    const order = [
+    assertCallOrder(failedCalls, [
       "<stop> <--timeout> <210> <gateway>",
       "pg_create_restore_point('synveda.ceremony')",
       "<run> <--rm> <--no-deps> <kms-rewrap>",
       "<--start-fast> <--no-expire-auto> <--type=full> <backup>",
-    ].map((marker) => failedCalls.indexOf(marker));
-    assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), failedCalls);
+    ]);
     assert.equal(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), replacementKey);
     assert.equal(readFileSync(join(state.secrets, "synveda_kms_key_ref"), "utf8"), "local:replacement-1\n");
     const record = JSON.parse(readFileSync(join(dirname(state.secrets), "pitr-ceremony.json"), "utf8"));
@@ -1794,7 +1828,7 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
       );
     }
     const calls = readFileSync(target.log, "utf8");
-    const order = [
+    assertCallOrder(calls, [
       "<recovery-custody-open>",
       "<pitr-repository> <info>",
       "<pitr-repository> <verify> <20261022-181700F>",
@@ -1809,8 +1843,7 @@ test("PITR restore selects a bound backup and proves custody and WAL coverage be
       "<run> <--rm> <--no-deps> <recovery-key-refusal>",
       "<--no-recreate> <--scale> <browser-acceptance=0>",
       "<--force-recreate> <browser-acceptance>",
-    ].map((marker) => calls.indexOf(marker));
-    assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), calls);
+    ]);
     assert.doesNotMatch(calls, /<up>[^\n]*<--wait>[^\n]*<(?:keycloak-)?database-bootstrap>/);
     assert.match(calls, /compose\.postgres\.pitr\.restore\.yaml/);
     assert.doesNotMatch(`${restored.stdout}${restored.stderr}${calls}`, new RegExp(`private-key-sentinel|${PITR_CIPHER}`));
@@ -2075,12 +2108,14 @@ test("a seal ceremony moves the repository inside the writer stop and resumes on
   }
 });
 
-test("a superseded path is verified through its generation's custody bundle and holds expiry on every path until a drill verifies it", () => {
+test("a superseded path is verified through its generation's custody bundle, holds expiry on every path until a drill verifies it, and is trimmed with the current one", () => {
   const state = fixture();
   const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
   try {
-    const { inputs, held, replacementConfig, environment, seal } = prepareRepositoryMove(state);
-    assert.equal(seal("gen-2", { SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig }).status, 0);
+    const { inputs, held, replacementConfig, environment: sealed, seal } = prepareRepositoryMove(state);
+    // Backups from the move on are an hour old, so the current path does not cover the window yet.
+    const environment = { ...sealed, SYNVEDA_FAKE_PITR_BACKUP_EPOCH: String(Math.floor(Date.now() / 1000) - 3600) };
+    assert.equal(seal("gen-2", { ...environment, SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig }).status, 0);
     const supersededRoot = join(dirname(state.secrets), "pitr-superseded");
     // The drill host holds a copy of the configuration the source kept.
     const presented = join(held, "gen-1.conf");
@@ -2114,7 +2149,7 @@ test("a superseded path is verified through its generation's custody bundle and 
     assert.equal(run(state, "pitr-backup", environment).status, 0);
     const drills = join(state.scratch, "drills");
     privateDirectoryForLifecycleTest(drills);
-    const expiry = { ...environment, SYNVEDA_PITR_DRILL_RESULT_ROOT: drills };
+    const expiry = { ...pathEnvironment, SYNVEDA_PITR_DRILL_RESULT_ROOT: drills };
     const label = pitrState(inputs, environment.SYNVEDA_FAKE_PITR_MOVED_INFO).backup.at(-1).label;
     const drillRecord = (name, secondsAgo, supersededVerify) => writeDrillRecord(drills, {
       project: state.project, generation: "gen-2", backupLabel: label, name, secondsAgo, supersededVerify,
@@ -2128,9 +2163,77 @@ test("a superseded path is verified through its generation's custody bundle and 
     assert.ok(!existsSync(lock), "a held expiry frees the project lock");
 
     drillRecord("acceptance-drill-2", 1800, [{ generation: "gen-1", result: "passed", seconds: 12 }]);
+    writeFileSync(state.log, "");
     const expired = run(state, "pitr-expire", expiry);
     assert.equal(expired.status, 0, expired.stderr);
-    assert.match(expired.stdout, /authorised by drill synveda-development-acceptance-drill-2/);
+    // Both backups on the superseded path ended before the window; the newer anchors it.
+    assert.match(expired.stdout, /authorised by drill synveda-development-acceptance-drill-2 of .*; superseded path of gen-1: removed 20261022-181600F; 20261022-181700F through 20261022-181700F remain with contiguous WAL\n/);
+    const expiryCalls = readFileSync(state.log, "utf8");
+    assertCallOrder(expiryCalls, ["<pitr-path> <info>", /<pgbackrest> .*<expire>/,
+      "<pitr-path> <expire> <--repo1-retention-full-type=time> <--repo1-retention-full=14>", "<pitr-path> <archive-list> <17-1>"]);
+    assert.doesNotMatch(expiryCalls, /<pitr-path> <remove>/);
+    assert.match(expiryCalls, /compose\.postgres\.pitr\.path\.yaml/);
+    const claim = JSON.parse(readFileSync(join(state.runtime, "pitr-expiry.json"), "utf8"));
+    assert.deepEqual(claim.superseded.map(({ generation, checked_at: checkedAt }) => [generation, typeof checkedAt]), [["gen-1", "string"]]);
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("a superseded path is removed once the current path covers the window, and a removal that stops short is retried", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    // Every fake backup ended long before the window, so the moved path covers it at once.
+    const { inputs, replacementConfig, environment, seal } = prepareRepositoryMove(state);
+    assert.equal(seal("gen-2", { SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig }).status, 0);
+    assert.equal(run(state, "pitr-backup", environment).status, 0);
+    const supersededPath = join(dirname(state.secrets), "pitr-superseded", "gen-1");
+    const drills = join(state.scratch, "drills");
+    privateDirectoryForLifecycleTest(drills);
+    const expiry = {
+      ...environment, SYNVEDA_PITR_DRILL_RESULT_ROOT: drills, SYNVEDA_FAKE_PITR_SUPERSEDED_PATH: "/synveda/test-project",
+    };
+    const label = pitrState(inputs, environment.SYNVEDA_FAKE_PITR_MOVED_INFO).backup.at(-1).label;
+    // A path due for removal needs no verify from the drill.
+    const drillRecord = (name, secondsAgo) => writeDrillRecord(drills, {
+      project: state.project, generation: "gen-2", backupLabel: label, name, secondsAgo,
+    });
+    const record = () => JSON.parse(readFileSync(join(supersededPath, "path.json"), "utf8"));
+
+    drillRecord("acceptance-drill-1", 3600);
+    writeFileSync(state.log, "");
+    const partial = run(state, "pitr-expire", { ...expiry, SYNVEDA_FAKE_PITR_REMOVE_PARTIAL: "1" });
+    assert.equal(partial.status, 74, partial.stderr);
+    assert.match(partial.stderr, /removal of the superseded path of gen-1 is incomplete; the next authorised pitr-expire retries it/);
+    const calls = readFileSync(state.log, "utf8");
+    assertCallOrder(calls, [/<pgbackrest> .*<expire>/, "<pitr-path> <remove>", "<pitr-path> <info>", "<pitr-path> <list>"]);
+    assert.doesNotMatch(calls, /<pitr-path> <(expire|verify-all)>/);
+    assert.notEqual(record().removal_started_at, null);
+    assert.equal(record().removed_at, null);
+    assert.deepEqual(readdirSync(supersededPath).sort(), ["path.json", "pgbackrest.conf"]);
+    assert.ok(!existsSync(lock), "an incomplete removal frees the project lock");
+    const claim = JSON.parse(readFileSync(join(state.runtime, "pitr-expiry.json"), "utf8"));
+    assert.equal(typeof claim.checked_at, "string", "the current path's expiry settled before the removal");
+    assert.deepEqual(claim.superseded, []);
+
+    const spent = run(state, "pitr-expire", expiry);
+    assert.equal(spent.status, 75, spent.stderr);
+    drillRecord("acceptance-drill-2", 1800);
+    const removed = run(state, "pitr-expire", expiry);
+    assert.equal(removed.status, 0, removed.stderr);
+    assert.match(removed.stdout, /remain with contiguous WAL; superseded path of gen-1 removed\n/);
+    assert.deepEqual(readdirSync(supersededPath), ["path.json"]);
+    assert.notEqual(record().removed_at, null);
+
+    // A removed path is left alone; expiry no longer reaches it.
+    drillRecord("acceptance-drill-3", 900);
+    writeFileSync(state.log, "");
+    const after = run(state, "pitr-expire", expiry);
+    assert.equal(after.status, 0, after.stderr);
+    assert.doesNotMatch(after.stdout, /superseded/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /pitr-path|compose\.postgres\.pitr\.path\.yaml/);
   } finally {
     rmSync(lock, { force: true });
     rmSync(state.scratch, { recursive: true, force: true });

@@ -100,7 +100,8 @@ apalis_profile=false
 lifecycle_default_timeout=900
 if [ "$action" = acceptance ] || [ "$action" = backup ] || \
     [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || [ "$action" = pitr-restore ] || \
-    [ "$action" = pitr-verify ] || [ "$action" = restore-smoke ] || [ "$action" = upgrade-smoke ]; then
+    [ "$action" = pitr-verify ] || [ "$action" = pitr-expire ] || [ "$action" = restore-smoke ] || \
+    [ "$action" = upgrade-smoke ]; then
     lifecycle_default_timeout=3600
 fi
 lifecycle_timeout=${SYNVEDA_COMPOSE_LIFECYCLE_TIMEOUT_SECONDS:-$lifecycle_default_timeout}
@@ -2090,6 +2091,18 @@ if [ -n "$pitr_verify_config_file" ]; then
     resolve_pitr_path_config "$pitr_verify_config_file" SYNVEDA_PITR_VERIFY_CONFIG_FILE superseded
     pitr_verify_config_file=$operator_file
 fi
+# Expiry reaches each superseded path that still keeps its configuration
+# through pitr-path, staging one path's copy at a time; the planner checks
+# each record before any is used.
+pitr_expire_reaches_superseded=false
+if [ "$action" = pitr-expire ]; then
+    for pitr_kept_config in "$pitr_superseded_root"/*/pgbackrest.conf; do
+        [ -f "$pitr_kept_config" ] || continue
+        pitr_expire_reaches_superseded=true
+        export SYNVEDA_PITR_PATH_CONFIG_FILE=$pitr_kept_config
+        break
+    done
+fi
 
 tenant_archive_dir=
 tenant_archive_url_file=
@@ -2938,7 +2951,8 @@ if [ "$action" = tenant ]; then
         set -- "$@" -f "$compose_dir/compose.tenant-archive.yaml"
     fi
 fi
-if [ -n "$replacement_config_file" ] || [ -n "$pitr_verify_config_file" ]; then
+if [ -n "$replacement_config_file" ] || [ -n "$pitr_verify_config_file" ] || \
+    [ "$pitr_expire_reaches_superseded" = true ]; then
     set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.yaml"
     if [ "$pitr_ca_enabled" = true ]; then
         set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.ca.yaml"
@@ -4117,15 +4131,24 @@ refuse_failed_pitr_verify() {
     }
 }
 
-# pgBackRest info or a verify of every backup through the pitr-path one-shot,
-# which reaches the repository its staged configuration names.
+# pgBackRest through the pitr-path one-shot, which reaches the repository its
+# staged configuration names; the verbs are run_pitr_pgbackrest's, plus the
+# root listing and removal. Arguments are checked tokens: the retention
+# options and an archive id.
 run_pitr_path() {
+    pitr_path_command=$1 pitr_path_bound=$lifecycle_timeout pitr_path_arguments=
     case "$1" in
-        info) pitr_path_command=info pitr_path_bound=300 ;;
-        verify) pitr_path_command=verify-all pitr_path_bound=$lifecycle_timeout ;;
+        info|list) pitr_path_bound=300 ;;
+        verify) pitr_path_command=verify-all ;;
+        repo-ls) pitr_path_command=archive-list pitr_path_bound=600 pitr_path_arguments=$pitr_archive_id ;;
+        expire) pitr_path_arguments=$pitr_retention_options ;;
     esac
     shift
-    run_bounded "$pitr_path_bound" "$docker_bin" "$@" run --rm --no-deps -T pitr-path "$pitr_path_command"
+    set -f
+    # shellcheck disable=SC2086
+    set -- "$docker_bin" "$@" run --rm --no-deps -T pitr-path "$pitr_path_command" $pitr_path_arguments
+    set +f
+    run_bounded "$pitr_path_bound" "$@"
 }
 
 # Every retained backup and the archive on the repository the runner reaches,
@@ -4175,27 +4198,119 @@ expire_pitr_window() {
     pitr_work_dir=$pitr_stage_path
     require_staged_pitr_config "$@"
     run_pitr_pgbackrest info "$@" > "$pitr_work_dir/before.json"
-    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-claim \
-        --info "$pitr_work_dir/before.json" --drill-root "$pitr_drill_root" \
-        --claim "$pitr_expiry_claim" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
-        --custody-root "$pitr_custody_root" --superseded-root "$pitr_superseded_root" --project "$project" \
-        --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    read -r pitr_drill_target pitr_drilled_label pitr_retention_options <<PLANNED
+    # One instant decides which superseded paths are trimmed or removed, both
+    # before their info is taken and when the claim is written.
+    pitr_expiry_now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+    run_superseded_planner superseded-actions --info "$pitr_work_dir/before.json" --now "$pitr_expiry_now"
+    pitr_stage superseded-info
+    pitr_superseded_info_dir=$pitr_stage_path
+    for pitr_superseded_action in $bounded_output; do
+        case "$pitr_superseded_action" in
+            expire:*)
+                pitr_superseded_generation=${pitr_superseded_action#expire:}
+                stage_superseded_config "$pitr_superseded_generation"
+                run_pitr_path info "$@" > "$pitr_superseded_info_dir/$pitr_superseded_generation.json"
+                ;;
+        esac
+    done
+    run_superseded_planner expiry-claim --info "$pitr_work_dir/before.json" --drill-root "$pitr_drill_root" \
+        --claim "$pitr_expiry_claim" --superseded-info-dir "$pitr_superseded_info_dir" --now "$pitr_expiry_now"
+    pitr_superseded_actions=
+    {
+        read -r pitr_drill_target pitr_drilled_label pitr_retention_options
+        read -r pitr_superseded_actions || :
+    } <<PLANNED
 $bounded_output
 PLANNED
-    # Expiry never changes the archive id, and an emptied repository must
-    # still reach the window check.
-    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
-        repository-check --info "$pitr_work_dir/before.json"
-    pitr_archive_id=$bounded_output
-    run_pitr_pgbackrest expire "$@"
-    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/after.json"
-    run_pitr_pgbackrest repo-ls "$@" > "$pitr_work_dir/listing.json"
+    expire_repository run_pitr_pgbackrest "$pitr_work_dir/before.json" "$pitr_work_dir" "$@"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-check \
         --before "$pitr_work_dir/before.json" --after "$pitr_work_dir/after.json" \
         --listing "$pitr_work_dir/listing.json" --claim "$pitr_expiry_claim" --project "$project" \
         --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     pitr_expiry_summary=$bounded_output
+    # Trims come first, so a removal that stops short leaves none unstarted.
+    for pitr_superseded_action in $pitr_superseded_actions; do
+        case "$pitr_superseded_action" in
+            expire:*) expire_superseded_path "${pitr_superseded_action#expire:}" "$@" ;;
+            remove:*) remove_superseded_path "${pitr_superseded_action#remove:}" "$@" ;;
+        esac
+        pitr_expiry_summary="$pitr_expiry_summary; $bounded_output"
+    done
+}
+
+# The planner's actions that read the project's repository, custody root and
+# superseded paths.
+run_superseded_planner() {
+    pitr_planner_action=$1
+    shift
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" "$pitr_planner_action" \
+        --config "$pitr_config_file" --ca "$pitr_ca_enabled" --custody-root "$pitr_custody_root" \
+        --superseded-root "$pitr_superseded_root" --project "$project" "$@"
+}
+
+# Expires the repository the runner reaches and takes its info and archive
+# listing for the window check. Expiry never changes the archive id, and an
+# emptied repository must still reach the check.
+expire_repository() {
+    pitr_expiry_runner=$1 pitr_expiry_before=$2 pitr_expiry_work=$3
+    shift 3
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
+        repository-check --info "$pitr_expiry_before"
+    pitr_archive_id=$bounded_output
+    "$pitr_expiry_runner" expire "$@"
+    "$pitr_expiry_runner" info "$@" > "$pitr_expiry_work/after.json"
+    "$pitr_expiry_runner" repo-ls "$@" > "$pitr_expiry_work/listing.json"
+}
+
+# The pitr-path one-shot reaches one superseded path through a checked copy
+# of the configuration the project keeps for it; a trim reuses the copy whose
+# info the claim lists.
+stage_superseded_config() {
+    pitr_stage "superseded-$1-work"
+    pitr_superseded_work=$pitr_stage_path
+    if [ -f "$pitr_run_stage/superseded-$1-config/pgbackrest.conf" ]; then
+        export SYNVEDA_PITR_PATH_CONFIG_FILE="$pitr_run_stage/superseded-$1-config/pgbackrest.conf"
+    else
+        stage_pitr_path_config "$pitr_superseded_root/$1/pgbackrest.conf" "superseded-$1"
+    fi
+}
+
+# Trims a superseded path by the same time retention as the current one. It
+# keeps the backup its successor marked and the WAL archived until the move.
+expire_superseded_path() {
+    pitr_superseded_generation=$1
+    shift
+    stage_superseded_config "$pitr_superseded_generation"
+    expire_repository run_pitr_path "$pitr_superseded_info_dir/$pitr_superseded_generation.json" \
+        "$pitr_superseded_work" "$@"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" superseded-expiry-check \
+        --generation "$pitr_superseded_generation" \
+        --before "$pitr_superseded_info_dir/$pitr_superseded_generation.json" \
+        --after "$pitr_superseded_work/after.json" --listing "$pitr_superseded_work/listing.json" \
+        --claim "$pitr_expiry_claim" --superseded-root "$pitr_superseded_root" --project "$project" \
+        --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+}
+
+# Removes a superseded path once the current path alone covers the window.
+# The guard records that removal began, so a run that stops short retries it,
+# and the check confirms nothing remains before the record becomes a tombstone.
+remove_superseded_path() {
+    pitr_superseded_generation=$1
+    shift
+    stage_superseded_config "$pitr_superseded_generation"
+    run_superseded_planner removal-guard --generation "$pitr_superseded_generation" \
+        --current-after "$pitr_work_dir/after.json" --claim "$pitr_expiry_claim" \
+        --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    # What the path still holds decides, whatever stanza-delete returned.
+    pitr_removal_status=0
+    run_pitr_path remove "$@" || pitr_removal_status=$?
+    propagate_bounded_failure "$pitr_removal_status"
+    run_pitr_path info "$@" > "$pitr_superseded_work/removed.json"
+    run_pitr_path list "$@" > "$pitr_superseded_work/listing.json"
+    capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" removal-check \
+        --generation "$pitr_superseded_generation" --info "$pitr_superseded_work/removed.json" \
+        --listing "$pitr_superseded_work/listing.json" --superseded-root "$pitr_superseded_root" \
+        --project "$project" --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 }
 
 wait_for_pitr_promotion() {

@@ -20,8 +20,8 @@ implemented for the KEK, which now changes inside the seal's writer stop. A
 cipher passphrase change does not yet start a new repository path, and
 database and convergence credentials still change before the seal (see the
 second set of 2026-12-26 notes). Window expiry (4) is implemented on the current
-repository path, and drills verify superseded paths, which hold expiry until
-verified; expiring and removing a superseded path is not. Object lock (5) is not
+repository path and on superseded paths, which drills verify and which are
+removed once the current path alone covers the window. Object lock (5) is not
 implemented. None of it counts as evidence until the object-lock rehearsal
 and the live drill pass.
 
@@ -329,6 +329,22 @@ Implementation notes (2026-12-29, superseded path verify):
   record must name generations the custody root holds and a configuration
   for that generation's repository apart from the installed one, and the
   authorising drill must have verified every path.
+
+Implementation notes (2026-12-29, superseded path expiry and removal):
+- One expiry trims or removes every superseded path. Once the current path
+  holds a full backup bound to one of its generations that ended before the
+  window began, it alone covers the window, and every superseded path whose
+  successor bound its first backup is removed without a verify; until then
+  each is trimmed by the same retention, keeping its marked backup and the
+  WAL archived until the move, and only the trimmed paths need the verify.
+- Expiry claim v2 lists each trimmed path and latches on an unsettled trim.
+  Removal records its start in `path.json`, so a removal that stops short
+  (74) is finished by the next authorised run; it is confirmed from `info`
+  and a root listing holding only directory markers, and `path.json` stays
+  as the tombstone once the kept configuration is deleted.
+- On a bucket with object lock, removal proves only that no current object
+  remains; the erasure bound counts locked versions under the lifecycle rule,
+  as for the current path.
 
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal

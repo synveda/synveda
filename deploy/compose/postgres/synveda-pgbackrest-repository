@@ -21,7 +21,7 @@ require_backup_set() {
     esac
 }
 
-[ "$(id -u)" -eq 0 ] && [ "$#" -ge 1 ] || refuse "usage: synveda-pgbackrest-repository {info|verify SET|verify-all|archive-list ID|restore SET default|restore SET name TARGET}" 64
+[ "$(id -u)" -eq 0 ] && [ "$#" -ge 1 ] || refuse "usage: synveda-pgbackrest-repository {info|verify SET|verify-all|archive-list ID|list|expire TYPE DAYS|remove|restore SET default|restore SET name TARGET}" 64
 [ -f /run/secrets/pgbackrest_conf ] && [ ! -L /run/secrets/pgbackrest_conf ] || refuse "repository configuration was refused"
 install -o postgres -g postgres -m 0400 \
     /run/secrets/pgbackrest_conf /var/run/postgresql/pgbackrest.conf
@@ -49,6 +49,25 @@ case "$action:$#" in
         set -- "$1" "$2" "$3" "$4" "$5" "$6" "$7"
         exec gosu postgres pgbackrest "$@" --log-level-console=off --output=text --verbose \
             --set="$backup_set" verify
+        ;;
+    list:7)
+        exec gosu postgres pgbackrest "$@" --log-level-console=off --output=json --recurse repo-ls
+        ;;
+    expire:9)
+        [ "$8" = --repo1-retention-full-type=time ] || refuse "retention was refused" 64
+        case "$9" in
+            --repo1-retention-full=[1-9]|--repo1-retention-full=[1-9][0-9]|--repo1-retention-full=[1-9][0-9][0-9]) ;;
+            *) refuse "retention was refused" 64 ;;
+        esac
+        exec gosu postgres pgbackrest "$@" --log-level-console=info expire
+        ;;
+    remove:7)
+        # stanza-delete runs only after stop, whose file stays in this
+        # one-shot's /tmp. stop takes no repository option. The one-shot's
+        # own empty data volume stands for the cluster, which never runs here.
+        gosu postgres pgbackrest "$1" "$2" --log-level-file=off --log-level-stderr=error \
+            --log-level-console=off stop
+        exec gosu postgres pgbackrest "$@" --log-level-console=off --pg1-path="$data" stanza-delete
         ;;
     archive-list:8)
         archive_id=$8

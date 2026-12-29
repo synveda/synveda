@@ -896,7 +896,9 @@ record lists each path's result and duration in `superseded_verify`, and the
 textfile has `synveda_pitr_drill_superseded_verify_success` and
 `synveda_pitr_drill_superseded_verify_duration_seconds` per generation. A
 failed superseded verify leaves the drill passed and its exit status 0; it is
-named on stderr and holds expiry on the source (exit 75).
+named on stderr and holds expiry on the source (exit 75). Once the source
+removes a path, delete its `<generation>.conf` here: its verify can only fail,
+and expiry no longer asks for it.
 
 ```sh
 SYNVEDA_RESTORE_SOURCE_PROJECT=synveda-reference-acceptance-prod \
@@ -940,12 +942,18 @@ generation on the configured repository; a generation the custody root does
 not hold never authorises. It must be at most eight days old, name a backup
 still in `info`, and have finished after the last pass an expiry spent.
 
-Every superseded path in `pitr-superseded/` still holds earlier generations'
-backups, so the authorising record must list a passing verify of each one;
-otherwise no path expires (exit 75). A superseded record whose generation or
-successor the custody root does not hold, for example after a `reset` into a
-new custody root, is refused with 78: deal with its bucket path, then move
-`pitr-superseded/<generation>` out of the project runtime.
+The same run handles each superseded path in `pitr-superseded/`. Until the
+current path holds a full backup, bound to one of its generations, that ended
+before the window began, a superseded path still holds backups the window
+needs, so it is trimmed by the same retention. The authorising record must
+then list a passing verify of every path being trimmed; otherwise no path
+expires (exit 75). Once the current path holds such a backup, it alone covers
+the window, and every superseded path whose successor bound its first backup
+is removed instead, without a verify; a chain of moves goes in one run. A
+superseded record whose generation or successor the custody root does not
+hold, for example after a `reset` into a new custody root, is refused with 78:
+deal with its bucket path, then move `pitr-superseded/<generation>` out of the
+project runtime.
 
 pgBackRest's time retention (14 days, archive retention unset, never `--set`)
 keeps the newest full backup that ended before the window began, every newer
@@ -961,27 +969,50 @@ authorises one run and a failed run waits for the next drill. After
 window began (or the oldest, in a repository younger than the window), every
 newer backup and the drill-verified backup to remain, with contiguous WAL
 from the oldest retained backup to the newest backup's stop. Only then does
-it mark the claim checked. Expiry runs only on the repository path the
-project's configuration names; expiring and removing superseded paths is not
-implemented yet.
+it mark the claim checked.
+
+Superseded paths follow, trims before removals, each through a `pitr-path`
+one-shot with the configuration the project kept for it. The claim lists the
+backups each trimmed path held, and its check requires the path's newest
+backup, which the successor marked, and WAL through the archive's maximum
+before the trim, the WAL archived until the move. Removal first records
+`removal_started_at` in the path's `path.json`, then runs pgBackRest `stop`
+and `stanza-delete` in the one-shot, which never touches the cluster. It is
+confirmed when `info` reports the stanza missing (1, or 3 where the store
+keeps directory markers) with no backup or archive, and the root listing holds
+nothing but zero-size directory markers. Then `removed_at` is recorded and
+the kept `pgbackrest.conf` deleted; `path.json` stays as the record. On a
+bucket with object lock, removal proves only that no current object remains;
+locked versions stay until their retention ends.
 
 Alert on the script's exit status (`make compose-pitr-expire` reports every
 failure as 2). It exits 75 while expiry waits: no record, the newest drill
 failed, no drill of a generation on the configured repository has passed,
 the pass is older than eight days, names a backup no longer in the
 repository or older than the anchor, is no newer than the last spent pass,
-or did not verify every superseded path, or the anchor is unbound.
+or did not verify every superseded path it trims, or an anchor on the
+current or a trimmed path is unbound.
 
-It exits 65 when a backup or WAL the window needs is missing after expiry.
-Neither keeps the project lock, so the next scheduled backup still runs. While a claim is not marked checked (expiry
-failed or exited 65), every later run is refused with 78: compare the
-backups `pitr-expiry.json` lists with `info`, then remove the file. A record
-in an older format, a malformed record or another project's record is also
-refused with 78: move it out of the directory. That includes drill records
-written before `synveda-pitr-drill-v4`, which list no superseded path verify.
-Upgrade the source and restore hosts together: until both run this release,
-`pitr-expire` refuses the other's records with 78, and after the old records
-are moved out it waits (75) for the next drill.
+It exits 65 when a backup or WAL the window needs is missing after expiry,
+and 74 when a removal stopped short: the path's `path.json` keeps
+`removal_started_at`, and the next authorised run removes it again whatever
+the window. None keeps the project lock, so the next scheduled backup still
+runs. While it runs, `pitr-expire` holds that lock, and trimming or removing
+a superseded path can take minutes against object storage, so schedule it
+apart from the daily backup, which a held lock refuses with 75. While the
+claim or one of its trimmed paths is not marked checked (expiry failed or
+exited 65), every later run is refused with 78: compare the backups
+`pitr-expiry.json` lists with `info` of that path, then remove the file. A record in an older format, a malformed record or another project's
+record is also refused with 78: move it out of the directory. That includes
+drill records written before `synveda-pitr-drill-v4`, which list no
+superseded path verify.
+
+Upgrading to this release takes two steps. Upgrade the source and restore
+hosts together: until both run it, `pitr-expire` refuses the other's records
+with 78, and after the old records are moved out it waits (75) for the next
+drill. On the source, `pitr-expire` also refuses a `pitr-expiry.json` written
+before `synveda-pitr-expiry-v2` with 78: compare the backups it lists with
+`info`, then remove it.
 
 ### KEK replacement
 
@@ -1045,10 +1076,9 @@ A new cipher passphrase, path, bucket, endpoint or port needs a new
 repository path, and the move happens inside a seal ceremony. Edited in
 place, an endpoint, port, bucket or path is refused before any writer stops;
 a passphrase no longer opens the path's metadata, so the seal's stanza check
-fails before the writer stop. Do not move a
-production source's repository yet: the drill verifies a superseded path and
-it holds expiry until verified, but until the follow-up release it is never
-expired or removed, so it grows.
+fails before the writer stop. The weekly drill then verifies the superseded
+path, and `pitr-expire` trims it until the new path alone covers the window,
+then removes it.
 
 1. Write the complete replacement `pgbackrest.conf` to a mode-0600 file
    outside the repository, the project runtime and the custody root. Give it

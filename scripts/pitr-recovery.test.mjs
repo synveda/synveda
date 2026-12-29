@@ -55,8 +55,11 @@ import {
   selectBackup,
   serialize,
   successorMarker,
+  supersededActions,
+  supersededState,
   validateCeremonyRecord,
   validateDrillRecord,
+  validateExpiryClaim,
   validateGenerationHeader,
   validateOpenedEntries,
   validateSupersededPath,
@@ -64,6 +67,7 @@ import {
 } from "../deploy/compose/scripts/pitr-recovery.mjs";
 
 const TOOL = resolve("deploy/compose/scripts/pitr-recovery.mjs");
+const tool = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8" });
 const CIPHER = "c".repeat(48);
 const CONFIG = `[global]
 repo1-type=s3
@@ -149,12 +153,14 @@ const GEN_2 = generation({ name: "gen-2", ceremonyLsn: "0/9000050", values: GEN_
 const REPOSITORY = GEN_2.header.repository;
 const SOURCE_STORAGE = { endpoint: REPOSITORY.endpoint, bucket: REPOSITORY.bucket, path: REPOSITORY.path };
 const EARLIER_STORAGE = { ...SOURCE_STORAGE, path: "/synveda/source-earlier" };
-/** A generation sealed on an earlier repository path, before gen-1. */
-const EARLIER_GEN = (() => {
-  const { header } = generation({ name: "gen-0", ceremonyLsn: "0/1000100" });
-  const moved = { ...header, repository: { ...header.repository, path: EARLIER_STORAGE.path } };
+/** A generation sealed on repository path `path`. */
+function generationOnPath(options, path) {
+  const { header } = generation(options);
+  const moved = { ...header, repository: { ...header.repository, path } };
   return { header: moved, name: generationName(moved) };
-})();
+}
+/** A generation sealed on an earlier repository path, before gen-1. */
+const EARLIER_GEN = generationOnPath({ name: "gen-0", ceremonyLsn: "0/1000100" }, EARLIER_STORAGE.path);
 
 function backup({ label, segmentNumber, annotation }) {
   const wal = `0000000100000000000000${segmentNumber.toString(16).toUpperCase().padStart(2, "0")}`;
@@ -860,14 +866,17 @@ const DAY_MS = 86_400_000;
 const utcSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const daysAfter = (instant, days) => utcSecond(Date.parse(instant) + days * DAY_MS);
 
-/** The captured info with `labels` bound to custody generation gen-1; the capture's own annotations were dropped. */
-function boundInfo(labels) {
+/** The captured info with `labels` bound to a custody generation, gen-1 by default; the capture's own annotations were dropped. */
+function boundInfo(labels, generation = GEN_1) {
   const stanza = structuredClone(parseInfo(RETAINED_INFO));
   for (const entry of stanza.backup) {
-    if (labels.includes(entry.label)) entry.annotation = { "synveda-generation": "gen-1" };
+    if (labels.includes(entry.label)) entry.annotation = { "synveda-generation": generation.name };
   }
   return stanza;
 }
+
+/** One stanza as pgBackRest's info file, which prints the system id unquoted. */
+const infoFile = (stanza) => JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1');
 
 function retainedOnly(labels) {
   const stanza = structuredClone(parseInfo(RETAINED_INFO));
@@ -902,9 +911,9 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
   const now = "2026-12-27T08:00:00Z";
   const authorise = (records, extra = {}) => authorisingDrill({
     records, project: PROJECT, info, now, repository: REPOSITORY, generations: [EARLIER_GEN, GEN_1],
-    supersededPaths: [], ...extra,
+    expiringGenerations: [], ...extra,
   });
-  const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z" };
+  const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z", superseded: [] };
   const older = drill({ target_project: "synveda-development-acceptance-drill-0", finished_at: "2026-12-19T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "skipped", repository_verify_seconds: null, backup_label: null });
   assert.equal(authorise([older, drill()]).target_project, "synveda-development-acceptance-drill-1");
   assert.equal(authorise([drill()], { now: daysAfter("2026-12-26T08:20:00Z", 8) }).backup_label, "20261225-084015F");
@@ -960,7 +969,7 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
 test("expiry must keep the window's anchor, every newer backup and contiguous WAL from the oldest", () => {
   const before = parseInfo(RETAINED_INFO);
   const window = (now, labels, segments, drilledLabel = "20261225-084015F") => requireRetainedWindow({
-    before, after: retainedOnly(labels), listing: listing(segments), drilledLabel, now,
+    before, after: retainedOnly(labels), listing: listing(segments), required: { label: drilledLabel, role: "drill-verified backup" }, now,
   });
   assert.deepEqual(RETENTION_OPTIONS, ["--repo1-retention-full-type=time", "--repo1-retention-full=14"]);
   // Thirteen days on, the 14-day window starts where the probe's one-day run did.
@@ -984,10 +993,10 @@ test("expiry must keep the window's anchor, every newer backup and contiguous WA
   // Restore starts only from a bound backup, so the newest bound one before the window is the anchor.
   refusal(() => requireRetainedWindow({
     before: boundInfo(["20261225-002103F"]), after: retainedOnly(["20261225-084015F"]), listing: listing([23, 24, 25]),
-    drilledLabel: "20261225-084015F", now: thirteen,
+    required: { label: "20261225-084015F", role: "drill-verified backup" }, now: thirteen,
   }), /removed backup 20261225-002103F/, 65);
   const emptied = { ...retainedOnly([]), status: { code: 2, message: "no valid backups" } };
-  refusal(() => requireRetainedWindow({ before, after: emptied, listing: listing([23]), drilledLabel: "20261225-084015F", now: thirteen }), /expiry left no valid backup/, 65);
+  refusal(() => requireRetainedWindow({ before, after: emptied, listing: listing([23]), required: { label: "20261225-084015F", role: "drill-verified backup" }, now: thirteen }), /expiry left no valid backup/, 65);
 });
 
 test("expiry-claim spends one drill pass and expiry-check reports what remains", () => {
@@ -995,23 +1004,26 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
   const custody = custodyRoot([GEN_1]);
   try {
     const drills = join(work, "drills");
+    const infos = join(work, "superseded-info");
     const claimFile = join(work, "pitr-expiry.json");
     mkdirSync(drills, { mode: 0o700 });
+    mkdirSync(infos, { mode: 0o700 });
     writeFileSync(join(drills, "gen-1-acceptance-drill-1.json"), serialize(drill()));
     writeFileSync(join(drills, "pitr-drill.prom"), "synveda_pitr_drill_success 1\n");
     writeFileSync(join(drills, ".pitr-drill-cleanup.AbC123"), "");
     writeFileSync(join(work, "before"), RETAINED_INFO);
-    writeFileSync(join(work, "after"), JSON.stringify([retainedOnly(["20261225-084015F"])]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
+    writeFileSync(join(work, "after"), infoFile(retainedOnly(["20261225-084015F"])));
     writeFileSync(join(work, "listing"), listing([23, 24, 25]));
     writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
     const claim = () => spawnSync(process.execPath, [
       TOOL, "expiry-claim", "--info", join(work, "before"), "--drill-root", drills, "--claim", claimFile,
       "--config", join(work, "pgbackrest.conf"), "--ca", "false", "--custody-root", custody,
-      "--superseded-root", join(work, "pitr-superseded"), "--project", PROJECT, "--now", "2026-12-27T08:00:00Z",
+      "--superseded-root", join(work, "pitr-superseded"), "--superseded-info-dir", infos, "--project", PROJECT,
+      "--now", "2026-12-27T08:00:00Z",
     ], { encoding: "utf8" });
     const claimed = claim();
     assert.equal(claimed.status, 0, claimed.stderr);
-    assert.equal(claimed.stdout, `synveda-development-acceptance-drill-1 20261225-084015F ${RETENTION_OPTIONS.join(" ")}\n`);
+    assert.equal(claimed.stdout, `synveda-development-acceptance-drill-1 20261225-084015F ${RETENTION_OPTIONS.join(" ")}\n\n`);
     const recorded = () => JSON.parse(readFileSync(claimFile, "utf8"));
     assert.deepEqual(
       { label: recorded().drill_backup_label, before: recorded().backups_before, checked: recorded().checked_at },
@@ -1065,11 +1077,11 @@ test("a drill record lists superseded path verifies only after a passing restore
 });
 
 test("no path expires until the authorising drill verified every superseded path", () => {
-  const authorise = (records, supersededPaths) => authorisingDrill({
+  const authorise = (records, expiringGenerations) => authorisingDrill({
     records, project: PROJECT, info: parseInfo(RETAINED_INFO), now: "2026-12-27T08:00:00Z", repository: REPOSITORY,
-    generations: [EARLIER_GEN, GEN_1], supersededPaths,
+    generations: [EARLIER_GEN, GEN_1], expiringGenerations,
   });
-  const earlier = [{ generation: "gen-0" }];
+  const earlier = ["gen-0"];
   assert.equal(authorise([drill({ superseded_verify: [supersededVerify("gen-0")] })], earlier).target_project,
     "synveda-development-acceptance-drill-1");
   refusal(() => authorise([drill()], earlier), /did not verify the superseded repository path of gen-0 \(not presented\)/, 75);
@@ -1077,18 +1089,21 @@ test("no path expires until the authorising drill verified every superseded path
     /path of gen-0 \(failed\); expiry on every path waits/, 75);
 });
 
+/** gen-0's superseded path record, closed by gen-1's first backup. */
+const GEN_0_SUPERSEDED = {
+  format: SUPERSEDED_FORMAT, source_project: PROJECT, generation: "gen-0", successor_generation: "gen-1",
+  successor_ceremony_lsn: "0/3000100", marker_backup_label: B1.label, superseded_at: "2026-10-22T18:14:00Z",
+  successor_backup_label: "20261022-181600F", successor_backup_stopped_at: "2026-10-22T18:16:05Z",
+  removal_started_at: null, removed_at: null,
+};
+
 /** A pitr-superseded root holding gen-0's path, which gen-1 succeeded. */
 function supersededRoot({ record = {}, config = CONFIG.replace("/synveda/source", EARLIER_STORAGE.path), extra } = {}) {
   const root = mkdtempSync(join(tmpdir(), "synveda-pitr-superseded-"));
   chmodSync(root, 0o700);
   const directory = join(root, "gen-0");
   mkdirSync(directory, { mode: 0o700 });
-  writeFileSync(join(directory, "path.json"), serialize({
-    format: SUPERSEDED_FORMAT, source_project: PROJECT, generation: "gen-0", successor_generation: "gen-1",
-    successor_ceremony_lsn: "0/3000100", marker_backup_label: B1.label, superseded_at: "2026-10-22T18:14:00Z",
-    successor_backup_label: "20261022-181600F", successor_backup_stopped_at: "2026-10-22T18:16:05Z",
-    removal_started_at: null, removed_at: null, ...record,
-  }), { mode: 0o600 });
+  writeFileSync(join(directory, "path.json"), serialize({ ...GEN_0_SUPERSEDED, ...record }), { mode: 0o600 });
   writeFileSync(join(directory, "pgbackrest.conf"), config, { mode: 0o600 });
   if (extra) writeFileSync(join(directory, extra), "", { mode: 0o600 });
   return root;
@@ -1106,7 +1121,7 @@ test("superseded paths must name sealed generations and their own repository, ap
   try {
     assert.deepEqual(read(join(tmpdir(), "synveda-pitr-superseded-absent")), []);
     const [path] = read(root());
-    assert.deepEqual([path.generation, path.repository], ["gen-0", EARLIER_STORAGE]);
+    assert.deepEqual([path.generation, path.state], ["gen-0", "live"]);
     refusal(() => read(root(), { generations: [GEN_1] }), /names a custody generation the custody root lacks/, 78);
     refusal(() => read(root(), { generations: [EARLIER_GEN] }), /custody root lacks/, 78);
     refusal(() => read(root({ extra: "path.json.123.tmp" })), /holds unexpected files/);
@@ -1171,6 +1186,288 @@ test("superseded-record rewrites its own path record on a rerun and refuses one 
     assert.match(refused.stderr, /pitr-superseded\/gen-2 already records successor gen-7/);
   } finally {
     for (const dir of [custody, work]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const REMOVAL_STARTED = { removal_started_at: "2027-01-11T08:00:00Z" };
+const REMOVED = { ...REMOVAL_STARTED, removed_at: "2027-01-11T08:05:00Z" };
+/** A generation sealed on gen-0's earlier path, which a KEK-only seal leaves beside it. */
+const EARLIER_KEK_GEN = generationOnPath({ name: "gen-00", ceremonyLsn: "0/0800100" }, EARLIER_STORAGE.path);
+/** A stanza whose backups all stopped `seconds` later, so a later instant still holds them inside the window. */
+function shifted(stanza, seconds) {
+  const moved = structuredClone(stanza);
+  for (const entry of moved.backup) {
+    entry.timestamp = { start: entry.timestamp.start + seconds, stop: entry.timestamp.stop + seconds };
+  }
+  return moved;
+}
+const MARKERS_ONLY = JSON.stringify({
+  ".": { type: "path" }, archive: { type: "path" }, "archive/synveda/17-1/0000000100000000/": { type: "file", size: 0, time: 1 },
+  "backup/synveda/20261225-084015F/pg_data/base/1/": { type: "file", size: 0, time: 1 },
+});
+
+test("a superseded path moves from live through removing to removed, and only a closed record starts removal", () => {
+  const base = GEN_0_SUPERSEDED;
+  assert.deepEqual([base, { ...base, ...REMOVAL_STARTED }, { ...base, ...REMOVED }]
+    .map((record) => supersededState(validateSupersededPath(record))), ["live", "removing", "removed"]);
+  for (const [label, record] of [
+    ["removal of an unclosed path", { ...base, successor_backup_label: null, successor_backup_stopped_at: null, ...REMOVAL_STARTED }],
+    ["removed without a start", { ...base, removed_at: REMOVED.removed_at }],
+    ["removed before it started", { ...base, removal_started_at: REMOVED.removed_at, removed_at: REMOVAL_STARTED.removal_started_at }],
+    ["impossible start", { ...base, removal_started_at: "2027-99-99T08:00:00Z" }],
+  ]) assert.throws(() => validateSupersededPath(record), Refused, label);
+});
+
+test("a removed superseded path keeps only its record, and no path may overlap another path's storage", () => {
+  const read = (root, generations = [EARLIER_GEN, GEN_1]) => readSupersededPaths({
+    root, project: PROJECT, generations, repository: REPOSITORY, caPresent: false,
+  });
+  const roots = [];
+  const root = (options) => {
+    roots.push(supersededRoot(options));
+    return roots.at(-1);
+  };
+  try {
+    const tombstone = root({ record: REMOVED });
+    // An interrupted tombstone may still hold its configuration.
+    assert.deepEqual(read(tombstone).map(({ state }) => state), ["removed"]);
+    rmSync(join(tombstone, "gen-0", "pgbackrest.conf"));
+    assert.deepEqual(read(tombstone).map(({ state }) => state), ["removed"]);
+    const unreachable = root({ record: REMOVAL_STARTED });
+    rmSync(join(unreachable, "gen-0", "pgbackrest.conf"));
+    refusal(() => read(unreachable), /superseded path gen-0 holds unexpected files/);
+    // A KEK-only seal leaves several generations on the path that removal deletes.
+    assert.equal(read(root(), [EARLIER_KEK_GEN, EARLIER_GEN, GEN_1])[0].state, "live");
+    const nested = generationOnPath({ name: "gen-n", ceremonyLsn: "0/0900100" }, `${EARLIER_STORAGE.path}/nested`);
+    refusal(() => read(root(), [nested, EARLIER_GEN, GEN_1]), /superseded path gen-0 overlaps the repository of custody generation gen-n/);
+  } finally {
+    for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("superseded paths are removed once the current path alone covers the window, and trimmed until then", () => {
+  const record = (overrides = {}) => ({ successor_backup_label: "20261022-181600F", ...overrides });
+  const path = (generation, state = "live", overrides = {}) => ({ generation, state, record: record(overrides) });
+  const actions = (supersededPaths, now, info = boundInfo(["20261225-002103F"])) => supersededActions({
+    supersededPaths, info, generations: [EARLIER_KEK_GEN, EARLIER_GEN, GEN_1], repository: REPOSITORY, now,
+  }).map(({ action, generation }) => `${action}:${generation}`);
+  // 20261225-002103F stopped at 1798158066; the window leaves it behind one second after fourteen days.
+  const edge = utcSecond((1798158066 + 14 * 86_400) * 1000);
+  const after = utcSecond((1798158067 + 14 * 86_400) * 1000);
+  assert.deepEqual(actions([path("gen-0")], edge), ["expire:gen-0"]);
+  assert.deepEqual(actions([path("gen-0")], after), ["remove:gen-0"]);
+  // A chain of moves goes at once.
+  assert.deepEqual(actions([path("gen-0"), path("gen-00")], after), ["remove:gen-0", "remove:gen-00"]);
+  for (const [label, supersededPaths, info] of [
+    ["unbound backup", [path("gen-0")], parseInfo(RETAINED_INFO)],
+    ["backup bound to an earlier path's generation", [path("gen-0")], boundInfo(["20261225-002103F"], EARLIER_GEN)],
+    ["unclosed record", [path("gen-0", "live", { successor_backup_label: null })], undefined],
+  ]) assert.deepEqual(actions(supersededPaths, after, info), ["expire:gen-0"], label);
+  // A removal once begun is finished whatever the window; a removed path is left; trims run first.
+  assert.deepEqual(actions([path("gen-0", "removing"), path("gen-00"), path("gen-x", "removed")], PROBED_AT),
+    ["expire:gen-00", "remove:gen-0"]);
+});
+
+/** A settled expiry claim that drill-1's pass authorised. */
+const expiryClaim = (overrides = {}) => ({
+  format: "synveda-pitr-expiry-v2", source_project: PROJECT, drill_target_project: "synveda-development-acceptance-drill-1",
+  drill_backup_label: "20261225-084015F", drill_finished_at: "2026-12-26T08:20:00Z", claimed_at: "2026-12-26T09:00:00Z",
+  backups_before: ["20261225-084015F"], checked_at: "2026-12-26T09:01:00Z", superseded: [], ...overrides,
+});
+
+test("an expiry claim lists each superseded path it trims, and an unsettled trim latches the next expiry", () => {
+  const claim = expiryClaim({ superseded: [{ generation: "gen-0", backups_before: ["20261223-234942F"], checked_at: null }] });
+  assert.deepEqual(validateExpiryClaim(claim, PROJECT), claim);
+  refusal(() => validateExpiryClaim({ ...claim, format: "synveda-pitr-expiry-v1" }, PROJECT),
+    /expiry claim format synveda-pitr-expiry-v1 is retired or unknown; compare the backups pitr-expiry.json lists with info, then remove it/, 78);
+  for (const [label, superseded] of [
+    ["duplicate path", [claim.superseded[0], claim.superseded[0]]],
+    ["extra key", [{ ...claim.superseded[0], action: "expire" }]],
+    ["malformed label", [{ ...claim.superseded[0], backups_before: ["latest"] }]],
+  ]) assert.throws(() => validateExpiryClaim({ ...claim, superseded }, PROJECT), Refused, label);
+  refusal(() => authorisingDrill({
+    records: [drill({ finished_at: "2026-12-27T07:00:00Z", passed_at: "2026-12-27T07:00:00Z" })], project: PROJECT,
+    info: parseInfo(RETAINED_INFO), now: "2026-12-27T08:00:00Z", claim, repository: REPOSITORY,
+    generations: [EARLIER_GEN, GEN_1], expiringGenerations: [],
+  }), /the expiry of the superseded path of gen-0 did not pass its checks; compare the backups pitr-expiry.json lists for it/, 78);
+});
+
+test("expiry trims a superseded path inside one claim, keeping its marked backup and the WAL it archived until the move", () => {
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-superseded-expiry-"));
+  const custody = custodyRoot([EARLIER_GEN, GEN_1]);
+  const superseded = supersededRoot({ record: { marker_backup_label: "20261225-084015F" } });
+  try {
+    const drills = join(work, "drills");
+    const infos = join(work, "superseded-info");
+    const claimFile = join(work, "pitr-expiry.json");
+    for (const directory of [drills, infos]) mkdirSync(directory, { mode: 0o700 });
+    // The current path's backups are a fortnight newer, so it does not cover the window yet.
+    const now = "2027-01-11T08:00:00Z";
+    writeFileSync(join(work, "before"), infoFile(shifted(boundInfo(["20261225-084015F"]), 17 * 86_400)));
+    writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
+    const planArguments = [
+      "--info", join(work, "before"), "--config", join(work, "pgbackrest.conf"), "--ca", "false",
+      "--custody-root", custody, "--superseded-root", superseded, "--project", PROJECT, "--now", now,
+    ];
+    const claim = () => tool("expiry-claim", ...planArguments, "--drill-root", drills, "--claim", claimFile,
+      "--superseded-info-dir", infos);
+    const planned = tool("superseded-actions", ...planArguments);
+    assert.equal(planned.status, 0, planned.stderr);
+    assert.equal(planned.stdout, "expire:gen-0\n");
+    const passing = (name, finishedAt) => writeFileSync(join(drills, `gen-1-${name}.json`), serialize(drill({
+      target_project: `synveda-development-${name}`, finished_at: finishedAt, passed_at: finishedAt,
+      superseded_verify: [supersededVerify("gen-0")],
+    })));
+    passing("acceptance-drill-1", "2027-01-10T08:00:00Z");
+    const unmatched = claim();
+    assert.equal(unmatched.status, 78, unmatched.stderr);
+    assert.match(unmatched.stderr, /superseded path information does not match the planned expiry/);
+    // An unbound backup would anchor the superseded path's window.
+    writeFileSync(join(infos, "gen-0.json"), RETAINED_INFO);
+    const unbound = claim();
+    assert.equal(unbound.status, 75, unbound.stderr);
+    assert.match(unbound.stderr, /full backup 20261225-084015F on the superseded path of gen-0, bound to no custody generation/);
+    const before = boundInfo(["20261223-234942F", "20261223-235340F", "20261225-002103F", "20261225-084015F"]);
+    writeFileSync(join(infos, "gen-0.json"), infoFile(before));
+    const claimed = claim();
+    assert.equal(claimed.status, 0, claimed.stderr);
+    assert.equal(claimed.stdout.split("\n")[1], "expire:gen-0");
+    const recorded = () => JSON.parse(readFileSync(claimFile, "utf8"));
+    assert.deepEqual(recorded().superseded, [{ generation: "gen-0", backups_before: before.backup.map(({ label }) => label), checked_at: null }]);
+    // The current path's own check settles its part of the claim first.
+    writeFileSync(claimFile, serialize({ ...recorded(), checked_at: now }));
+
+    writeFileSync(join(work, "after"), infoFile(retainedOnly(["20261225-084015F"])));
+    const check = (segments) => {
+      writeFileSync(join(work, "listing"), listing(segments));
+      return tool("superseded-expiry-check", "--generation", "gen-0", "--before", join(infos, "gen-0.json"),
+        "--after", join(work, "after"), "--listing", join(work, "listing"), "--claim", claimFile,
+        "--superseded-root", superseded, "--project", PROJECT, "--now", now);
+    };
+    // The marked backup stopped in segment 18, but the path archived through 19 before the move.
+    const tail = check([23, 24]);
+    assert.equal(tail.status, 65, tail.stderr);
+    assert.match(tail.stderr, /segment 000000010000000000000019 is missing/);
+    assert.equal(recorded().superseded[0].checked_at, null);
+    passing("acceptance-drill-2", "2027-01-10T09:00:00Z");
+    const latched = claim();
+    assert.equal(latched.status, 78, latched.stderr);
+    assert.match(latched.stderr, /the expiry of the superseded path of gen-0 did not pass its checks/);
+    const checked = check([23, 24, 25]);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout, "superseded path of gen-0: removed 20261223-234942F, 20261223-235340F, 20261225-002103F; 20261225-084015F through 20261225-084015F remain with contiguous WAL\n");
+    assert.equal(recorded().superseded[0].checked_at, now);
+  } finally {
+    for (const dir of [work, custody, superseded]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a superseded path is removed only while the current path covers the window, and confirmed before its record becomes a tombstone", () => {
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-removal-"));
+  const custody = custodyRoot([EARLIER_GEN, GEN_1]);
+  const roots = [];
+  try {
+    const claimFile = join(work, "pitr-expiry.json");
+    const claimAt = (claimedAt) => writeFileSync(claimFile, serialize(expiryClaim({
+      drill_finished_at: "2027-01-10T08:00:00Z", claimed_at: claimedAt, checked_at: claimedAt,
+    })));
+    writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
+    writeFileSync(join(work, "after"), infoFile(boundInfo(["20261225-002103F", "20261225-084015F"])));
+    const guard = (root) => tool("removal-guard", "--generation", "gen-0", "--current-after", join(work, "after"),
+      "--claim", claimFile, "--config", join(work, "pgbackrest.conf"), "--ca", "false", "--custody-root", custody,
+      "--superseded-root", root, "--project", PROJECT, "--now", "2027-01-11T08:01:00Z");
+    const record = (root) => JSON.parse(readFileSync(join(root, "gen-0", "path.json"), "utf8"));
+    const root = (options) => {
+      roots.push(supersededRoot(options));
+      return roots.at(-1);
+    };
+
+    claimAt(PROBED_AT);
+    const live = root();
+    const uncovered = guard(live);
+    assert.equal(uncovered.status, 78, uncovered.stderr);
+    assert.match(uncovered.stderr, /no longer holds a bound backup older than the window; superseded path gen-0 stays/);
+    assert.equal(record(live).removal_started_at, null);
+    // A removal once begun needs no window: its path may already be half deleted.
+    const removing = root({ record: REMOVAL_STARTED });
+    assert.equal(guard(removing).status, 0);
+    assert.equal(record(removing).removal_started_at, REMOVAL_STARTED.removal_started_at);
+    claimAt("2027-01-11T08:00:00Z");
+    const covered = guard(live);
+    assert.equal(covered.status, 0, covered.stderr);
+    assert.equal(record(live).removal_started_at, "2027-01-11T08:01:00Z");
+
+    const check = (stanza, listingText, superseded = live) => {
+      writeFileSync(join(work, "removed"), typeof stanza === "string" ? stanza : infoFile(stanza));
+      rmSync(join(work, "listing"), { force: true });
+      if (listingText !== undefined) writeFileSync(join(work, "listing"), listingText);
+      return tool("removal-check", "--generation", "gen-0", "--info", join(work, "removed"), "--listing", join(work, "listing"),
+        "--superseded-root", superseded, "--project", PROJECT, "--now", "2027-01-11T08:05:00Z");
+    };
+    const dataFile = JSON.stringify({ "archive/synveda/17-1/0000000100000000/000000010000000000000019-ab.gz": { type: "file", size: 16512, time: 1 } });
+    for (const [label, stanza, listingText] of [
+      ["half deleted: info files gone, data left", statusStanza(3, "missing stanza data"), dataFile],
+      ["stanza intact", RETAINED_INFO, "{}"],
+      ["no listing", statusStanza(3, "missing stanza data"), undefined],
+      ["malformed listing", statusStanza(3, "missing stanza data"), "{"],
+      ["listing that is no object", statusStanza(3, "missing stanza data"), "[]"],
+      ["zero-size object that is no marker", statusStanza(3, "missing stanza data"), JSON.stringify({ "backup/synveda/x": { type: "file", size: 0, time: 1 } })],
+    ]) {
+      const incomplete = check(stanza, listingText);
+      assert.equal(incomplete.status, 74, `${label}: ${incomplete.stderr}`);
+      assert.match(incomplete.stderr, /removal of the superseded path of gen-0 is incomplete; the next authorised pitr-expire retries it/);
+      assert.equal(record(live).removed_at, null, label);
+      assert.ok(existsSync(join(live, "gen-0", "pgbackrest.conf")), label);
+    }
+    const refusedCredentials = check(statusStanza(99, "HttpError: S3 request failed with 403: Forbidden"), MARKERS_ONLY);
+    assert.equal(refusedCredentials.status, 77, refusedCredentials.stderr);
+    // The record becomes the tombstone before the configuration goes.
+    rmSync(join(live, "gen-0", "pgbackrest.conf"));
+    mkdirSync(join(live, "gen-0", "pgbackrest.conf"));
+    writeFileSync(join(live, "gen-0", "pgbackrest.conf", "held"), "");
+    assert.notEqual(check(statusStanza(3, "missing stanza data"), MARKERS_ONLY).status, 0);
+    assert.equal(record(live).removed_at, "2027-01-11T08:05:00Z");
+
+    for (const [code, message, listingText] of [[3, "missing stanza data", MARKERS_ONLY], [1, "missing stanza path", "{}"]]) {
+      const path = root({ record: REMOVAL_STARTED });
+      const removed = check(statusStanza(code, message), listingText, path);
+      assert.equal(removed.status, 0, removed.stderr);
+      assert.equal(removed.stdout, "superseded path of gen-0 removed\n");
+      assert.deepEqual(readdirSync(join(path, "gen-0")), ["path.json"]);
+      assert.equal(supersededState(record(path)), "removed");
+    }
+  } finally {
+    for (const dir of [work, custody, ...roots]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a path due for removal needs no verify, and expiry finishes a tombstone a stop left with its configuration", () => {
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-removable-"));
+  const custody = custodyRoot([EARLIER_KEK_GEN, EARLIER_GEN, GEN_1]);
+  const superseded = supersededRoot({ record: REMOVAL_STARTED });
+  const tombstone = join(superseded, "gen-00");
+  try {
+    mkdirSync(tombstone, { mode: 0o700 });
+    writeFileSync(join(tombstone, "path.json"), serialize({
+      ...JSON.parse(readFileSync(join(superseded, "gen-0", "path.json"), "utf8")), generation: "gen-00", ...REMOVED,
+    }), { mode: 0o600 });
+    copyFileSync(join(superseded, "gen-0", "pgbackrest.conf"), join(tombstone, "pgbackrest.conf"));
+    const drills = join(work, "drills");
+    const infos = join(work, "superseded-info");
+    for (const directory of [drills, infos]) mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(join(drills, "gen-1-acceptance-drill-1.json"), serialize(drill()));
+    writeFileSync(join(work, "before"), RETAINED_INFO);
+    writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
+    const claimed = tool("expiry-claim", "--info", join(work, "before"), "--config", join(work, "pgbackrest.conf"), "--ca", "false",
+      "--custody-root", custody, "--superseded-root", superseded, "--project", PROJECT,
+      "--now", "2026-12-27T08:00:00Z", "--drill-root", drills, "--claim", join(work, "pitr-expiry.json"),
+      "--superseded-info-dir", infos);
+    assert.equal(claimed.status, 0, claimed.stderr);
+    assert.equal(claimed.stdout.split("\n")[1], "remove:gen-0");
+    assert.deepEqual(JSON.parse(readFileSync(join(work, "pitr-expiry.json"), "utf8")).superseded, []);
+    assert.deepEqual(readdirSync(tombstone), ["path.json"]);
+  } finally {
+    for (const dir of [work, custody, superseded]) rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1302,12 +1599,14 @@ test("a drill passes only when the restore and the untimed full verify pass, and
   const harness = drillHarness();
   const stanza = parseInfo(INFO);
   for (const entry of stanza.backup) entry.annotation = { "synveda-generation": "gen-1" };
-  writeFileSync(join(harness.root, "info"), JSON.stringify([stanza]).replace(/"system-id":"(\d+)"/, '"system-id":$1'));
+  writeFileSync(join(harness.root, "info"), infoFile(stanza));
+  const infos = join(harness.root, "superseded-info");
+  mkdirSync(infos, { mode: 0o700 });
   const claim = () => spawnSync(process.execPath, [
     TOOL, "expiry-claim", "--info", join(harness.root, "info"), "--drill-root", harness.results,
     "--claim", join(harness.root, "pitr-expiry.json"), "--config", join(harness.root, "restore-pgbackrest.conf"),
     "--ca", "false", "--custody-root", harness.custody, "--superseded-root", join(harness.root, "pitr-superseded"),
-    "--project", PROJECT, "--now", utcSecond(Date.now()),
+    "--superseded-info-dir", infos, "--project", PROJECT, "--now", utcSecond(Date.now()),
   ], { encoding: "utf8" });
   try {
     const passed = harness.drillWith("acceptance-drill-t1", 0, 0);

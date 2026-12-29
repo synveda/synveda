@@ -5,7 +5,8 @@
 // here from the repository listing before any restore writes target state.
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync,
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,16 @@ const credentialsRefused = (message) => /\b40[13]\b/.test(message);
 const certificateUntrusted = (message) => /CryptoError/.test(message) && /certificate/.test(message);
 const metadataUnopened = (message) => /unable to load info file/.test(message);
 
+// The object store refused the run itself, whatever the repository holds.
+function refuseStoreAccess(message) {
+  if (credentialsRefused(message)) {
+    refuse("repository credentials were refused; renew the expired or revoked object-store credential", 77);
+  }
+  if (certificateUntrusted(message)) {
+    refuse("repository TLS certificate was not trusted; supply the private CA that issued it", 77);
+  }
+}
+
 export function requireRepositoryAvailable(stanza) {
   const { repo, message } = repositoryStatus(stanza);
   if (repo?.status?.code === 0 && stanza.status?.code === 0) {
@@ -155,12 +166,7 @@ export function requireRepositoryAvailable(stanza) {
     }
     return;
   }
-  if (credentialsRefused(message)) {
-    refuse("repository credentials were refused; renew the expired or revoked object-store credential", 77);
-  }
-  if (certificateUntrusted(message)) {
-    refuse("repository TLS certificate was not trusted; supply the private CA that issued it", 77);
-  }
+  refuseStoreAccess(message);
   if (metadataUnopened(message)) {
     refuse("repository metadata did not open; the cipher passphrase is wrong or this is not the recorded repository", 77);
   }
@@ -819,8 +825,9 @@ export function successorMarker(stanza, record) {
 }
 
 export const SUPERSEDED_FORMAT = "synveda-pitr-superseded-v1";
-// The successor's first bound backup dates when the path leaves the recovery
-// window; the removal fields stay null until superseded paths are expired.
+// The successor's first bound backup dates when the path can leave the
+// recovery window. Expiry records when it began removing the path, and when
+// the removal was confirmed.
 const SUPERSEDED_KEYS = [
   "format", "source_project", "generation", "successor_generation", "successor_ceremony_lsn", "marker_backup_label",
   "superseded_at", "successor_backup_label", "successor_backup_stopped_at", "removal_started_at", "removed_at",
@@ -833,14 +840,22 @@ export function validateSupersededPath(record) {
   requireGenerationName(record.source_project, record.successor_generation);
   lsnValue(record.successor_ceremony_lsn);
   const closed = record.successor_backup_label !== null;
+  const removing = record.removal_started_at !== null;
   if (
     record.format !== SUPERSEDED_FORMAT || record.generation === record.successor_generation ||
     !LABEL.test(record.marker_backup_label ?? "") || !isUtcSecond(record.superseded_at) ||
     !(closed ? LABEL.test(record.successor_backup_label) && isUtcSecond(record.successor_backup_stopped_at ?? "")
       : record.successor_backup_stopped_at === null) ||
-    record.removal_started_at !== null || record.removed_at !== null
+    !(removing ? closed && isUtcSecond(record.removal_started_at) : record.removed_at === null) ||
+    !(record.removed_at === null || (isUtcSecond(record.removed_at) && record.removed_at >= record.removal_started_at))
   ) refuse("superseded path record was refused");
   return record;
+}
+
+/** Where a superseded path stands: live, being removed, or removed. */
+export function supersededState(record) {
+  if (record.removed_at !== null) return "removed";
+  return record.removal_started_at === null ? "live" : "removing";
 }
 
 const SUPERSEDED_LEAVES = ["path.json", "pgbackrest.conf"];
@@ -855,8 +870,9 @@ function requirePrivateNode(path, isDirectory, label) {
 
 /**
  * The repository paths ceremonies moved away from. Each names a sealed
- * generation and successor, and its stored configuration names that
- * generation's repository, apart from the installed one.
+ * generation and successor. Until the path is removed, its stored
+ * configuration names that generation's repository, apart from the installed
+ * one and every other path's; a removed path keeps only its record.
  */
 export function readSupersededPaths({ root, project, generations, repository, caPresent }) {
   if (!lstatSync(root, { throwIfNoEntry: false })) return [];
@@ -866,21 +882,47 @@ export function readSupersededPaths({ root, project, generations, repository, ca
     const directory = `${root}/${name}`;
     requirePrivateNode(directory, true, `superseded path ${name}`);
     const leaves = readdirSync(directory).sort();
-    if (JSON.stringify(leaves) !== JSON.stringify(SUPERSEDED_LEAVES)) refuse(`superseded path ${name} holds unexpected files`);
+    if (!leaves.includes("path.json") || !leaves.every((leaf) => SUPERSEDED_LEAVES.includes(leaf))) {
+      refuse(`superseded path ${name} holds unexpected files`);
+    }
     for (const leaf of leaves) requirePrivateNode(`${directory}/${leaf}`, false, `superseded path ${name}`);
-    const record = validateSupersededPath(readJson(`${directory}/path.json`));
-    if (record.source_project !== project || record.generation !== name) refuse(`superseded path ${name} was refused`);
+    const record = readSupersededRecord(directory, name, project);
     const generation = sealed.get(name);
     if (!generation || !sealed.has(record.successor_generation)) {
       refuse(`superseded path ${name} names a custody generation the custody root lacks; once its bucket path is dealt with, move pitr-superseded/${name} out of the project`);
     }
+    const state = supersededState(record);
+    // An interrupted tombstone may still hold the configuration.
+    if (state === "removed") return { generation: name, record, state };
+    if (leaves.length !== 2) refuse(`superseded path ${name} holds unexpected files`);
     const stored = repositoryLocator(readPgbackrestConfig(`${directory}/pgbackrest.conf`, caPresent), caPresent);
     if (!sameRepository(stored, generation.header.repository)) {
       refuse(`the stored configuration of superseded path ${name} names another repository than custody generation ${name}`);
     }
     if (overlappingStorage(stored, repository)) refuse(`superseded path ${name} overlaps the installed repository`);
-    return { generation: name, record, repository: storageOf(stored) };
+    // Removal deletes the whole path, which may hold several generations but no other path.
+    const overlapped = generations.find((other) =>
+      !sameStorage(other.header.repository, stored) && overlappingStorage(other.header.repository, stored));
+    if (overlapped) refuse(`superseded path ${name} overlaps the repository of custody generation ${overlapped.header.generation}`);
+    return { generation: name, record, state };
   });
+}
+
+/** One superseded path's record, which must belong to the project and name its directory. */
+function readSupersededRecord(directory, name, project) {
+  const file = `${directory}/path.json`;
+  requirePrivateNode(file, false, `superseded path ${name}`);
+  const record = validateSupersededPath(readJson(file));
+  if (record.source_project !== project || record.generation !== name) refuse(`superseded path ${name} was refused`);
+  return record;
+}
+
+// The record becomes the tombstone before the configuration goes, so a stop
+// between the two never leaves a path being removed without the
+// configuration that reaches it.
+function dropSupersededConfig(directory) {
+  unlinkSync(`${directory}/pgbackrest.conf`);
+  fsyncDirectory(directory);
 }
 
 /** Whether a ceremony already took its backup, which starts after its position. */
@@ -1050,11 +1092,12 @@ const DRILL_KEYS = [
   "generation_age_seconds", "superseded_verify",
 ];
 const SUPERSEDED_VERIFY_KEYS = ["generation", "result", "seconds"];
-const EXPIRY_FORMAT = "synveda-pitr-expiry-v1";
+const EXPIRY_FORMAT = "synveda-pitr-expiry-v2";
 const EXPIRY_KEYS = [
   "format", "source_project", "drill_target_project", "drill_backup_label", "drill_finished_at", "claimed_at",
-  "backups_before", "checked_at",
+  "backups_before", "checked_at", "superseded",
 ];
+const SUPERSEDED_EXPIRY_KEYS = ["generation", "backups_before", "checked_at"];
 const WINDOW_DAYS = 14;
 const DAY_SECONDS = 86_400;
 const DRILL_PASS_SECONDS = 8 * DAY_SECONDS;
@@ -1063,6 +1106,8 @@ const CLOCK_SKEW_SECONDS = 300;
 // Schedulers alert on these: expiry is waiting for a drill, or kept less than the window needs.
 const EXPIRY_WAITS = 75;
 const WINDOW_BROKEN = 65;
+// A superseded path's removal stopped short; the next authorised expiry retries it.
+const REMOVAL_INCOMPLETE = 74;
 /** pgBackRest time retention: every full backup younger than the window, plus one older anchor. */
 export const RETENTION_OPTIONS = ["--repo1-retention-full-type=time", `--repo1-retention-full=${WINDOW_DAYS}`];
 
@@ -1110,18 +1155,34 @@ export function validateDrillRecord(record) {
   return record;
 }
 
+const validBackupsBefore = (labels) => Array.isArray(labels) && labels.every((label) => LABEL.test(label));
+const validCheckedAt = (checkedAt) => checkedAt === null || isUtcSecond(checkedAt);
+
+function validSupersededExpiry(entry) {
+  exactKeys(entry, SUPERSEDED_EXPIRY_KEYS, "superseded path expiry");
+  return IDENTIFIER.test(entry.generation) && validBackupsBefore(entry.backups_before) && validCheckedAt(entry.checked_at);
+}
+
 /**
  * The last drill pass an expiry spent, which no older or equal record can
- * authorise again, and the backups that existed before that expiry ran.
+ * authorise again, and the backups that existed before that expiry ran on
+ * the current path and on each superseded path it trimmed.
  */
 export function validateExpiryClaim(claim, project) {
+  if (claim?.format !== EXPIRY_FORMAT) {
+    refuse(typeof claim?.format === "string"
+      ? `expiry claim format ${claim.format} is retired or unknown; compare the backups pitr-expiry.json lists with info, then remove it`
+      : "expiry claim was refused");
+  }
   exactKeys(claim, EXPIRY_KEYS, "expiry claim");
+  const superseded = claim.superseded;
   if (
-    claim.format !== EXPIRY_FORMAT || claim.source_project !== project ||
+    claim.source_project !== project ||
     !PROJECT.test(claim.drill_target_project) || !LABEL.test(claim.drill_backup_label) ||
     !isUtcSecond(claim.drill_finished_at) || !isUtcSecond(claim.claimed_at) ||
-    !Array.isArray(claim.backups_before) || !claim.backups_before.every((label) => LABEL.test(label)) ||
-    !(claim.checked_at === null || isUtcSecond(claim.checked_at))
+    !validBackupsBefore(claim.backups_before) || !validCheckedAt(claim.checked_at) ||
+    !Array.isArray(superseded) || !superseded.every(validSupersededExpiry) ||
+    new Set(superseded.map((entry) => entry.generation)).size !== superseded.length
   ) refuse("expiry claim was refused");
   return claim;
 }
@@ -1141,6 +1202,50 @@ function windowAnchor(backups, windowStart) {
 
 const windowStartAt = (now) => epochSeconds(now) - WINDOW_DAYS * DAY_SECONDS;
 
+/** The backup an expiry at `now` keeps as the window's anchor, once any backup ended before the window. */
+function expiryAnchor(backups, now) {
+  const windowStart = windowStartAt(now);
+  return backups.some((entry) => stopSeconds(entry) < windowStart) ? windowAnchor(backups, windowStart) : undefined;
+}
+
+// Restore selects only backups bound to a custody generation.
+function requireBoundAnchor(anchor, where = "") {
+  if (anchor && !boundGeneration(anchor)) {
+    refuse(`full backup ${anchor.label}${where}, bound to no custody generation, would anchor the window; expiry waits until a bound backup does`, EXPIRY_WAITS);
+  }
+}
+
+const generationsOn = (generations, repository) =>
+  generations.filter((generation) => sameRepository(generation.header.repository, repository));
+
+/**
+ * Whether the current path alone holds what the window at `now` needs: a
+ * full backup bound to one of its generations that ended before the window.
+ * A binding names its generation by digest.
+ */
+function currentCoversWindow(info, generations, repository, now) {
+  const bindings = new Set(generationsOn(generations, repository).map((generation) => generation.name));
+  const windowStart = windowStartAt(now);
+  return fullBackups(info).some((entry) => bindings.has(boundGeneration(entry)) && stopSeconds(entry) < windowStart);
+}
+
+/**
+ * What one expiry does to each superseded path. Once the current path alone
+ * covers the window, every path its successor record closed is removed, so a
+ * chain of moves goes at once; until then each is trimmed by the same time
+ * retention. A removal once begun is finished; a removed path is left.
+ * Trims run first: a removal that stops short never latches, so it must not
+ * leave a trim unstarted.
+ */
+export function supersededActions({ supersededPaths, info, generations, repository, now }) {
+  const covered = currentCoversWindow(info, generations, repository, now);
+  const planned = supersededPaths.filter(({ state }) => state !== "removed").map(({ generation, record, state }) => ({
+    generation,
+    action: state === "removing" || (covered && record.successor_backup_label !== null) ? "remove" : "expire",
+  }));
+  return [...planned.filter(({ action }) => action === "expire"), ...planned.filter(({ action }) => action === "remove")];
+}
+
 // Records are ordered by finish time, so a tie would leave the choice to file order.
 function requireDistinctFinishTimes(ordered) {
   if (ordered.length > 1 && ordered.at(-2).finished_at === ordered.at(-1).finished_at) {
@@ -1155,11 +1260,15 @@ function requireDistinctFinishTimes(ordered) {
  * A drill reads exactly its generation's repository, because restore refuses
  * any other.
  */
-export function authorisingDrill({ records, project, info, now, claim, repository, generations, supersededPaths }) {
+export function authorisingDrill({ records, project, info, now, claim, repository, generations, expiringGenerations }) {
   requireRepositoryAvailable(info);
   requireCurrentRepository(generations, repository);
   if (claim?.checked_at === null) {
     refuse(`the expiry drill ${claim.drill_target_project} authorised did not pass its checks; compare the backups pitr-expiry.json lists with info, then remove it to resume`);
+  }
+  const unchecked = claim?.superseded.find((entry) => entry.checked_at === null);
+  if (unchecked) {
+    refuse(`the expiry of the superseded path of ${unchecked.generation} did not pass its checks; compare the backups pitr-expiry.json lists for it with that path's info, then remove pitr-expiry.json to resume`);
   }
   const drills = records.map(validateDrillRecord);
   if (drills.some((drill) => drill.source_project !== project)) {
@@ -1176,9 +1285,7 @@ export function authorisingDrill({ records, project, info, now, claim, repositor
   if (newest.result !== "passed") {
     refuse(`the newest drill, ${newest.target_project}, failed; expiry waits for a passing drill`, EXPIRY_WAITS);
   }
-  const onRepository = new Set(generations
-    .filter((generation) => sameRepository(generation.header.repository, repository))
-    .map((generation) => generation.header.generation));
+  const onRepository = new Set(generationsOn(generations, repository).map((generation) => generation.header.generation));
   const passes = ordered.filter((drill) => drill.result === "passed" && onRepository.has(drill.generation));
   const passing = passes.at(-1);
   if (!passing) {
@@ -1193,28 +1300,23 @@ export function authorisingDrill({ records, project, info, now, claim, repositor
     refuse(`drill-verified backup ${passing.backup_label} is not in the repository; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
   }
   // pgBackRest removes every full backup older than the anchor it keeps.
-  const windowStart = windowStartAt(now);
-  if (backups.some((entry) => stopSeconds(entry) < windowStart)) {
-    const anchor = windowAnchor(backups, windowStart);
-    if (passing.backup_label < anchor.label) {
-      refuse(`drill-verified backup ${passing.backup_label} is older than the window's anchor ${anchor.label}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
-    }
-    // Restore selects only backups bound to a custody generation.
-    if (!boundGeneration(anchor)) {
-      refuse(`full backup ${anchor.label}, bound to no custody generation, would anchor the window; expiry waits until a bound backup does`, EXPIRY_WAITS);
-    }
+  const anchor = expiryAnchor(backups, now);
+  if (anchor && passing.backup_label < anchor.label) {
+    refuse(`drill-verified backup ${passing.backup_label} is older than the window's anchor ${anchor.label}; expiry waits for a drill of a current backup`, EXPIRY_WAITS);
   }
+  requireBoundAnchor(anchor);
   if (claim && passing.finished_at <= claim.drill_finished_at) {
     refuse(`no drill has passed since drill ${claim.drill_target_project} authorised the last expiry; expiry waits for the next passing drill`, EXPIRY_WAITS);
   }
-  requireSupersededVerified(passing, supersededPaths);
+  requireSupersededVerified(passing, expiringGenerations);
   return passing;
 }
 
-// A superseded path still holds earlier generations' backups, so no path
-// expires until the authorising drill verified every one.
-function requireSupersededVerified(drill, supersededPaths) {
-  for (const { generation } of supersededPaths) {
+// A superseded path an expiry trims still holds earlier generations'
+// backups inside the window, so no path expires until the authorising drill
+// verified every one. A path due for removal needs no verify.
+function requireSupersededVerified(drill, expiringGenerations) {
+  for (const generation of expiringGenerations) {
     const verify = drill.superseded_verify.find((entry) => entry.generation === generation);
     if (verify?.result !== "passed") {
       refuse(`drill ${drill.target_project} did not verify the superseded repository path of ${generation} (${verify ? "failed" : "not presented"}); expiry on every path waits for a drill that does`, EXPIRY_WAITS);
@@ -1226,8 +1328,10 @@ function requireSupersededVerified(drill, supersededPaths) {
  * Proves expiry kept what the window needs, as a lower bound: pgBackRest
  * decides the exact set. `now` is read after expiry returns, so this window
  * starts no earlier than pgBackRest's and the required set stays inside its.
+ * WAL must run unbroken from the oldest retained backup through `throughWal`,
+ * by default the newest backup's stop.
  */
-export function requireRetainedWindow({ before, after, listing, drilledLabel, now }) {
+export function requireRetainedWindow({ before, after, listing, required, now, throughWal }) {
   if (holdsNoValidBackup(after)) refuse("expiry left no valid backup in the repository", WINDOW_BROKEN);
   requireSameCluster(after, selectedDatabase(before)["system-id"]);
   const prior = byLabel(before);
@@ -1238,15 +1342,46 @@ export function requireRetainedWindow({ before, after, listing, drilledLabel, no
   const anchor = windowAnchor(bound.length > 0 ? bound : prior, windowStartAt(now));
   const lost = prior.slice(prior.indexOf(anchor)).find((entry) => !kept.has(entry.label));
   if (lost) refuse(`expiry removed backup ${lost.label}, which the point-in-time window needs`, WINDOW_BROKEN);
-  if (!kept.has(drilledLabel)) refuse(`expiry removed the drill-verified backup ${drilledLabel}`, WINDOW_BROKEN);
+  if (!kept.has(required.label)) refuse(`expiry removed the ${required.role} ${required.label}`, WINDOW_BROKEN);
   const oldest = summarize(retained[0]);
   const newest = summarize(retained[retained.length - 1]);
-  requireContiguous(listedSegments(listing), oldest.start_wal, newest.stop_wal, WINDOW_BROKEN);
+  requireContiguous(listedSegments(listing), oldest.start_wal, throughWal ?? newest.stop_wal, WINDOW_BROKEN);
   return {
     removed: prior.filter((entry) => !kept.has(entry.label)).map((entry) => entry.label),
     oldest: oldest.label,
     newest: newest.label,
   };
+}
+
+// stanza-delete removes every object under the stanza, but stores that keep
+// directory markers leave zero-size keys ending in "/".
+function holdsOnlyDirectoryMarkers(listing) {
+  let parsed;
+  try {
+    parsed = JSON.parse(listing);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  return Object.entries(parsed).every(([key, entry]) =>
+    entry?.type === "path" || (entry?.type === "file" && entry.size === 0 && key.endsWith("/")));
+}
+
+/**
+ * Confirms a superseded path's removal from pgBackRest info and a root
+ * listing. A removed stanza reports its path missing (1), or its data missing
+ * (3) where directory markers remain; a half-deleted stanza also reports 3,
+ * so the listing decides. Anything short of removal is retried (74).
+ */
+function requireRemoved(stanza, listing, generation) {
+  const { code, message } = repositoryStatus(stanza);
+  // A half-deleted stanza may fail to load its info files, so that is retried.
+  refuseStoreAccess(message);
+  const missing = (code === 1 && message === "missing stanza path") || (code === 3 && message === "missing stanza data");
+  const empty = [stanza.backup, stanza.archive].every((entries) => Array.isArray(entries) && entries.length === 0);
+  if (!missing || stanza.status?.code !== code || !empty || listing === undefined || !holdsOnlyDirectoryMarkers(listing)) {
+    refuse(`removal of the superseded path of ${generation} is incomplete; the next authorised pitr-expire retries it`, REMOVAL_INCOMPLETE);
+  }
 }
 
 /** Requires replay to have reached the last WAL segment the plan needs. */
@@ -1824,17 +1959,55 @@ function drillRecordNames(directory) {
   return records.map((entry) => entry.name);
 }
 
-// The claim is written before pgBackRest runs, so a failed expiry spends its
-// pass and waits for the next drill: storage, never recoverability.
-function expiryClaim(args) {
-  const values = argumentsFor(args, [
-    "info", "drill-root", "claim", "config", "ca", "custody-root", "superseded-root", "project", "now",
-  ]);
-  if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
-  const info = readInfo(values.info);
+const SUPERSEDED_SCOPE_ARGUMENTS = ["config", "ca", "custody-root", "superseded-root", "project"];
+const EXPIRY_PLAN_ARGUMENTS = ["info", ...SUPERSEDED_SCOPE_ARGUMENTS, "now"];
+
+/** The custody generations, the installed repository, which must be the newest's, and the superseded paths. */
+function supersededScope(values) {
   const generations = readGenerations(values["custody-root"], values.project);
   const { caPresent, options } = configuredOptions(values);
   const repository = repositoryLocator(options, caPresent);
+  requireCurrentRepository(generations, repository);
+  const supersededPaths = readSupersededPaths({
+    root: values["superseded-root"], project: values.project, generations, repository, caPresent,
+  });
+  return { generations, repository, supersededPaths };
+}
+
+/** The current path's state and what one expiry at `now` does to each superseded path. */
+function expiryPlan(values) {
+  if (!PROJECT.test(values.project) || !isUtcSecond(values.now)) refuse("invalid arguments", 64);
+  const info = readInfo(values.info);
+  requireRepositoryAvailable(info);
+  const { generations, repository, supersededPaths } = supersededScope(values);
+  const actions = supersededActions({ supersededPaths, info, generations, repository, now: values.now });
+  return { info, generations, repository, supersededPaths, actions };
+}
+
+const actionsLine = (actions) => actions.map(({ action, generation }) => `${action}:${generation}`).join(" ");
+
+/** Which superseded paths an expiry trims and which it removes, read before their info is taken. */
+function supersededActionsPlan(args) {
+  process.stdout.write(`${actionsLine(expiryPlan(argumentsFor(args, EXPIRY_PLAN_ARGUMENTS)).actions)}\n`);
+}
+
+/** The info taken of each superseded path an expiry trims, exactly one per path. */
+function readSupersededInfos(directory, generations) {
+  const names = readdirSync(directory).sort();
+  if (JSON.stringify(names) !== JSON.stringify(generations.map((generation) => `${generation}.json`).sort())) {
+    refuse("superseded path information does not match the planned expiry");
+  }
+  return new Map(generations.map((generation) => [generation, readInfo(`${directory}/${generation}.json`)]));
+}
+
+// The claim is written before pgBackRest runs, so a failed expiry spends its
+// pass and waits for the next drill: storage, never recoverability. Every
+// hold on every path is decided here, before any path changes.
+function expiryClaim(args) {
+  const values = argumentsFor(args, [...EXPIRY_PLAN_ARGUMENTS, "drill-root", "claim", "superseded-info-dir"]);
+  const { info, generations, repository, supersededPaths, actions } = expiryPlan(values);
+  const expiring = actions.filter(({ action }) => action === "expire").map(({ generation }) => generation);
+  const supersededInfos = readSupersededInfos(values["superseded-info-dir"], expiring);
   const drill = authorisingDrill({
     records: drillRecordNames(values["drill-root"]).map((name) => readJson(`${values["drill-root"]}/${name}`, 16 * 1024)),
     project: values.project,
@@ -1843,10 +2016,17 @@ function expiryClaim(args) {
     claim: existsSync(values.claim) ? validateExpiryClaim(readJson(values.claim), values.project) : undefined,
     repository,
     generations,
-    supersededPaths: readSupersededPaths({
-      root: values["superseded-root"], project: values.project, generations, repository, caPresent,
-    }),
+    expiringGenerations: expiring,
   });
+  for (const [generation, stanza] of supersededInfos) {
+    requireRepositoryAvailable(stanza);
+    requireBoundAnchor(expiryAnchor(byLabel(stanza), values.now), ` on the superseded path of ${generation}`);
+  }
+  // A removal confirmed just before a stop may leave the configuration beside its record.
+  for (const { generation, state } of supersededPaths) {
+    const directory = `${values["superseded-root"]}/${generation}`;
+    if (state === "removed" && existsSync(`${directory}/pgbackrest.conf`)) dropSupersededConfig(directory);
+  }
   writeDurable(values.claim, serialize({
     format: EXPIRY_FORMAT,
     source_project: values.project,
@@ -1856,9 +2036,15 @@ function expiryClaim(args) {
     claimed_at: values.now,
     backups_before: byLabel(info).map((entry) => entry.label),
     checked_at: null,
+    superseded: expiring.map((generation) => ({
+      generation, backups_before: byLabel(supersededInfos.get(generation)).map((entry) => entry.label), checked_at: null,
+    })),
   }), { replace: true });
-  process.stdout.write(`${[drill.target_project, drill.backup_label, ...RETENTION_OPTIONS].join(" ")}\n`);
+  process.stdout.write(`${[drill.target_project, drill.backup_label, ...RETENTION_OPTIONS].join(" ")}\n${actionsLine(actions)}\n`);
 }
+
+const keptSummary = (kept) =>
+  `${kept.removed.length === 0 ? "removed no backup" : `removed ${kept.removed.join(", ")}`}; ${kept.oldest} through ${kept.newest} remain with contiguous WAL`;
 
 function expiryCheck(args) {
   const values = argumentsFor(args, ["before", "after", "listing", "claim", "project", "now"]);
@@ -1868,12 +2054,84 @@ function expiryCheck(args) {
     before: readInfo(values.before),
     after: readInfo(values.after),
     listing: readBounded(values.listing, MAX_LISTING_BYTES),
-    drilledLabel: claim.drill_backup_label,
+    required: { label: claim.drill_backup_label, role: "drill-verified backup" },
     now: values.now,
   });
   writeDurable(values.claim, serialize({ ...claim, checked_at: values.now }), { replace: true });
-  const removed = kept.removed.length === 0 ? "removed no backup" : `removed ${kept.removed.join(", ")}`;
-  process.stdout.write(`${removed}; ${kept.oldest} through ${kept.newest} remain with contiguous WAL\n`);
+  process.stdout.write(`${keptSummary(kept)}\n`);
+}
+
+/** One superseded path's record, read from the project that keeps it. */
+function supersededPathRecord(values) {
+  if (!PROJECT.test(values.project) || !IDENTIFIER.test(values.generation) || !isUtcSecond(values.now)) {
+    refuse("invalid arguments", 64);
+  }
+  const directory = `${values["superseded-root"]}/${values.generation}`;
+  return { directory, record: readSupersededRecord(directory, values.generation, values.project) };
+}
+
+// A superseded path keeps its newest backup, which the successor marked, and
+// the WAL it archived until the move, through the archive's maximum before
+// the trim.
+function supersededExpiryCheck(args) {
+  const values = argumentsFor(args, ["generation", "before", "after", "listing", "claim", "superseded-root", "project", "now"]);
+  const { record } = supersededPathRecord(values);
+  const claim = validateExpiryClaim(readJson(values.claim), values.project);
+  if (!claim.superseded.some((entry) => entry.generation === values.generation)) {
+    refuse(`the expiry claim does not name the superseded path of ${values.generation}`);
+  }
+  const before = readInfo(values.before);
+  const kept = requireRetainedWindow({
+    before,
+    after: readInfo(values.after),
+    listing: readBounded(values.listing, MAX_LISTING_BYTES),
+    required: { label: record.marker_backup_label, role: "backup the successor marked" },
+    now: values.now,
+    throughWal: archiveRange(before).max,
+  });
+  writeDurable(values.claim, serialize({
+    ...claim,
+    superseded: claim.superseded.map((entry) =>
+      entry.generation === values.generation ? { ...entry, checked_at: values.now } : entry),
+  }), { replace: true });
+  process.stdout.write(`superseded path of ${values.generation}: ${keptSummary(kept)}\n`);
+}
+
+/**
+ * Records that removal of a superseded path began, once the current path's
+ * state after its own expiry still covers the window at the claim. A path
+ * whose removal began is finished whatever the window.
+ */
+function removalGuard(args) {
+  const values = argumentsFor(args, ["generation", "current-after", "claim", ...SUPERSEDED_SCOPE_ARGUMENTS, "now"]);
+  if (!PROJECT.test(values.project) || !IDENTIFIER.test(values.generation) || !isUtcSecond(values.now)) {
+    refuse("invalid arguments", 64);
+  }
+  const claim = validateExpiryClaim(readJson(values.claim), values.project);
+  const { generations, repository, supersededPaths } = supersededScope(values);
+  const path = supersededPaths.find((candidate) => candidate.generation === values.generation);
+  if (!path || path.state === "removed") refuse(`superseded path ${values.generation} is not due for removal`);
+  if (path.state === "removing") return;
+  const after = readInfo(values["current-after"]);
+  requireRepositoryAvailable(after);
+  const [{ action }] = supersededActions({ supersededPaths: [path], info: after, generations, repository, now: claim.claimed_at });
+  if (action !== "remove") {
+    refuse(`the current repository path no longer holds a bound backup older than the window; superseded path ${values.generation} stays`);
+  }
+  writeDurable(`${values["superseded-root"]}/${values.generation}/path.json`,
+    serialize(validateSupersededPath({ ...path.record, removal_started_at: values.now })), { replace: true });
+}
+
+function removalCheck(args) {
+  const values = argumentsFor(args, ["generation", "info", "listing", "superseded-root", "project", "now"]);
+  const { directory, record } = supersededPathRecord(values);
+  if (supersededState(record) !== "removing") refuse(`superseded path ${values.generation} is not being removed`);
+  const listingStat = lstatSync(values.listing, { throwIfNoEntry: false });
+  const listing = listingStat?.isFile() && listingStat.size <= MAX_LISTING_BYTES ? readFileSync(values.listing, "utf8") : undefined;
+  requireRemoved(readInfo(values.info), listing, values.generation);
+  writeDurable(`${directory}/path.json`, serialize(validateSupersededPath({ ...record, removed_at: values.now })), { replace: true });
+  dropSupersededConfig(directory);
+  process.stdout.write(`superseded path of ${values.generation} removed\n`);
 }
 
 function main(argv) {
@@ -1902,8 +2160,12 @@ function main(argv) {
     "restored-marker": restoredMarker,
     "archive-guard": archiveGuard,
     "repository-verify": repositoryVerify,
+    "superseded-actions": supersededActionsPlan,
     "expiry-claim": expiryClaim,
     "expiry-check": expiryCheck,
+    "superseded-expiry-check": supersededExpiryCheck,
+    "removal-guard": removalGuard,
+    "removal-check": removalCheck,
   };
   if (!Object.hasOwn(actions, action)) refuse("invalid action", 64);
   actions[action](args);
