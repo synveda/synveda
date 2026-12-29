@@ -1,0 +1,6 @@
+# Only a source with an operator-owned private CA file selects this.
+services:
+  pitr-path:
+    secrets:
+      - source: pgbackrest_ca
+        target: pgbackrest_ca

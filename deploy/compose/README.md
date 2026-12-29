@@ -668,10 +668,15 @@ make compose-pitr-seal
 
 A custody generation escrows the project's KEK and reference, the repository
 cipher passphrase and the database and convergence credentials. Seal one
-when PITR starts and again after a database or convergence credential or the
-repository locator changes; the KEK itself changes inside a seal (see
-[KEK replacement](#kek-replacement)). `pitr-seal` refuses when neither the
-entries nor the locator has changed since the newest generation. It checks that first, then creates or checks the stanza and WAL archiving, and stops the
+when PITR starts and again after a database or convergence credential, the
+repository region or URI style changes; the KEK itself changes inside a seal
+(see [KEK replacement](#kek-replacement)), and so do the endpoint, port,
+bucket, path and cipher passphrase (see [Repository move](#repository-move)).
+`pitr-seal` refuses when neither the entries nor the locator has changed
+since the newest generation, when the installed endpoint, port, bucket or path
+differs from the newest generation's, and when the cluster is not the one
+the newest generation sealed (after a `reset`, seal into a new custody root
+and repository path). It checks that first, then creates or checks the stanza and WAL archiving, and stops the
 gateway, worker and Keycloak. With writers stopped it writes a PostgreSQL
 restore point that becomes the generation's ceremony position and takes a full
 base backup without automatic expiry. It then seals the identifiers-only
@@ -698,8 +703,9 @@ otherwise follow the retained-lock steps under
 [Logical backup and isolated restore](#logical-backup-and-isolated-restore).
 While `pitr-ceremony.json` exists, run `make compose-pitr-seal` again with
 the inputs the ceremony opened with: the same generation, custodian,
-custody root and images and, if it replaces the KEK, the same replacement
-files; a refusal names the variable and its recorded value. The record
+custody root and images and, if it replaces the KEK or moves the repository,
+the same replacement files; a refusal names the variable and its recorded
+value. The record
 holds the replacement's reference and a SHA-256 of its key, never the key.
 The rerun starts PostgreSQL alone and keeps the recorded position and
 whatever the failed run completed (the rewrap, the backup, the published
@@ -722,7 +728,9 @@ SYNVEDA_PITR_ENABLED=true make compose-pitr-backup
 host's scheduler. It recomputes a digest of the escrowed entries keyed from
 the KEK and refuses, before any repository write, when they or the
 repository locator differ from the newest generation's; alert on that and
-seal a new generation. `pitr-seal`, `pitr-backup` and `pitr-mark` also refuse
+seal a new generation, or, when the endpoint, port, bucket or path changed,
+restore the configuration and [move the repository](#repository-move).
+`pitr-seal`, `pitr-backup` and `pitr-mark` also refuse
 while PostgreSQL runs with a pgBackRest configuration or repository CA other
 than the project's, so run `make compose-up` after changing either. Otherwise it
 checks WAL archiving, takes a full base backup and binds it. A binding is a
@@ -1002,6 +1010,58 @@ Without PITR, replace the KEK in place:
 `kek-rewrap` refuses an unchanged key or reference. It stops the gateway and
 worker, runs the rewrap once, then recreates both services and repeats the
 smoke.
+
+### Repository move
+
+A new cipher passphrase, path, bucket, endpoint or port needs a new
+repository path, and the move happens inside a seal ceremony. Edited in
+place, an endpoint, port, bucket or path is refused before any writer stops;
+a passphrase no longer opens the path's metadata, so the seal's stanza check
+fails before the writer stop. Do not move a
+production source's repository yet: until the follow-up release, the
+superseded path is neither verified by the drill nor expired, so it grows
+and its backups go unchecked.
+
+1. Write the complete replacement `pgbackrest.conf` to a mode-0600 file
+   outside the repository, the project runtime and the custody root. Give it
+   a path that no generation has used and that neither holds nor lies inside
+   one; keep the private CA setting as it is.
+2. Run the seal with it, alone or with a KEK replacement:
+
+   ```sh
+   export SYNVEDA_CUSTODY_GENERATION=gen-20271101
+   export SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE=/custodian/replacement/pgbackrest.conf
+   make compose-pitr-seal
+   ```
+
+While the writers still run, the seal checks the replacement as it checks the
+installed file and runs `info` against it: the repository must open and hold
+no stanza. After the restore point, `check` puts the ceremony position on the
+superseded path, and that path's newest full backup is annotated with the
+ceremony position and the new generation. The superseded configuration is
+copied to `pitr-superseded/<generation>/` beside `pgbackrest.conf`, with a
+`path.json` naming the generation, its successor and the annotated backup.
+The replacement is then installed by rename, and PostgreSQL is recreated so
+it stages it, a restart inside the writer outage. The stanza is then created
+and checked on the new path. In a sandbox move, the time from the writer
+stop to the bound backup's end, PostgreSQL restart included, was 18 seconds;
+restarting the writers took the rest of the outage. The KEK
+rewrap, the backup, the seal and the binding follow as above, and
+`path.json` records the first bound backup on the new path. The record holds
+SHA-256 digests of the superseded and replacement files; a rerun presents
+the same replacement and resumes before or after the switch by which of the
+two is installed.
+
+Restore of an earlier generation reads the superseded path with its own
+configuration. A later generation's `binding.json` in the custody root
+refuses `latest` and marks past its ceremony; the annotation refuses them
+too on a restore host whose custody root lacks the successor. A restored
+target's marker lists the repository paths its source used when it was
+restored, not paths the source moved to later: never point a kept restored
+target at such a path. Keep the superseded passphrase and credentials valid
+until the path is removed. After a `reset` that follows the switch, the new
+path may hold the removed cluster's stanza, so give the reset project
+another path and custody root.
 
 ### Local mechanics drill
 

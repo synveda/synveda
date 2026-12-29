@@ -5,12 +5,12 @@
 // here from the repository listing before any restore writes target state.
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync,
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { REPOSITORY_PATH, readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
+import { PGBACKREST_CONFIG_LIMIT, REPOSITORY_PATH, readPgbackrestConfig } from "./check-pgbackrest-config.mjs";
 
 export const HEADER_FORMAT = "synveda-pitr-custody-v2";
 const ENTRY_DIGEST_LABEL = "synveda pitr custody entries v1";
@@ -138,22 +138,30 @@ function requireSameCluster(info, systemIdentifier) {
 // pgBackRest stanza status 2: the repository opened but holds no valid backup.
 const holdsNoValidBackup = (stanza) => stanza.repo?.[0]?.status?.code === 0 && stanza.status?.code === 2;
 
-export function requireRepositoryAvailable(stanza) {
+/** The one repository's status in pgBackRest info, and its message. */
+function repositoryStatus(stanza) {
   const repo = Array.isArray(stanza.repo) && stanza.repo.length === 1 ? stanza.repo[0] : undefined;
-  const message = typeof repo?.status?.message === "string" ? repo.status.message : "";
+  return { repo, code: repo?.status?.code, message: typeof repo?.status?.message === "string" ? repo.status.message : "" };
+}
+const credentialsRefused = (message) => /\b40[13]\b/.test(message);
+const certificateUntrusted = (message) => /CryptoError/.test(message) && /certificate/.test(message);
+const metadataUnopened = (message) => /unable to load info file/.test(message);
+
+export function requireRepositoryAvailable(stanza) {
+  const { repo, message } = repositoryStatus(stanza);
   if (repo?.status?.code === 0 && stanza.status?.code === 0) {
     if (repo.cipher !== "aes-256-cbc" || stanza.cipher !== "aes-256-cbc") {
       refuse("repository is not encrypted with the required cipher");
     }
     return;
   }
-  if (/\b40[13]\b/.test(message)) {
+  if (credentialsRefused(message)) {
     refuse("repository credentials were refused; renew the expired or revoked object-store credential", 77);
   }
-  if (/CryptoError/.test(message) && /certificate/.test(message)) {
+  if (certificateUntrusted(message)) {
     refuse("repository TLS certificate was not trusted; supply the private CA that issued it", 77);
   }
-  if (/unable to load info file/.test(message)) {
+  if (metadataUnopened(message)) {
     refuse("repository metadata did not open; the cipher passphrase is wrong or this is not the recorded repository", 77);
   }
   // pgBackRest stanza status codes: 1/3 missing stanza, 2 no valid backup.
@@ -360,10 +368,12 @@ export function entryDigest(entries) {
     .digest("hex");
 }
 
+const cipherPassEntry = (options) => `${options.get("repo1-cipher-pass")}\n`;
+
 /** The escrowed entries as the project holds them now, in custody order. */
 function currentEntries(secretDirectory, options) {
   const values = Object.fromEntries(SECRET_SOURCES.map((name) => [name, privateEntry(secretDirectory, name)]));
-  values.pgbackrest_cipher_pass = `${options.get("repo1-cipher-pass")}\n`;
+  values.pgbackrest_cipher_pass = cipherPassEntry(options);
   return Object.fromEntries(CUSTODY_ENTRIES.map((name) => [name, values[name]]));
 }
 
@@ -475,6 +485,10 @@ const sameRepository = (left, right) => locatorKey(left) === locatorKey(right);
 const storageOf = ({ endpoint, bucket, path }) => ({ endpoint, bucket, path });
 const storageKey = (storage) => JSON.stringify([storage.endpoint, storage.bucket, canonicalPath(storage.path)]);
 
+// What chooses the objects a locator reads; region, URI style and credentials
+// do not. Overlap checks ignore the port, so a port move also needs a new path.
+const addressKey = (locator) => JSON.stringify([storageKey(locator), locator.port]);
+
 function sameStorage(left, right) {
   return storageKey(left) === storageKey(right);
 }
@@ -502,8 +516,16 @@ const distinctStorages = (storages) =>
   [...new Map(storages.map(storageOf).map((storage) => [storageKey(storage), storage])).values()];
 
 /** Requires the project's repository to match the newest sealed generation's. */
+// Only a seal ceremony moves the repository to other objects.
+function requireSameAddress(newest, repository) {
+  if (addressKey(repository) !== addressKey(newest.header.repository)) {
+    refuse(`the repository endpoint, port, bucket or path changed after custody generation ${newest.header.generation}; restore that configuration and move the repository with SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE`);
+  }
+}
+
 export function requireCurrentRepository(generations, repository) {
   const newest = newestGeneration(generations);
+  requireSameAddress(newest, repository);
   if (!sameRepository(repository, newest.header.repository)) {
     refuse(`the repository changed after custody generation ${newest.header.generation} was sealed; seal a new generation with pitr-seal`);
   }
@@ -553,11 +575,45 @@ export function requireKekReplacement({ generations, entries, repository, replac
   return { ...entries, ...replacement };
 }
 
-export const CEREMONY_FORMAT = "synveda-pitr-ceremony-v1";
+/**
+ * The repository a ceremony moves to: a replacement on storage no generation
+ * has used, so the superseded path keeps every earlier generation's backups.
+ */
+function requireRepositoryReplacement({ generations, entries, repository, replacementConfig }) {
+  if (generations.length === 0) refuse("seal a generation for the installed repository before a ceremony moves it");
+  requireCurrentGeneration(generations, entries, repository);
+  const used = generations.find((other) => overlappingStorage(other.header.repository, replacementConfig.repository));
+  if (used) {
+    refuse(`the replacement repository path ${replacementConfig.repository.path} overlaps ${used.header.repository.path} of custody generation ${used.header.generation}; give the replacement a new path`);
+  }
+  return replacementConfig.repository;
+}
+
+/** The entries and repository a seal records, refusing before any writer stops. */
+export function requireSealable({ generations, entries, repository, systemIdentifier, replacement, replacementConfig }) {
+  if (generations.length > 0) {
+    const newest = newestGeneration(generations);
+    if (systemIdentifier !== newest.header.database.system_identifier) {
+      refuse(`this cluster is not the one custody generation ${newest.header.generation} sealed; after a reset, seal into a new custody root and repository path`);
+    }
+    if (!replacementConfig) requireSameAddress(newest, repository);
+  }
+  const sealed = replacement ? requireKekReplacement({ generations, entries, repository, replacement }) : entries;
+  if (!replacementConfig) return { entries: sealed, repository };
+  return {
+    entries: { ...sealed, pgbackrest_cipher_pass: cipherPassEntry(replacementConfig.options) },
+    repository: requireRepositoryReplacement({ generations, entries, repository, replacementConfig }),
+  };
+}
+
+export const CEREMONY_FORMAT = "synveda-pitr-ceremony-v2";
 const CEREMONY_KEYS = [
-  "format", "source_project", "generation", "ceremony_lsn", "replacement_kek_ref",
-  "replacement_kek_sha256", "postgres_image", "product_image", "custodian", "custody_root", "opened_at",
+  "format", "source_project", "generation", "ceremony_lsn", "replacement_kek_ref", "replacement_kek_sha256",
+  "replacement_config_sha256", "postgres_image", "product_image", "custodian", "custody_root",
+  "superseded_config_sha256", "opened_at",
 ];
+const MOVE_KEYS = ["replacement_config_sha256", "superseded_config_sha256"];
+const CEREMONY_V1_KEYS = CEREMONY_KEYS.filter((key) => !MOVE_KEYS.includes(key));
 const ABSOLUTE_PATH = /^\/[^\n\0]*$/;
 
 // The record names the replacement by reference and digest, never by key.
@@ -565,16 +621,28 @@ const replacementKekRef = (replacement) => replacement?.synveda_kms_key_ref.trim
 const replacementKekDigest = (replacement) =>
   replacement ? createHash("sha256").update(replacement.synveda_kms_key.trim()).digest("hex") : null;
 
-/** The record of a ceremony between its writer stop and its bound backup. */
-export function validateCeremonyRecord(record) {
+/**
+ * The record of a ceremony between its writer stop and its bound backup; a
+ * record opened before repositories moved reads as moving none.
+ */
+export function validateCeremonyRecord(stored) {
+  let record = stored;
+  if (stored?.format === "synveda-pitr-ceremony-v1") {
+    exactKeys(stored, CEREMONY_V1_KEYS, "ceremony record");
+    record = Object.fromEntries(CEREMONY_KEYS.map((key) => [key, stored[key] ?? null]));
+    record.format = CEREMONY_FORMAT;
+  }
   exactKeys(record, CEREMONY_KEYS, "ceremony record");
   requireGenerationName(record.source_project, record.generation);
   lsnValue(record.ceremony_lsn);
   const replacing = record.replacement_kek_ref !== null;
+  const moving = record.replacement_config_sha256 !== null;
   if (
     record.format !== CEREMONY_FORMAT || !isUtcSecond(record.opened_at) ||
     !(replacing ? KEK_REF.test(record.replacement_kek_ref) && HEX64.test(record.replacement_kek_sha256 ?? "")
       : record.replacement_kek_sha256 === null) ||
+    !(moving ? HEX64.test(record.replacement_config_sha256) && HEX64.test(record.superseded_config_sha256 ?? "")
+      : record.superseded_config_sha256 === null) ||
     !IMAGE.test(record.postgres_image ?? "") || !IMAGE.test(record.product_image ?? "") ||
     !CUSTODIAN.test(record.custodian ?? "") || !ABSOLUTE_PATH.test(record.custody_root ?? "")
   ) refuse("ceremony record was refused");
@@ -595,10 +663,11 @@ const CEREMONY_INPUT_ARGUMENTS = Object.values(CEREMONY_INPUTS).map(({ argument 
  * What a ceremony consumed when it opened, from its arguments and replacement
  * pair; a rerun must present the same.
  */
-export function ceremonyInputs(values, replacement) {
+export function ceremonyInputs(values, replacement, replacementConfig) {
   return {
     replacement_kek_ref: replacementKekRef(replacement),
     replacement_kek_sha256: replacementKekDigest(replacement),
+    replacement_config_sha256: replacementConfig?.sha256 ?? null,
     ...Object.fromEntries(Object.entries(CEREMONY_INPUTS).map(([key, { argument }]) => [key, values[argument]])),
   };
 }
@@ -606,11 +675,14 @@ export function ceremonyInputs(values, replacement) {
 /**
  * Returns the open ceremony's position once a rerun names its generation and
  * presents the inputs it opened with; a published generation must be the one
- * it sealed.
+ * it sealed. A ceremony that moves the repository is at `switch` until the
+ * replacement configuration is installed, then at `switched`.
  */
-export function requireCeremonyResume(record, { project, generation, generations, entries, replacement, opened }) {
-  validateCeremonyRecord(record);
-  const inputs = ceremonyInputs(opened, replacement);
+export function requireCeremonyResume(stored, {
+  project, generation, generations, entries, replacement, replacementConfig, installedConfigSha256, opened,
+}) {
+  const record = validateCeremonyRecord(stored);
+  const inputs = ceremonyInputs(opened, replacement, replacementConfig);
   if (record.source_project !== project) refuse("the open ceremony belongs to another source project");
   if (record.generation !== generation) {
     refuse(`the open ceremony seals custody generation ${record.generation}; rerun pitr-seal with that generation to finish it`, 64);
@@ -622,6 +694,11 @@ export function requireCeremonyResume(record, { project, generation, generations
     refuse(record.replacement_kek_ref === null
       ? "the open ceremony replaces no KEK; rerun it without a replacement KEK"
       : "the open ceremony replaces the KEK; rerun it with the same replacement KEK and reference", 64);
+  }
+  if (record.replacement_config_sha256 !== inputs.replacement_config_sha256) {
+    refuse(record.replacement_config_sha256 === null
+      ? "the open ceremony moves no repository; rerun it without a replacement repository configuration"
+      : "the open ceremony moves the repository; rerun it with the same replacement repository configuration", 64);
   }
   for (const [key, { variable }] of Object.entries(CEREMONY_INPUTS)) {
     if (record[key] !== inputs[key]) {
@@ -636,7 +713,13 @@ export function requireCeremonyResume(record, { project, generation, generations
   if (sealed && sealed.header.ceremony_lsn !== record.ceremony_lsn) {
     refuse(`custody generation ${generation} was sealed by another ceremony`);
   }
-  return record.ceremony_lsn;
+  let phase = "none";
+  if (record.replacement_config_sha256 !== null) {
+    if (installedConfigSha256 === record.superseded_config_sha256) phase = "switch";
+    else if (installedConfigSha256 === record.replacement_config_sha256) phase = "switched";
+    else refuse("the installed repository configuration is neither the one the open ceremony replaces nor its replacement");
+  }
+  return { ceremonyLsn: record.ceremony_lsn, phase };
 }
 
 /** The facts a backup's binding records, all as non-empty strings. */
@@ -683,6 +766,8 @@ export function bindingAnnotations(facts, backup, kek) {
 }
 
 const boundGeneration = (entry) => entry.annotation?.[annotationKey("generation")];
+const SUCCESSOR_LSN = annotationKey("successor_lsn");
+const SUCCESSOR_GENERATION = annotationKey("successor_generation");
 const boundBackups = (info, name) => fullBackups(info).filter((entry) => boundGeneration(entry) === name);
 
 /** Returns a bound backup's facts once its MAC verifies, or refuses. */
@@ -717,6 +802,45 @@ export function newBackup(info, sinceLsn, generation) {
     refuse("the base backup this run took could not be identified");
   }
   return added[0].summary;
+}
+
+/**
+ * The annotations that mark the superseded path's newest full backup with the
+ * ceremony that moved the repository away from it.
+ */
+export function successorMarker(stanza, record) {
+  requireRepositoryAvailable(stanza);
+  const newest = fullBackups(stanza).at(-1);
+  if (!newest) refuse("the superseded repository holds no full backup to mark");
+  return {
+    label: summarize(newest).label,
+    annotations: [`${SUCCESSOR_LSN}=${record.ceremony_lsn}`, `${SUCCESSOR_GENERATION}=${record.generation}`],
+  };
+}
+
+export const SUPERSEDED_FORMAT = "synveda-pitr-superseded-v1";
+// The successor's first bound backup dates when the path leaves the recovery
+// window; the removal fields stay null until superseded paths are expired.
+const SUPERSEDED_KEYS = [
+  "format", "source_project", "generation", "successor_generation", "successor_ceremony_lsn", "marker_backup_label",
+  "superseded_at", "successor_backup_label", "successor_backup_stopped_at", "removal_started_at", "removed_at",
+];
+
+/** A repository path a ceremony moved away from, which keeps earlier generations' backups. */
+export function validateSupersededPath(record) {
+  exactKeys(record, SUPERSEDED_KEYS, "superseded path record");
+  requireGenerationName(record.source_project, record.generation);
+  requireGenerationName(record.source_project, record.successor_generation);
+  lsnValue(record.successor_ceremony_lsn);
+  const closed = record.successor_backup_label !== null;
+  if (
+    record.format !== SUPERSEDED_FORMAT || record.generation === record.successor_generation ||
+    !LABEL.test(record.marker_backup_label ?? "") || !isUtcSecond(record.superseded_at) ||
+    !(closed ? LABEL.test(record.successor_backup_label) && isUtcSecond(record.successor_backup_stopped_at ?? "")
+      : record.successor_backup_stopped_at === null) ||
+    record.removal_started_at !== null || record.removed_at !== null
+  ) refuse("superseded path record was refused");
+  return record;
 }
 
 /** Whether a ceremony already took its backup, which starts after its position. */
@@ -811,13 +935,17 @@ const markTarget = (target) => /^name:([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)$/.e
 export function selectBackup({ header, name, info, target, mark, generations }) {
   requireSameCluster(info, header.database.system_identifier);
   const ceremony = lsnValue(header.ceremony_lsn);
-  // A later generation's ceremony began before its first bound backup, so
-  // either record proves where this generation's entries stop applying.
+  // A later generation's ceremony began before its first bound backup, and a
+  // superseded path names the ceremony that moved the repository, so any of
+  // these records proves where this generation's entries stop applying.
   const boundaries = [
     ...generations.filter((other) => other.name !== name).map((other) => lsnValue(other.header.ceremony_lsn)),
     ...fullBackups(info)
       .filter((entry) => ![undefined, name].includes(boundGeneration(entry)))
       .map((entry) => lsnValue(summarize(entry).start_lsn)),
+    ...fullBackups(info)
+      .filter((entry) => entry.annotation?.[SUCCESSOR_LSN] !== undefined)
+      .map((entry) => lsnValue(entry.annotation[SUCCESSOR_LSN])),
   ].filter((position) => position > ceremony);
   let limit;
   if (target === "latest") {
@@ -1098,6 +1226,12 @@ function writeNew(path, text) {
 
 // Without the directory fsync a power loss can drop the new name. A
 // replacement is staged beside the path and renamed over it whole.
+function fsyncDirectory(path) {
+  const directory = openSync(path, "r");
+  fsyncSync(directory);
+  closeSync(directory);
+}
+
 function writeDurable(path, text, { replace = false } = {}) {
   const staged = replace ? `${path}.${process.pid}.tmp` : path;
   try {
@@ -1106,9 +1240,7 @@ function writeDurable(path, text, { replace = false } = {}) {
     fsyncSync(file);
     closeSync(file);
     if (replace) renameSync(staged, path);
-    const directory = openSync(dirname(path), "r");
-    fsyncSync(directory);
-    closeSync(directory);
+    fsyncDirectory(dirname(path));
   } catch {
     refuse("recovery output could not be created", 73);
   }
@@ -1200,14 +1332,23 @@ function sealHeader(args) {
   console.log(`PITR custody generation ${header.generation} header built at ${header.ceremony_lsn}`);
 }
 
-const REPLACEMENT_ARGUMENTS = ["replacement-key", "replacement-key-ref"];
+const REPLACEMENT_KEK_ARGUMENTS = ["replacement-key", "replacement-key-ref"];
+const fileDigest = (path) => createHash("sha256").update(readBounded(path, PGBACKREST_CONFIG_LIMIT)).digest("hex");
 
-/** Arguments with the replacement KEK pair when the caller passes one. */
+/** A replacement repository configuration, checked as the installed one is. */
+function replacementConfigAt(path, caPresent) {
+  const options = readPgbackrestConfig(path, caPresent);
+  return { options, repository: repositoryLocator(options, caPresent), sha256: fileDigest(path) };
+}
+
+/** Arguments with the replacement KEK pair and repository configuration when the caller passes them. */
 function ceremonyArguments(args, expected) {
-  const values = argumentsFor(args, expected, REPLACEMENT_ARGUMENTS);
-  const given = REPLACEMENT_ARGUMENTS.filter((name) => values[name] !== undefined).length;
-  if (given === 0) return { values };
-  if (given !== REPLACEMENT_ARGUMENTS.length) refuse("invalid arguments", 64);
+  const values = argumentsFor(args, expected, [...REPLACEMENT_KEK_ARGUMENTS, "replacement-config"]);
+  const replacementConfig = values["replacement-config"] === undefined
+    ? undefined : replacementConfigAt(values["replacement-config"], values.ca === "true");
+  const given = REPLACEMENT_KEK_ARGUMENTS.filter((name) => values[name] !== undefined).length;
+  if (given === 0) return { values, replacementConfig };
+  if (given !== REPLACEMENT_KEK_ARGUMENTS.length) refuse("invalid arguments", 64);
   const replacement = {
     synveda_kms_key: privateFile(values["replacement-key"], "replacement KEK file"),
     synveda_kms_key_ref: privateFile(values["replacement-key-ref"], "replacement KEK file"),
@@ -1215,35 +1356,61 @@ function ceremonyArguments(args, expected) {
   for (const [name, value] of Object.entries(replacement)) {
     if (!VALUE_GRAMMARS[name].test(value)) refuse(`replacement ${name} was refused`, 64);
   }
-  return { values, replacement };
+  return { values, replacement, replacementConfig };
 }
 
 /** The seal's refusals that need no backup, run before writers stop. */
 function sealCheck(args) {
-  const { values, replacement } = ceremonyArguments(
+  const { values, replacement, replacementConfig } = ceremonyArguments(
     args, ["metadata", "secret-dir", "config", "ca", "custody-root", "project", "generation"],
   );
   requireGenerationName(values.project, values.generation);
   const { entries, repository } = projectState(values);
+  const metadata = parseMetadata(readBounded(values.metadata, 8192));
   // The database names the installed KEK alone, whether or not it is retired here.
-  requireEscrowedKekRef(parseMetadata(readBounded(values.metadata, 8192)), entries);
+  requireEscrowedKekRef(metadata, entries);
   const generations = readGenerations(values["custody-root"], values.project);
-  const sealed = replacement ? requireKekReplacement({ generations, entries, repository, replacement }) : entries;
-  requireNewGeneration(generations, { generation: values.generation, entry_digest: entryDigest(sealed), repository });
+  const sealed = requireSealable({
+    generations, entries, repository, systemIdentifier: metadata.system_identifier, replacement, replacementConfig,
+  });
+  requireNewGeneration(generations, {
+    generation: values.generation, entry_digest: entryDigest(sealed.entries), repository: sealed.repository,
+  });
+}
+
+/**
+ * Refuses a replacement repository unless it opens and holds nothing yet,
+ * which pgBackRest 2.60 reports as repository and stanza code 1, "missing
+ * stanza path". Metadata under another passphrase does not open; metadata
+ * that opens is a stanza.
+ */
+export function requireEmptyReplacement(stanza) {
+  const { code, message } = repositoryStatus(stanza);
+  if (code === 1 && stanza.status?.code === 1 && message === "missing stanza path") return;
+  const reachable = !credentialsRefused(message) && !certificateUntrusted(message);
+  if ([0, 2, 3].includes(code) || (reachable && metadataUnopened(message))) {
+    refuse("the replacement repository path already holds pgBackRest files; give the replacement a new path", 73);
+  }
+  requireRepositoryAvailable(stanza);
+}
+
+function replacementPreflight(args) {
+  requireEmptyReplacement(readInfo(argumentsFor(args, ["info"]).info));
 }
 
 // Durable before the ceremony changes anything, so a rerun after any failure
 // finds the position and finishes the same generation.
 function ceremonyOpen(args) {
-  const { values, replacement } = ceremonyArguments(
-    args, ["record", "project", "generation", "ceremony-lsn", "opened-at", ...CEREMONY_INPUT_ARGUMENTS],
+  const { values, replacement, replacementConfig } = ceremonyArguments(
+    args, ["record", "config", "ca", "project", "generation", "ceremony-lsn", "opened-at", ...CEREMONY_INPUT_ARGUMENTS],
   );
   const record = validateCeremonyRecord({
     format: CEREMONY_FORMAT,
     source_project: values.project,
     generation: values.generation,
     ceremony_lsn: values["ceremony-lsn"],
-    ...ceremonyInputs(values, replacement),
+    ...ceremonyInputs(values, replacement, replacementConfig),
+    superseded_config_sha256: replacementConfig ? fileDigest(values.config) : null,
     opened_at: values["opened-at"],
   });
   // Renamed into place, so a crash never leaves a partial record that fences the project.
@@ -1251,18 +1418,93 @@ function ceremonyOpen(args) {
 }
 
 function ceremonyResume(args) {
-  const { values, replacement } = ceremonyArguments(
+  const { values, replacement, replacementConfig } = ceremonyArguments(
     args, ["record", "secret-dir", "config", "ca", "project", "generation", ...CEREMONY_INPUT_ARGUMENTS],
   );
-  const ceremonyLsn = requireCeremonyResume(readJson(values.record), {
+  const { ceremonyLsn, phase } = requireCeremonyResume(readJson(values.record), {
     project: values.project,
     generation: values.generation,
     generations: readGenerations(values["custody-root"], values.project),
     entries: projectState(values).entries,
     replacement,
+    replacementConfig,
+    installedConfigSha256: fileDigest(values.config),
     opened: values,
   });
-  process.stdout.write(`${ceremonyLsn}\n`);
+  process.stdout.write(`${ceremonyLsn} ${phase}\n`);
+}
+
+// The backup label, then pgBackRest annotate options, as compose.sh reads them.
+const annotateArguments = (label, annotations) =>
+  `${[label, ...annotations.map((annotation) => `--annotation=${annotation}`)].join(" ")}\n`;
+
+function successorMarkerAnnotations(args) {
+  const values = argumentsFor(args, ["info", "record"]);
+  const { label, annotations } = successorMarker(readInfo(values.info), validateCeremonyRecord(readJson(values.record)));
+  process.stdout.write(annotateArguments(label, annotations));
+}
+
+function privateDirectory(path) {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+    fsyncDirectory(dirname(path));
+  } catch (error) {
+    if (error.code !== "EEXIST") refuse("superseded path directory could not be created", 73);
+  }
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) refuse("superseded path directory was refused");
+}
+
+// Written inside the writer stop before the replacement is installed, so the
+// superseded configuration outlives the switch.
+function supersededRecord(args) {
+  const values = argumentsFor(args, [
+    "record", "config", "ca", "custody-root", "project", "marker-label", "superseded-at", "superseded-root",
+  ]);
+  const record = validateCeremonyRecord(readJson(values.record));
+  const generations = readGenerations(values["custody-root"], values.project);
+  const superseded = requireCurrentRepository(generations, projectRepository(values)).header.generation;
+  const path = validateSupersededPath({
+    format: SUPERSEDED_FORMAT,
+    source_project: values.project,
+    generation: superseded,
+    successor_generation: record.generation,
+    successor_ceremony_lsn: record.ceremony_lsn,
+    marker_backup_label: values["marker-label"],
+    superseded_at: values["superseded-at"],
+    successor_backup_label: null,
+    successor_backup_stopped_at: null,
+    removal_started_at: null,
+    removed_at: null,
+  });
+  const directory = `${values["superseded-root"]}/${superseded}`;
+  privateDirectory(values["superseded-root"]);
+  privateDirectory(directory);
+  writeDurable(`${directory}/pgbackrest.conf`, readBounded(values.config, PGBACKREST_CONFIG_LIMIT), { replace: true });
+  writeDurable(`${directory}/path.json`, serialize(path), { replace: true });
+}
+
+const utcSecond = (seconds) => new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/** Records the successor's first bound backup in the path it superseded; a rerun finds it recorded. */
+// The superseded generation is the newest one besides the ceremony's own,
+// which is published by the time its backup is bound.
+function supersededClose(args) {
+  const values = argumentsFor(args, ["record", "custody-root", "project", "superseded-root", "info", "label"]);
+  const record = validateCeremonyRecord(readJson(values.record));
+  const earlier = readGenerations(values["custody-root"], values.project)
+    .filter((generation) => generation.header.generation !== record.generation);
+  const file = `${values["superseded-root"]}/${newestGeneration(earlier).header.generation}/path.json`;
+  const path = validateSupersededPath(readJson(file));
+  if (path.successor_generation !== record.generation) refuse("the superseded path record names another successor");
+  const backup = fullBackups(readInfo(values.info)).find((entry) => entry.label === values.label);
+  if (!backup) refuse("the successor's bound backup is not in the repository");
+  const stoppedAt = utcSecond(stopSeconds(backup));
+  if (path.successor_backup_label === values.label && path.successor_backup_stopped_at === stoppedAt) return;
+  if (path.successor_backup_label !== null) refuse("the superseded path record names another successor backup");
+  writeDurable(file, serialize(validateSupersededPath({
+    ...path, successor_backup_label: values.label, successor_backup_stopped_at: stoppedAt,
+  })), { replace: true });
 }
 
 function ceremonyBackup(args) {
@@ -1320,8 +1562,7 @@ function backupBinding(args) {
     productImage: values["product-image"],
     postgresImage: values["postgres-image"],
   });
-  const options = bindingAnnotations(facts, summary, entries.synveda_kms_key).map((annotation) => `--annotation=${annotation}`);
-  process.stdout.write(`${[summary.label, ...options].join(" ")}\n`);
+  process.stdout.write(annotateArguments(summary.label, bindingAnnotations(facts, summary, entries.synveda_kms_key)));
 }
 
 function markRecord(args) {
@@ -1542,6 +1783,10 @@ function main(argv) {
     "ceremony-open": ceremonyOpen,
     "ceremony-resume": ceremonyResume,
     "ceremony-backup": ceremonyBackup,
+    "replacement-preflight": replacementPreflight,
+    "successor-marker": successorMarkerAnnotations,
+    "superseded-record": supersededRecord,
+    "superseded-close": supersededClose,
     "staged-config-check": stagedConfigCheck,
     "seal-header": sealHeader,
     "generation-check": generationCheck,

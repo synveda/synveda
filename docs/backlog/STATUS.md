@@ -718,7 +718,8 @@ lists the remaining gates:
   and a Kubernetes rollout against an open transition;
 - the off-host recovery set;
 - an owner-sized dataset;
-- an owner-chosen maximum upgrade outage.
+- an upgrade that stays within the owner's 30-minute maximum outage
+  (chosen 2026-12-20).
 
 - [ ] [OPS-7: Gateway horizontal scale](OPS-7.md) — open
 - [ ] [OPS-13: Capture retry and provider backpressure](OPS-13.md) — open

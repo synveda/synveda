@@ -13,6 +13,7 @@ import {
   ceremonyInputs,
   CUSTODY_ENTRIES,
   DRILL_FORMAT,
+  SUPERSEDED_FORMAT,
   MARK_FORMAT,
   RESTORED_FORMAT,
   Refused,
@@ -35,6 +36,7 @@ import {
   requireCeremonyResume,
   requireContiguous,
   requireCurrentGeneration,
+  requireEmptyReplacement,
   requireKekReplacement,
   requireMarkable,
   requireNewGeneration,
@@ -45,14 +47,17 @@ import {
   requireRepositoryVerified,
   requireRetainedWindow,
   requireSameRepository,
+  requireSealable,
   requireVerified,
   segment,
   selectBackup,
   serialize,
+  successorMarker,
   validateCeremonyRecord,
   validateDrillRecord,
   validateGenerationHeader,
   validateOpenedEntries,
+  validateSupersededPath,
   walForLsn,
 } from "../deploy/compose/scripts/pitr-recovery.mjs";
 
@@ -220,11 +225,15 @@ test("repository information keeps a 64-bit system identifier exact", () => {
   assert.notEqual(String(JSON.parse(INFO)[0].db[0]["system-id"]), SYSTEM_ID);
 });
 
+// A stanza as pgBackRest 2.60.2 prints it, reduced to its status.
+const statusStanza = (code, message, stanzaCode = code === 0 ? 0 : code) => ({
+  archive: [], backup: [], cipher: "aes-256-cbc", db: [], name: "synveda",
+  repo: [{ cipher: "aes-256-cbc", key: 1, status: { code, message } }],
+  status: { code: stanzaCode, lock: { backup: { held: false }, restore: { held: false } }, message },
+});
+
 test("repository failures map to content-free operator diagnostics", () => {
-  const stanza = (code, message, stanzaCode = 99) => ({
-    name: "synveda", cipher: "aes-256-cbc", status: { code: stanzaCode },
-    repo: [{ cipher: "aes-256-cbc", status: { code, message } }],
-  });
+  const stanza = (code, message, stanzaCode = 99) => statusStanza(code, message, stanzaCode);
   const garbage = `unable to load info file 'backup.info': FormatError: ${String.fromCharCode(1, 255)}SENTINEL-BYTES`;
   for (const [input, pattern] of [
     [stanza(99, "[ProtocolError] HTTP request failed with 403 (Forbidden)"), /credentials were refused/],
@@ -317,7 +326,9 @@ test("scheduled backups and new seals follow the newest generation and its entri
   assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, REPOSITORY), GEN_2);
   assert.equal(requireCurrentGeneration([GEN_2, GEN_1], GEN_2_ENTRIES, { ...REPOSITORY, private_ca: true }), GEN_2);
   refusal(() => requireCurrentGeneration([GEN_1, GEN_2], entries(), REPOSITORY), /changed after custody generation gen-2 was sealed; seal a new generation/);
-  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, moved), /repository changed after custody generation gen-2 was sealed; seal a new generation/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, moved), /path changed after custody generation gen-2; restore that configuration and move the repository/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, { ...REPOSITORY, port: 9000 }), /port, bucket or path changed after custody generation gen-2/);
+  refusal(() => requireCurrentGeneration([GEN_1, GEN_2], GEN_2_ENTRIES, { ...REPOSITORY, region: "eu-west-1" }), /repository changed after custody generation gen-2 was sealed; seal a new generation/);
   refusal(() => requireCurrentGeneration([], entries(), REPOSITORY), /run pitr-seal first/);
   const twin = generation({ name: "gen-3", ceremonyLsn: "0/9000050" });
   refusal(() => requireCurrentGeneration([GEN_1, GEN_2, twin], entries(), REPOSITORY), /share one ceremony position/);
@@ -380,7 +391,7 @@ test("a KEK ceremony retires only the KEK the newest generation escrowed", () =>
   assert.doesNotThrow(() => requireNewGeneration([GEN_1, GEN_2], { generation: "gen-3", entry_digest: entryDigest(sealed), repository: REPOSITORY }));
   refusal(() => requireKekReplacement({ ...replacing, generations: [] }), /seal a generation for the installed KEK before a ceremony replaces it/);
   refusal(() => requireKekReplacement({ ...replacing, entries: entries() }), /changed after custody generation gen-2 was sealed/);
-  refusal(() => requireKekReplacement({ ...replacing, repository: { ...REPOSITORY, path: "/elsewhere" } }), /repository changed after custody generation gen-2/);
+  refusal(() => requireKekReplacement({ ...replacing, repository: { ...REPOSITORY, path: "/elsewhere" } }), /path changed after custody generation gen-2/);
   for (const name of Object.keys(REPLACEMENT)) {
     refusal(
       () => requireKekReplacement({ ...replacing, replacement: { ...REPLACEMENT, [name]: GEN_2_ENTRIES[name] } }),
@@ -397,7 +408,8 @@ const OPENED_WITH = {
 function ceremony(overrides = {}, replacement = REPLACEMENT) {
   return {
     format: CEREMONY_FORMAT, source_project: PROJECT, generation: "gen-3", ceremony_lsn: "0/A000090",
-    ...ceremonyInputs(OPENED_WITH, replacement), opened_at: "2026-12-26T10:00:00Z", ...overrides,
+    ...ceremonyInputs(OPENED_WITH, replacement), superseded_config_sha256: null, opened_at: "2026-12-26T10:00:00Z",
+    ...overrides,
   };
 }
 
@@ -422,15 +434,17 @@ test("a ceremony record names one project, generation, position and the inputs i
   }
 });
 
+const UNMOVED_RESUME = { ceremonyLsn: "0/A000090", phase: "none" };
+const resume = (overrides = {}) => ({
+  project: PROJECT, generation: "gen-3", generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES,
+  replacement: REPLACEMENT, opened: OPENED_WITH, ...overrides,
+});
+
 test("a rerun finishes the open ceremony only with its generation and the inputs it opened with", () => {
-  const resume = (overrides = {}) => ({
-    project: PROJECT, generation: "gen-3", generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES,
-    replacement: REPLACEMENT, opened: OPENED_WITH, ...overrides,
-  });
-  assert.equal(requireCeremonyResume(ceremony(), resume()), "0/A000090");
+  assert.deepEqual(requireCeremonyResume(ceremony(), resume()), UNMOVED_RESUME);
   // Installed before the failure: the key and reference are the replacement.
-  assert.equal(requireCeremonyResume(ceremony(), resume({ entries: { ...GEN_2_ENTRIES, ...REPLACEMENT } })), "0/A000090");
-  assert.equal(requireCeremonyResume(ceremony({}, null), resume({ replacement: undefined })), "0/A000090");
+  assert.deepEqual(requireCeremonyResume(ceremony(), resume({ entries: { ...GEN_2_ENTRIES, ...REPLACEMENT } })), UNMOVED_RESUME);
+  assert.deepEqual(requireCeremonyResume(ceremony({}, null), resume({ replacement: undefined })), UNMOVED_RESUME);
   refusal(() => requireCeremonyResume(ceremony(), resume({ project: "synveda-development-acceptance-other" })), /belongs to another source project/);
   refusal(() => requireCeremonyResume(ceremony(), resume({ generation: "gen-4" })), /seals custody generation gen-3; rerun pitr-seal with that generation/, 64);
   refusal(() => requireCeremonyResume(ceremony(), resume({ replacement: undefined })), /replaces the KEK; rerun it with the same replacement/, 64);
@@ -460,9 +474,131 @@ test("a rerun finishes the open ceremony only with its generation and the inputs
     /installed KEK reference names the replacement but the installed KEK differs/,
   );
   const sealed = generation({ name: "gen-3", ceremonyLsn: "0/A000090", values: GEN_2_ENTRIES });
-  assert.equal(requireCeremonyResume(ceremony(), resume({ generations: [GEN_1, GEN_2, sealed] })), "0/A000090");
+  assert.deepEqual(requireCeremonyResume(ceremony(), resume({ generations: [GEN_1, GEN_2, sealed] })), UNMOVED_RESUME);
   const other = generation({ name: "gen-3", ceremonyLsn: "0/B000090", values: GEN_2_ENTRIES });
   refusal(() => requireCeremonyResume(ceremony(), resume({ generations: [GEN_1, GEN_2, other] })), /gen-3 was sealed by another ceremony/);
+});
+
+const MOVED_CIPHER = "d".repeat(48);
+const MOVED_OPTIONS = parsePgbackrestConfig(CONFIG.replace("/synveda/source", "/synveda/next").replace(CIPHER, MOVED_CIPHER), false);
+const MOVED = { options: MOVED_OPTIONS, repository: { ...REPOSITORY, path: "/synveda/next" }, sha256: "e".repeat(64) };
+const moving = (overrides = {}) => ceremony({ replacement_config_sha256: MOVED.sha256, superseded_config_sha256: "f".repeat(64), ...overrides });
+
+test("a ceremony record opened before repositories moved reads as moving none", () => {
+  const { replacement_config_sha256: _moved, superseded_config_sha256: _superseded, ...v1 } = ceremony();
+  assert.deepEqual(validateCeremonyRecord({ ...v1, format: "synveda-pitr-ceremony-v1" }), ceremony());
+  assert.deepEqual(validateCeremonyRecord(moving()), moving());
+  for (const [label, record] of [
+    ["v1 with a v2 key", { ...ceremony(), format: "synveda-pitr-ceremony-v1" }],
+    ["replacement without the superseded digest", moving({ superseded_config_sha256: null })],
+    ["superseded digest without a replacement", ceremony({ superseded_config_sha256: "f".repeat(64) })],
+    ["replacement digest", moving({ replacement_config_sha256: "E".repeat(64) })],
+  ]) {
+    assert.throws(() => validateCeremonyRecord(record), Refused, label);
+  }
+});
+
+test("a rerun of a ceremony that moves the repository resumes before or after the switch", () => {
+  const resumeMove = (overrides = {}) => resume({ replacementConfig: MOVED, installedConfigSha256: "f".repeat(64), ...overrides });
+  assert.deepEqual(requireCeremonyResume(moving(), resumeMove()), { ...UNMOVED_RESUME, phase: "switch" });
+  assert.deepEqual(requireCeremonyResume(moving(), resumeMove({ installedConfigSha256: MOVED.sha256 })), { ...UNMOVED_RESUME, phase: "switched" });
+  refusal(() => requireCeremonyResume(moving(), resumeMove({ installedConfigSha256: "0".repeat(64) })), /neither the one the open ceremony replaces nor its replacement/, 78);
+  refusal(() => requireCeremonyResume(moving(), resumeMove({ replacementConfig: undefined })), /moves the repository; rerun it with the same replacement repository configuration/, 64);
+  refusal(() => requireCeremonyResume(moving(), resumeMove({ replacementConfig: { ...MOVED, sha256: "1".repeat(64) } })), /same replacement repository configuration/, 64);
+  refusal(() => requireCeremonyResume(ceremony(), resumeMove()), /moves no repository; rerun it without a replacement repository configuration/, 64);
+});
+
+test("a seal keeps the repository it was sealed on unless the ceremony moves it to new storage", () => {
+  const sealable = (overrides = {}) => ({
+    generations: [GEN_1, GEN_2], entries: GEN_2_ENTRIES, repository: REPOSITORY, systemIdentifier: SYSTEM_ID, ...overrides,
+  });
+  assert.deepEqual(requireSealable(sealable()), { entries: GEN_2_ENTRIES, repository: REPOSITORY });
+  assert.deepEqual(requireSealable(sealable({ generations: [], systemIdentifier: "1234567890" })).repository, REPOSITORY);
+  refusal(() => requireSealable(sealable({ systemIdentifier: "7699557602753359915" })), /not the one custody generation gen-2 sealed; after a reset, seal into a new custody root and repository path/, 78);
+  // Region, URI style and credentials reach the same objects; the rest names others.
+  for (const change of [{ region: "eu-west-1" }, { uri_style: "host" }]) {
+    assert.doesNotThrow(() => requireSealable(sealable({ repository: { ...REPOSITORY, ...change } })), JSON.stringify(change));
+  }
+  for (const change of [{ path: "/synveda/next" }, { port: 8335 }, { bucket: "other" }, { endpoint: "s3.other.test" }]) {
+    refusal(
+      () => requireSealable(sealable({ repository: { ...REPOSITORY, ...change } })),
+      /endpoint, port, bucket or path changed after custody generation gen-2; restore that configuration and move the repository with SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE/,
+      78, JSON.stringify(change),
+    );
+  }
+  const moved = requireSealable(sealable({ replacementConfig: MOVED }));
+  assert.equal(moved.repository, MOVED.repository);
+  assert.deepEqual(moved.entries, { ...GEN_2_ENTRIES, pgbackrest_cipher_pass: `${MOVED_CIPHER}\n` });
+  const both = requireSealable(sealable({ replacementConfig: MOVED, replacement: REPLACEMENT }));
+  assert.deepEqual(both.entries, { ...GEN_2_ENTRIES, ...REPLACEMENT, pgbackrest_cipher_pass: `${MOVED_CIPHER}\n` });
+  // A passphrase change on the same path, or a path inside another generation's, is refused.
+  for (const path of ["/synveda/source", "/synveda/source/next", "/synveda"]) {
+    refusal(
+      () => requireSealable(sealable({ replacementConfig: { ...MOVED, repository: { ...REPOSITORY, path } } })),
+      /replacement repository path .* overlaps \/synveda\/source of custody generation gen-1; give the replacement a new path/, 78, path,
+    );
+  }
+  refusal(() => requireSealable(sealable({ generations: [], replacementConfig: MOVED })), /seal a generation for the installed repository before a ceremony moves it/);
+  refusal(() => requireSealable(sealable({ entries: entries(), replacementConfig: MOVED })), /changed after custody generation gen-2 was sealed/);
+});
+
+test("a replacement repository must open and hold no stanza before any writer stops", () => {
+  const stanza = (code, message) => statusStanza(code, message, code);
+  assert.doesNotThrow(() => requireEmptyReplacement(stanza(1, "missing stanza path")));
+  const held = [
+    [0, "ok"],
+    [2, "no valid backups"],
+    [3, "missing stanza data"],
+    [99, "[FormatError] unable to load info file '/synveda/other/backup/synveda/backup.info' or '/synveda/other/backup/synveda/backup.info.copy':\nFormatError: key/value found outside of section at line 1"],
+  ];
+  for (const [code, message] of held) {
+    refusal(() => requireEmptyReplacement(stanza(code, message)), /already holds pgBackRest files; give the replacement a new path/, 73, String(code));
+  }
+  refusal(() => requireEmptyReplacement(stanza(99, "[ProtocolError] HTTP request failed with 403 (Forbidden)")), /credentials were refused/, 77);
+  refusal(() => requireEmptyReplacement(stanza(1, "other")), /unavailable or reported an error/, 69);
+});
+
+test("the superseded path's newest backup names its successor, and restore treats it as a boundary", () => {
+  const moved = moving({ ceremony_lsn: "0/C000090" });
+  const marker = successorMarker(HISTORY, moved);
+  assert.deepEqual(marker, {
+    label: B4.label,
+    annotations: ["synveda-successor-lsn=0/C000090", "synveda-successor-generation=gen-3"],
+  });
+  refusal(() => successorMarker(parseInfo(infoText([])), moved), /holds no full backup to mark/);
+  const annotate = (entry) => ({ ...entry, annotation: { ...entry.annotation, "synveda-successor-lsn": "0/C000090", "synveda-successor-generation": "gen-3" } });
+  const superseded = parseInfo(infoText([B1, B2, B3, B4].map((entry, index) => (index === 3 ? annotate(entry) : entry))));
+  const select = (target, recorded) =>
+    selectBackup({ header: GEN_2.header, name: GEN_2.name, info: superseded, target, mark: recorded, generations: [GEN_1, GEN_2] });
+  refusal(() => select("latest"), /later custody generation exists/);
+  refusal(() => select("name:after-move", mark("after-move", "0/C800000")), /at or past a later generation's ceremony/);
+  assert.equal(select("name:before-move", mark("before-move", "0/B000000")).summary.label, B4.label);
+  // The binding still verifies with the marker beside it.
+  assert.equal(requireBinding(annotate(B4), summary(B4), GEN_2_ENTRIES.synveda_kms_key).generation, GEN_2.name);
+  const malformed = parseInfo(infoText([B1, { ...B4, annotation: { ...B4.annotation, "synveda-successor-lsn": "later" } }]));
+  assert.throws(() => selectBackup({ header: GEN_2.header, name: GEN_2.name, info: malformed, target: "latest", generations: [GEN_1, GEN_2] }), Refused);
+});
+
+test("a superseded path record names its generation, successor and marked backup", () => {
+  const path = {
+    format: SUPERSEDED_FORMAT, source_project: PROJECT, generation: "gen-2", successor_generation: "gen-3",
+    successor_ceremony_lsn: "0/A000090", marker_backup_label: B4.label, superseded_at: "2026-12-28T10:00:00Z",
+    successor_backup_label: null, successor_backup_stopped_at: null, removal_started_at: null, removed_at: null,
+  };
+  assert.deepEqual(validateSupersededPath(path), path);
+  const closed = { ...path, successor_backup_label: "20261228-100500F", successor_backup_stopped_at: "2026-12-28T10:05:09Z" };
+  assert.deepEqual(validateSupersededPath(closed), closed);
+  for (const [label, record] of [
+    ["format", { ...path, format: "synveda-pitr-superseded-v0" }],
+    ["own successor", { ...path, successor_generation: "gen-2" }],
+    ["label", { ...path, marker_backup_label: "latest" }],
+    ["stop time without a label", { ...path, successor_backup_stopped_at: "2026-12-28T10:05:09Z" }],
+    ["label without a stop time", { ...path, successor_backup_label: "20261228-100500F" }],
+    ["removal", { ...path, removed_at: "2026-12-28T10:05:09Z" }],
+    ["extra key", { ...path, repository: REPOSITORY }],
+  ]) {
+    assert.throws(() => validateSupersededPath(record), Refused, label);
+  }
 });
 
 test("a mark needs the newest generation's entries and a backup bound to it", () => {
@@ -806,7 +942,7 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
     ["impossible date", [drill({ finished_at: "2026-99-99T08:20:00Z", passed_at: "2026-99-99T08:20:00Z" })], /drill record was refused/],
   ]) refusal(() => authorise(records), pattern, 78, label);
   // Expiry runs only on the repository the newest generation names, as backups do.
-  refusal(() => authorise([drill()], { repository: { ...REPOSITORY, path: "/synveda/edited" } }), /repository changed after custody generation gen-1 was sealed/, 78);
+  refusal(() => authorise([drill()], { repository: { ...REPOSITORY, path: "/synveda/edited" } }), /path changed after custody generation gen-1; restore that configuration/, 78);
   // Another S3 service on the same host, bucket and path is another repository.
   const otherPort = { ...EARLIER_GEN, header: { ...EARLIER_GEN.header, repository: { ...REPOSITORY, port: 8335 } } };
   refusal(() => authorise([drill({ generation: "gen-0" })], { generations: [otherPort, GEN_1] }), /no drill has passed on the current repository path/, 75);

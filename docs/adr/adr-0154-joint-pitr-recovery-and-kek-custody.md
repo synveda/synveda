@@ -286,6 +286,30 @@ Implementation notes (2026-12-28, repository paths):
   exists, in the change that adds the ceremony route; and that the weekly
   drill verifies each superseded path still in the window.
 
+Implementation notes (2026-12-29, repository move):
+- The owner split the move once more on 2026-12-28: the ceremony route
+  first, then expiry, removal and drill verification of superseded paths. A
+  production move waits for the second part.
+- `pitr-seal` takes a replacement `pgbackrest.conf`, matched on a rerun by
+  its SHA-256, and runs `info` against it before the writer stop: it must
+  open and hold no stanza. Its storage must not overlap any generation's, so
+  a passphrase change always takes a new path. The port joins endpoint,
+  bucket and path as what chooses the objects read: without a replacement, a
+  seal refuses when any of them differs from the newest generation's, while
+  region, URI style and credentials may change in place. A seal also refuses
+  a cluster other than the one the newest generation sealed.
+- Inside the stop, `check` puts the ceremony position on the superseded path
+  and its newest full backup is annotated with the successor's ceremony
+  position and generation. Restore treats the annotation as a boundary, a
+  second signal behind the successor's `binding.json`; it carries no MAC,
+  since a forged one can only refuse a restore. The superseded configuration
+  and a `path.json` (`synveda-pitr-superseded-v1`) are written beside the
+  project before the replacement is installed by rename, and PostgreSQL is
+  recreated to stage it. Ceremony record v2 holds both files' digests, and
+  the installed file tells a rerun which side of the switch it is on.
+- The owner accepted on 2026-12-28 that a restored target's marker covers
+  only the source paths known at its restore, as a documented limit.
+
 Consequences:
 - While drills pass, erased content in backups becomes eligible for removal
   within about 24 days: up to 22 days until the next expiry, then up to two

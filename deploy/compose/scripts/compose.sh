@@ -937,7 +937,7 @@ case "$action" in
         status_file=
         buildx_config_dir=
         restore_wrong_key_file=
-        project_secret_install_temp=
+        private_install_temp=
         pitr_run_stage=
         docker_mutation_uncertain=false
         docker_mutation_phase=
@@ -993,8 +993,8 @@ compose_cleanup() {
                 ! rm -f -- "$restore_wrong_key_file" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
-            if [ -n "$project_secret_install_temp" ] && \
-                ! rm -f -- "$project_secret_install_temp" 2>/dev/null; then
+            if [ -n "$private_install_temp" ] && \
+                ! rm -f -- "$private_install_temp" 2>/dev/null; then
                 [ "$cleanup_status" -ne 0 ] || cleanup_status=70
             fi
             if [ -n "$pitr_run_stage" ] && ! rm -rf -- "$pitr_run_stage" 2>/dev/null; then
@@ -1019,7 +1019,7 @@ compose_cleanup() {
                     echo "compose: retained exact-project lock because Docker mutation state is uncertain ($docker_mutation_phase)" >&2
                 fi
                 if [ "$action" = pitr-seal ] && [ -e "${pitr_ceremony_record:-}" ]; then
-                    echo "compose: the custody ceremony for generation $custody_generation stays open with the writers stopped; once the lock is free, finish it with make compose-pitr-seal and the inputs it opened with: the generation, replacement KEK, images, custodian and custody root" >&2
+                    echo "compose: the custody ceremony for generation $custody_generation stays open with the writers stopped; once the lock is free, finish it with make compose-pitr-seal and the inputs it opened with: the generation, replacement KEK, replacement repository configuration, images, custodian and custody root" >&2
                 fi
                 if [ "$lifecycle_child_uncertain" != true ] && {
                     [ "$cleanup_status" = "$docker_failure_status" ] || \
@@ -1818,6 +1818,14 @@ require_private_file() {
         exit 78
     }
 }
+
+# On a restored target, a configuration must not archive to a path its
+# source used.
+guard_pitr_archive() {
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" archive-guard \
+        --config "$1" --ca "$pitr_ca_enabled" --marker "$pitr_restored_marker"
+}
+
 if [ "$pitr_enabled" = true ]; then
     pitr_config_dir=$(dirname "$secret_dir")
     require_private_directory "$pitr_config_dir" pgbackrest-configuration
@@ -1854,9 +1862,7 @@ if [ "$pitr_enabled" = true ]; then
             config|down|reset|restore-acceptance|pitr-verify)
                 ;;
             *)
-                run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" archive-guard \
-                    --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
-                    --marker "$pitr_restored_marker"
+                guard_pitr_archive "$pitr_config_file"
                 ;;
         esac
     fi
@@ -1865,6 +1871,8 @@ fi
 # From its writer stop until its backup is bound, a custody ceremony is
 # recorded here, and only a rerun of pitr-seal may start writers again.
 pitr_ceremony_record=$(dirname "$secret_dir")/pitr-ceremony.json
+# A repository path a ceremony moved away from keeps its configuration here.
+pitr_superseded_root=$(dirname "$secret_dir")/pitr-superseded
 pitr_ceremony_open=false
 if [ -e "$pitr_ceremony_record" ] || [ -L "$pitr_ceremony_record" ]; then
     pitr_ceremony_open=true
@@ -1961,6 +1969,25 @@ canonical_pitr_root() {
     printf '%s\n' "$pitr_root_candidate"
 }
 
+# A file the operator hands to a lifecycle step, by its plain absolute path,
+# resolved through its directory and held outside the repository. Sets
+# operator_file.
+resolve_operator_file() {
+    operator_file=$1
+    operator_file_label=$3
+    require_plain_absolute_path "$operator_file" "$2"
+    operator_file_parent=$(CDPATH= cd "$(dirname "$operator_file")" 2>/dev/null && pwd -P) || {
+        echo "compose: the $operator_file_label directory could not be resolved" >&2
+        exit 78
+    }
+    operator_file=$operator_file_parent/$(basename "$operator_file")
+    paths_overlap "$operator_file" "$repo_root" && {
+        echo "compose: the $operator_file_label must be held outside the repository" >&2
+        exit 78
+    }
+    return 0
+}
+
 # A KEK the operator hands to a lifecycle step stays outside the repository
 # and the project secrets until that step installs or retires it. Sets
 # operator_kek_key_file and operator_kek_ref_file to the resolved pair.
@@ -1971,17 +1998,10 @@ require_operator_kek_pair() {
     operator_kek_key_file=
     operator_kek_ref_file=
     for operator_kek_file do
-        require_plain_absolute_path "$operator_kek_file" \
-            "each of ${operator_kek_variable}_FILE and ${operator_kek_variable}_REF_FILE"
-        operator_kek_parent=$(CDPATH= cd "$(dirname "$operator_kek_file")" 2>/dev/null && pwd -P) || {
-            echo "compose: the $operator_kek_role KEK directory could not be resolved" >&2
-            exit 78
-        }
-        operator_kek_file=$operator_kek_parent/$(basename "$operator_kek_file")
-        paths_overlap "$operator_kek_file" "$repo_root" && {
-            echo "compose: the $operator_kek_role KEK must be held outside the repository" >&2
-            exit 78
-        }
+        resolve_operator_file "$operator_kek_file" \
+            "each of ${operator_kek_variable}_FILE and ${operator_kek_variable}_REF_FILE" \
+            "$operator_kek_role KEK"
+        operator_kek_file=$operator_file
         paths_overlap "$operator_kek_file" "$secret_dir" && {
             echo "compose: the $operator_kek_role KEK must be held apart from the project secrets" >&2
             exit 78
@@ -2027,6 +2047,25 @@ if [ "$action" = pitr-seal ] && \
         "$replacement_kms_key_file" "$replacement_kms_key_ref_file"
     replacement_kms_key_file=$operator_kek_key_file
     replacement_kms_key_ref_file=$operator_kek_ref_file
+fi
+
+# A ceremony moves the repository only to a replacement configuration the
+# operator holds apart from the project.
+replacement_config_file=
+if [ "$action" = pitr-seal ] && [ -n "${SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE:-}" ]; then
+    [ "$pitr_enabled" = true ] || {
+        echo "compose: SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE moves a PITR source's repository; set SYNVEDA_PITR_ENABLED=true" >&2
+        exit 78
+    }
+    resolve_operator_file "$SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE" SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE \
+        "replacement repository configuration"
+    replacement_config_file=$operator_file
+    paths_overlap "$replacement_config_file" "$pitr_config_dir" && {
+        echo "compose: the replacement repository configuration must be held outside the project runtime" >&2
+        exit 78
+    }
+    require_private_file "$replacement_config_file" pgbackrest-replacement-configuration
+    export SYNVEDA_PITR_PATH_CONFIG_FILE=$replacement_config_file
 fi
 
 tenant_archive_dir=
@@ -2113,35 +2152,40 @@ if [ "$action" = restore-smoke ]; then
         --postgres-image "${SYNVEDA_POSTGRES_IMAGE:-synveda/postgres:17.11-dev}"
 fi
 
+# Replaces one private project file whole, by rename from a verified copy beside it.
+install_private_file() {
+    private_install_source=$1
+    private_install_target=$2
+    private_install_name=$(basename "$private_install_target")
+    require_private_file "$private_install_source" "source_$private_install_name"
+    require_private_file "$private_install_target" "target_$private_install_name"
+    private_install_temp=$(mktemp \
+        "$(dirname "$private_install_target")/.install-${private_install_name}.XXXXXX") || {
+        echo "compose: project file $private_install_name could not be staged" >&2
+        exit 70
+    }
+    chmod 600 "$private_install_temp"
+    cp "$private_install_source" "$private_install_temp" || {
+        echo "compose: project file $private_install_name could not be staged" >&2
+        exit 70
+    }
+    chmod 600 "$private_install_temp"
+    require_private_file "$private_install_temp" "staged_$private_install_name"
+    cmp -s -- "$private_install_source" "$private_install_temp" || {
+        echo "compose: project file $private_install_name copy did not verify" >&2
+        exit 70
+    }
+    mv -f -- "$private_install_temp" "$private_install_target" || {
+        echo "compose: project file $private_install_name could not be installed" >&2
+        exit 70
+    }
+    private_install_temp=
+    require_private_file "$private_install_target" "installed_$private_install_name"
+}
+
 # Replaces one project secret by a verified copy renamed over it whole.
 install_project_secret() {
-    project_secret_name=$1
-    project_secret_source=$2
-    project_secret_target=$secret_dir/$project_secret_name
-    require_private_file "$project_secret_source" "source_$project_secret_name"
-    require_private_file "$project_secret_target" "target_$project_secret_name"
-    project_secret_install_temp=$(mktemp \
-        "$secret_dir/.install-${project_secret_name}.XXXXXX") || {
-        echo "compose: project secret could not be staged" >&2
-        exit 70
-    }
-    chmod 600 "$project_secret_install_temp"
-    cp "$project_secret_source" "$project_secret_install_temp" || {
-        echo "compose: project secret could not be staged" >&2
-        exit 70
-    }
-    chmod 600 "$project_secret_install_temp"
-    require_private_file "$project_secret_install_temp" "staged_$project_secret_name"
-    cmp -s -- "$project_secret_source" "$project_secret_install_temp" || {
-        echo "compose: project secret copy did not verify" >&2
-        exit 70
-    }
-    mv -f -- "$project_secret_install_temp" "$project_secret_target" || {
-        echo "compose: project secret could not be installed" >&2
-        exit 70
-    }
-    project_secret_install_temp=
-    require_private_file "$project_secret_target" "installed_$project_secret_name"
+    install_private_file "$2" "$secret_dir/$1"
 }
 
 for name in synveda_migrator_database_url synveda_gateway_database_url \
@@ -2857,6 +2901,12 @@ if [ "$action" = tenant ]; then
         set -- "$@" -f "$compose_dir/compose.tenant-archive.yaml"
     fi
 fi
+if [ -n "$replacement_config_file" ]; then
+    set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.yaml"
+    if [ "$pitr_ca_enabled" = true ]; then
+        set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.ca.yaml"
+    fi
+fi
 if [ "$action" = pitr-restore ]; then
     set -- "$@" -f "$compose_dir/compose.postgres.pitr.restore.yaml"
     if [ "$pitr_ca_enabled" = true ]; then
@@ -3239,7 +3289,7 @@ run_pitr_pgbackrest() {
             set -- "$@" $pitr_quiet --output=json --recurse
             pitr_parameter=archive/synveda/$pitr_archive_id
             ;;
-        annotate) set -- "$@" --repo=1 --set="$pitr_bound_label" $pitr_annotation_options ;;
+        annotate) set -- "$@" --repo=1 --set="$pitr_annotate_label" $pitr_annotation_options ;;
         expire) set -- "$@" --log-level-console=info $pitr_retention_options ;;
     esac
     set +f
@@ -3792,10 +3842,38 @@ bind_pitr_backup() {
         --secret-dir "$secret_dir" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
         --project "$project" --postgres-image "$postgres_image" \
         --product-image "$product_image"
-    pitr_bound_label=${bounded_output%% *}
+    annotate_pitr_backup "$@"
+    pitr_bound_label=$pitr_annotate_label
+}
+
+# Annotates the backup the planner's output names: its label, then the
+# annotate options.
+annotate_pitr_backup() {
+    pitr_annotate_label=${bounded_output%% *}
     pitr_annotation_options=${bounded_output#* }
     run_pitr_pgbackrest annotate "$@"
 }
+
+# The stanza and WAL archiving on the installed repository, before any write
+# depends on them.
+ensure_pitr_stanza() {
+    docker_mutation_phase=compose-pitr-stanza
+    run_pitr_pgbackrest stanza-create "$@"
+    docker_mutation_phase=compose-pitr-check
+    run_pitr_pgbackrest check "$@"
+}
+
+# PostgreSQL alone, so the writers stay stopped; it stages the installed
+# configuration only when it is created.
+start_pitr_postgres() {
+    pitr_postgres_recreate=$1
+    shift
+    run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
+        up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
+        --no-deps "$pitr_postgres_recreate" postgres
+    require_staged_pitr_config "$@"
+}
+
 
 # The ceremony checks, rewraps with and installs one private copy of the
 # operator's replacement pair, so a file changed meanwhile cannot split them.
@@ -3825,12 +3903,37 @@ snapshot_replacement_kek() {
     export SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE=$replacement_kms_key_ref_file
 }
 
-# Ceremony planner steps, given the replacement KEK pair when there is one.
+# The ceremony checks, records and installs one private copy of the
+# replacement repository configuration.
+snapshot_replacement_config() {
+    paths_overlap "$replacement_config_file" "$pitr_custody_root" && {
+        echo "compose: the replacement repository configuration must be held apart from the custody root" >&2
+        exit 78
+    }
+    pitr_stage replacement-config
+    cp -- "$replacement_config_file" "$pitr_stage_path/pgbackrest.conf" && \
+        chmod 600 "$pitr_stage_path/pgbackrest.conf" || {
+        echo "compose: the replacement repository configuration could not be staged" >&2
+        exit 70
+    }
+    replacement_config_file=$pitr_stage_path/pgbackrest.conf
+    require_private_file "$replacement_config_file" staged-pgbackrest-replacement-configuration
+    run_bounded 30 "$node_runner" "$script_dir/check-pgbackrest-config.mjs" \
+        "$replacement_config_file" "$pitr_ca_enabled"
+    if [ -e "$pitr_restored_marker" ] || [ -L "$pitr_restored_marker" ]; then
+        guard_pitr_archive "$replacement_config_file"
+    fi
+    export SYNVEDA_PITR_PATH_CONFIG_FILE=$replacement_config_file
+}
+
+# Ceremony planner steps, given the replacement KEK pair and repository
+# configuration when there are any.
 run_ceremony_planner() {
     if [ -n "$replacement_kms_key_file" ]; then
         set -- "$@" --replacement-key "$replacement_kms_key_file" \
             --replacement-key-ref "$replacement_kms_key_ref_file"
     fi
+    [ -z "$replacement_config_file" ] || set -- "$@" --replacement-config "$replacement_config_file"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" "$@"
 }
 
@@ -3847,10 +3950,43 @@ replace_pitr_kek() {
     install_project_secret synveda_kms_key_ref "$replacement_kms_key_ref_file"
 }
 
+# Inside the writer stop, the superseded path takes the ceremony position and
+# a marker naming its successor, and keeps its configuration beside the
+# project; the replacement is then installed and staged by a recreate. The
+# installed configuration's digest tells a rerun which side of the switch it
+# is on.
+switch_pitr_repository() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    if [ "$pitr_switch_phase" = switch ]; then
+        docker_mutation_phase=compose-pitr-superseded-check
+        run_pitr_pgbackrest check "$@"
+        # A fresh run read the superseded path before the writer stop; under
+        # the project lock no backup has landed there since.
+        docker_mutation_phase=compose-pitr-successor-marker
+        [ -s "$pitr_work_dir/superseded-info.json" ] || \
+            run_pitr_pgbackrest info "$@" > "$pitr_work_dir/superseded-info.json"
+        capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" successor-marker \
+            --info "$pitr_work_dir/superseded-info.json" --record "$pitr_ceremony_record"
+        annotate_pitr_backup "$@"
+        run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" superseded-record \
+            --record "$pitr_ceremony_record" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
+            --custody-root "$pitr_custody_root" --project "$project" \
+            --marker-label "$pitr_annotate_label" --superseded-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+            --superseded-root "$pitr_superseded_root"
+        docker_mutation_phase=compose-pitr-repository-install
+        install_private_file "$replacement_config_file" "$pitr_config_file"
+        docker_mutation_phase=compose-pitr-repository-switch
+        start_pitr_postgres --force-recreate "$@"
+    fi
+    ensure_pitr_stanza "$@"
+}
+
 # The ceremony from its recorded position to its closed record. A rerun
-# repeats it: the rewrap resumes, and a backup or generation the failed run
-# completed is kept.
+# repeats it: the switch and rewrap resume, and a backup or generation the
+# failed run completed is kept.
 complete_pitr_ceremony() {
+    [ -z "$replacement_config_file" ] || switch_pitr_repository "$@"
     [ -z "$replacement_kms_key_file" ] || replace_pitr_kek "$@"
     capture_pitr_metadata "$@"
     docker_mutation_phase=compose-pitr-base-backup
@@ -3866,6 +4002,12 @@ complete_pitr_ceremony() {
     [ -d "$pitr_custody_dir" ] || seal_pitr_generation "$@"
     docker_mutation_phase=compose-pitr-binding
     bind_pitr_backup "$pitr_ceremony_lsn" "$@"
+    if [ -n "$replacement_config_file" ]; then
+        run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" superseded-close \
+            --record "$pitr_ceremony_record" --custody-root "$pitr_custody_root" --project "$project" \
+            --superseded-root "$pitr_superseded_root" \
+            --info "$pitr_work_dir/info.json" --label "$pitr_bound_label"
+    fi
     rm -f -- "$pitr_ceremony_record" || exit 70
 }
 
@@ -4260,23 +4402,26 @@ case "$action" in
         echo "recovery secrets: $recovery_secrets_dir"
         ;;
     pitr-seal)
+        [ -z "$replacement_kms_key_file" ] || snapshot_replacement_kek
+        [ -z "$replacement_config_file" ] || snapshot_replacement_config
         if [ "$pitr_ceremony_open" = true ]; then
             require_private_file "$pitr_ceremony_record" pitr-ceremony-record
-            [ -z "$replacement_kms_key_file" ] || snapshot_replacement_kek
             run_ceremony_planner ceremony-resume --record "$pitr_ceremony_record" \
                 --secret-dir "$secret_dir" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
                 --custody-root "$pitr_custody_root" --project "$project" \
                 --generation "$custody_generation" --postgres-image "$postgres_image" \
                 --product-image "$product_image" --custodian "$custodian"
-            pitr_ceremony_lsn=$bounded_output
+            pitr_ceremony_lsn=${bounded_output%% *}
+            pitr_switch_phase=${bounded_output#* }
             docker_mutation_uncertain=true
-            # Teardown may have taken the failed ceremony's lock over; start
-            # PostgreSQL alone so the writers stay stopped.
+            # Teardown may have taken the failed ceremony's lock over. A
+            # switched configuration reaches PostgreSQL only through a recreate.
             docker_mutation_phase=compose-pitr-ceremony-postgres
-            run_bounded "$lifecycle_timeout" "$docker_bin" "$@" \
-                up --no-build --detach --wait --wait-timeout "$lifecycle_timeout" \
-                --no-deps --no-recreate postgres
-            require_staged_pitr_config "$@"
+            if [ "$pitr_switch_phase" = switched ]; then
+                start_pitr_postgres --force-recreate "$@"
+            else
+                start_pitr_postgres --no-recreate "$@"
+            fi
             docker_mutation_phase=compose-pitr-writer-stop
             stop_backup_writers "$@"
         else
@@ -4285,7 +4430,6 @@ case "$action" in
                 echo "compose: if its ceremony bound a backup and only the writer restart failed, free the lock and run make compose-up" >&2
                 exit 73
             }
-            [ -z "$replacement_kms_key_file" ] || snapshot_replacement_kek
             prepare_asset_contract "$@"
             prove_assets_converged
             run_resolver_preflight
@@ -4299,11 +4443,18 @@ case "$action" in
                 --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
                 --custody-root "$pitr_custody_root" --project "$project" \
                 --generation "$custody_generation"
+            if [ -n "$replacement_config_file" ]; then
+                # A wrong credential or a used path is refused while the
+                # writers still run.
+                run_bounded 300 "$docker_bin" "$@" run --rm --no-deps -T pitr-path info \
+                    > "$pitr_work_dir/replacement-info.json"
+                run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" replacement-preflight \
+                    --info "$pitr_work_dir/replacement-info.json"
+            fi
             docker_mutation_uncertain=true
-            docker_mutation_phase=compose-pitr-stanza
-            run_pitr_pgbackrest stanza-create "$@"
-            docker_mutation_phase=compose-pitr-check
-            run_pitr_pgbackrest check "$@"
+            ensure_pitr_stanza "$@"
+            [ -z "$replacement_config_file" ] || \
+                run_pitr_pgbackrest info "$@" > "$pitr_work_dir/superseded-info.json"
             # Only the ceremony's own commits may fall between the
             # generation's position and its first bound backup. A failure from
             # here on leaves the writers stopped.
@@ -4315,11 +4466,13 @@ case "$action" in
             create_pitr_restore_point synveda.ceremony "$@"
             pitr_ceremony_lsn=$pitr_point_lsn
             run_ceremony_planner ceremony-open --record "$pitr_ceremony_record" \
+                --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
                 --project "$project" --generation "$custody_generation" \
                 --ceremony-lsn "$pitr_ceremony_lsn" --postgres-image "$postgres_image" \
                 --product-image "$product_image" --custodian "$custodian" \
                 --custody-root "$pitr_custody_root" \
                 --opened-at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            pitr_switch_phase=switch
         fi
         docker_mutation_phase=compose-pitr-ceremony
         complete_pitr_ceremony "$@"
@@ -4337,6 +4490,8 @@ case "$action" in
             run_runtime_smoke "$@"
         fi
         echo "custody generation $custody_generation sealed for $project at $pitr_ceremony_lsn; base backup $pitr_bound_label is bound to it"
+        [ -z "$replacement_config_file" ] || \
+            echo "the superseded repository path keeps the earlier generations' backups, and its configuration stays in $pitr_superseded_root; keep its passphrase and credentials valid until it is removed"
         [ "$pitr_ceremony_open" = false ] || \
             echo "the ceremony finished on a rerun and leaves the writers stopped; run make compose-up"
         echo "move $pitr_custody_dir/custody.svrc to $custodian apart from the bucket; binding.json stays for scheduled backups and marks, and every restore host needs it"

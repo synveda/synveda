@@ -193,7 +193,7 @@ const wal = (number) => \`00000001\${hex(Math.floor(number / 256)).padStart(8, "
 const lsn = (number, offset) => \`\${hex(Math.floor(number / 256))}/\${hex(number % 256)}\${offset}\`;
 const number = (name) => Number.parseInt(name.slice(8, 16), 16) * 256 + Number.parseInt(name.slice(16), 16);
 const next = Math.max(number(stanza.archive[0].max), ...stanza.backup.map((entry) => number(entry.archive.stop))) + 1;
-const save = () => writeFileSync(path, JSON.stringify([stanza]).replace('"system-id":"exact"', \`"system-id":\${systemId}\`));
+const save = (target = path) => writeFileSync(target, JSON.stringify([stanza]).replace('"system-id":"exact"', \`"system-id":\${systemId}\`));
 switch (command) {
   case "position":
     stanza.archive[0].max = wal(next);
@@ -219,6 +219,13 @@ switch (command) {
     });
     stanza.archive[0].max = wal(at);
     save();
+    break;
+  }
+  case "stanza-create": {
+    // A new path's stanza starts where the cluster's WAL stands, with no backup.
+    stanza.backup = [];
+    stanza.archive[0].min = stanza.archive[0].max;
+    save(rest[0]);
     break;
   }
   case "annotate": {
@@ -450,6 +457,10 @@ case " $* " in
   *" stop --timeout 210 gateway worker keycloak-realm-convergence keycloak "*)
     [ "\${SYNVEDA_FAKE_BACKUP_STOP_FAIL:-0}" = 0 ] || exit 46
     ;;
+  *" up "*" --force-recreate postgres "*)
+    # PostgreSQL stages the installed configuration only when it is created.
+    [ -z "\${SYNVEDA_FAKE_PITR_INSTALLED_CONFIG:-}" ] || cp "$SYNVEDA_FAKE_PITR_INSTALLED_CONFIG" "$SYNVEDA_FAKE_PITR_STAGED_CONFIG"
+    ;;
   *" run --rm --no-deps kms-rewrap "*)
     [ "\${SYNVEDA_FAKE_REWRAP_FAIL:-0}" = 0 ] || exit 57
     # The rewrapped database names only the replacement reference.
@@ -494,15 +505,35 @@ case " $* " in
     [ "\${SYNVEDA_FAKE_UPGRADE_COMPATIBILITY_FAIL:-0}" = 0 ] || exit 50
     ;;
 esac
+# A switched repository path keeps its own state, read through the
+# configuration PostgreSQL staged.
+fake_pitr_info=\${SYNVEDA_FAKE_PITR_INFO:-}
+if [ -n "\${SYNVEDA_FAKE_PITR_MOVED_PATH:-}" ] &&
+  grep -qx "repo1-path=$SYNVEDA_FAKE_PITR_MOVED_PATH" "$SYNVEDA_FAKE_PITR_STAGED_CONFIG"; then
+  fake_pitr_info=$SYNVEDA_FAKE_PITR_MOVED_INFO
+fi
 case " $* " in
+  *" -T pitr-path info "*)
+    if [ -n "\${SYNVEDA_FAKE_PITR_PATH_INFO:-}" ]; then
+      cat "$SYNVEDA_FAKE_PITR_PATH_INFO"
+    else
+      printf '%s\\n' '[{"archive":[],"backup":[],"cipher":"aes-256-cbc","db":[],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":1,"message":"missing stanza path"}}],"status":{"code":1,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"missing stanza path"}}]'
+    fi
+    exit 0
+    ;;
+  *" exec -T -u postgres postgres pgbackrest "*" stanza-create "*)
+    [ "$fake_pitr_info" != "\${SYNVEDA_FAKE_PITR_STANZA_FAIL_INFO:-none}" ] || exit 57
+    [ -e "$fake_pitr_info" ] || fake-pitr-repository stanza-create "$SYNVEDA_FAKE_PITR_INFO" "$fake_pitr_info"
+    exit 0
+    ;;
   *" exec -T -u postgres postgres pgbackrest "*" info "*|*" -T pitr-repository info "*)
     [ "\${SYNVEDA_FAKE_PITR_INFO_FAIL:-0}" = 0 ] || exit 57
-    cat "$SYNVEDA_FAKE_PITR_INFO"
+    cat "$fake_pitr_info"
     exit 0
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" backup "*)
     [ "\${SYNVEDA_FAKE_PITR_BACKUP_FAIL:-0}" = 0 ] || exit 57
-    fake-pitr-repository backup "$SYNVEDA_FAKE_PITR_INFO"
+    fake-pitr-repository backup "$fake_pitr_info"
     exit 0
     ;;
   *" exec -T -u postgres postgres sh -c "*" /var/run/postgresql/pgbackrest.conf /var/run/postgresql/pgbackrest-ca.pem "*)
@@ -510,16 +541,16 @@ case " $* " in
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" annotate "*)
     [ "\${SYNVEDA_FAKE_PITR_ANNOTATE_FAIL:-0}" = 0 ] || exit 57
-    fake-pitr-repository annotate "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    fake-pitr-repository annotate "$fake_pitr_info" "$@"
     exit 0
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" verify "*)
-    fake-pitr-repository verify-all "$SYNVEDA_FAKE_PITR_INFO"
+    fake-pitr-repository verify-all "$fake_pitr_info"
     exit "\${SYNVEDA_FAKE_PITR_VERIFY_STATUS:-0}"
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" expire "*)
     [ "\${SYNVEDA_FAKE_PITR_EXPIRE_FAIL:-0}" = 0 ] || exit 59
-    fake-pitr-repository expire "$SYNVEDA_FAKE_PITR_INFO" "$@"
+    fake-pitr-repository expire "$fake_pitr_info" "$@"
     exit 0
     ;;
   *" exec -T -u postgres postgres pgbackrest "*" repo-ls "*)
@@ -528,7 +559,7 @@ case " $* " in
     ;;
   *" -T pitr-repository verify "*)
     for verified_set in "$@"; do :; done
-    fake-pitr-repository verify "$SYNVEDA_FAKE_PITR_INFO" "$verified_set"
+    fake-pitr-repository verify "$fake_pitr_info" "$verified_set"
     exit "\${SYNVEDA_FAKE_PITR_VERIFY_STATUS:-0}"
     ;;
   *" -T pitr-repository archive-list "*)
@@ -548,11 +579,11 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_create_restore_point"*)
-    fake-pitr-repository position "$SYNVEDA_FAKE_PITR_INFO"
+    fake-pitr-repository position "$fake_pitr_info"
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_current_wal_lsn()"*)
-    fake-pitr-repository current "$SYNVEDA_FAKE_PITR_INFO"
+    fake-pitr-repository current "$fake_pitr_info"
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_last_wal_replay_lsn()"*)
@@ -564,7 +595,7 @@ case " $* " in
     exit 0
     ;;
   *" exec -T -u postgres postgres psql "*"pg_stat_archiver"*)
-    fake-pitr-repository archived "$SYNVEDA_FAKE_PITR_INFO"
+    fake-pitr-repository archived "$fake_pitr_info"
     exit 0
     ;;
   *" -T recovery-custody-seal "*)
@@ -1172,9 +1203,37 @@ function pitrInputs(source, listing = Array.from({ length: 32 }, (_, index) => i
   };
 }
 
-function pitrState(inputs) {
-  const text = readFileSync(inputs.environment.SYNVEDA_FAKE_PITR_INFO, "utf8");
-  return JSON.parse(text.replace(/"system-id":(\d+)/, '"system-id":"$1"'))[0];
+function pitrState(inputs, path = inputs.environment.SYNVEDA_FAKE_PITR_INFO) {
+  return JSON.parse(readFileSync(path, "utf8").replace(/"system-id":(\d+)/, '"system-id":"$1"'))[0];
+}
+
+// A sealed PITR project whose fake keeps a second repository path's state
+// apart, with a replacement configuration for it held outside the project.
+function prepareRepositoryMove(state) {
+  preparePitrProject(state);
+  const inputs = pitrInputs(state);
+  const installed = join(state.runtime, "pgbackrest.conf");
+  const staged = join(state.scratch, "staged-pgbackrest.conf");
+  copyFileSync(installed, staged);
+  chmodSync(staged, 0o600);
+  const original = readFileSync(installed, "utf8");
+  const held = join(state.scratch, "replacements");
+  privateDirectoryForLifecycleTest(held);
+  const replacementConfig = join(held, "pgbackrest.conf");
+  const moved = original.replace("/synveda/test-project", "/synveda/test-project-2").replace(PITR_CIPHER, "m".repeat(48));
+  writeFileSync(replacementConfig, moved, { mode: 0o600 });
+  const environment = {
+    ...inputs.environment,
+    SYNVEDA_FAKE_PITR_STAGED_CONFIG: staged,
+    SYNVEDA_FAKE_PITR_INSTALLED_CONFIG: installed,
+    SYNVEDA_FAKE_PITR_MOVED_PATH: "/synveda/test-project-2",
+    SYNVEDA_FAKE_PITR_MOVED_INFO: join(state.scratch, "moved-info"),
+  };
+  const seal = (generation, extra = {}) =>
+    run(state, "pitr-seal", { ...environment, SYNVEDA_CUSTODY_GENERATION: generation, ...extra });
+  assert.equal(run(state, "up", environment).status, 0);
+  assert.equal(seal("gen-1").status, 0);
+  return { inputs, installed, staged, original, held, replacementConfig, moved, environment, seal };
 }
 
 function writePitrState(path, stanza) {
@@ -1308,8 +1367,11 @@ test("a custody generation is sealed in a writer-stopped ceremony that binds its
     const record = join(dirname(state.secrets), "pitr-ceremony.json");
     const opened = JSON.parse(readFileSync(record, "utf8"));
     assert.deepEqual(
-      { format: opened.format, generation: opened.generation, replacement: opened.replacement_kek_ref },
-      { format: "synveda-pitr-ceremony-v1", generation: "gen-2", replacement: null },
+      {
+        format: opened.format, generation: opened.generation, replacement: opened.replacement_kek_ref,
+        moved: opened.replacement_config_sha256,
+      },
+      { format: "synveda-pitr-ceremony-v2", generation: "gen-2", replacement: null, moved: null },
     );
     assert.equal(run(state, "down", inputs.environment).status, 0);
     for (const action of ["up", "pitr-backup"]) {
@@ -1406,13 +1468,15 @@ test("a restore mark needs a backup bound to the newest generation, its root and
       assert.match(stale.stderr, /pgBackRest configuration or CA other than the project's; run make compose-up first/, action);
       assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>|<stop>/, action);
     }
-    for (const [action, extra] of actions.slice(0, 2)) {
+    for (const [action, extra] of actions) {
       writeFileSync(state.log, "");
       const moved = run(state, action, { ...inputs.environment, ...extra });
-      assert.notEqual(moved.status, 0, `${action}: ${moved.stderr}`);
-      assert.match(moved.stderr, /repository changed after custody generation gen-1 was sealed; seal a new generation/, action);
-      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>/, action);
+      assert.equal(moved.status, 78, `${action}: ${moved.stderr}`);
+      assert.match(moved.stderr, /path changed after custody generation gen-1; restore that configuration and move the repository/, action);
+      assert.doesNotMatch(readFileSync(state.log, "utf8"), /<check>|<backup>|<stop>/, action);
     }
+    // A region change keeps the objects, so a seal takes it in place.
+    writeFileSync(config, PITR_CONFIG.replace("repo1-s3-region=eu-west-2", "repo1-s3-region=eu-west-1"));
     const resealed = run(state, "pitr-seal", { ...inputs.environment, SYNVEDA_CUSTODY_GENERATION: "gen-2" });
     assert.equal(resealed.status, 0, resealed.stderr);
   } finally {
@@ -1887,6 +1951,137 @@ test("pitr-verify checks every backup, and pitr-expire spends one fresh drill pa
   }
 });
 
+test("a seal ceremony moves the repository inside the writer stop and resumes on either side of the switch", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    const { inputs, installed, staged, original, held, replacementConfig, moved, environment, seal } =
+      prepareRepositoryMove(state);
+    const move = (generation, extra = {}) => seal(generation, { SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig, ...extra });
+
+    // Refusals before any writer stops.
+    writeFileSync(state.log, "");
+    const edited = original.replace("/synveda/test-project", "/synveda/test-project-edited");
+    writeFileSync(installed, edited);
+    writeFileSync(staged, edited);
+    const inPlace = seal("gen-2");
+    assert.equal(inPlace.status, 78, inPlace.stderr);
+    assert.match(inPlace.stderr, /endpoint, port, bucket or path changed after custody generation gen-1; restore that configuration and move the repository with SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE/);
+    writeFileSync(installed, original);
+    writeFileSync(staged, original);
+    const refusedMove = (extra, status, pattern) => {
+      const refused = move("gen-2", extra);
+      assert.equal(refused.status, status, refused.stderr);
+      assert.match(refused.stderr, pattern);
+    };
+    const refusedAt = (path, text, status, pattern) => {
+      writeFileSync(path, text, { mode: 0o600 });
+      chmodSync(path, 0o600);
+      refusedMove({ SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: path }, status, pattern);
+      rmSync(path);
+    };
+    refusedMove({ SYNVEDA_FAKE_PITR_PATH_INFO: inputs.environment.SYNVEDA_FAKE_PITR_INFO }, 73,
+      /already holds pgBackRest files; give the replacement a new path/);
+    refusedAt(join(state.runtime, "replacement.conf"), moved, 78, /held outside the project runtime/);
+    refusedAt(join(held, "oversized.conf"), `${moved}#${"x".repeat(16384)}\n`, 78, /pgBackRest S3 configuration was refused/);
+    refusedAt(join(inputs.custody, "replacement.conf"), moved, 78, /held apart from the custody root/);
+    assert.doesNotMatch(readFileSync(state.log, "utf8"), /<stop>/, "a refused move never stops writers");
+
+    // The marker fails before the switch: the installed configuration stays.
+    writeFileSync(state.log, "");
+    const markerFailed = move("gen-2", { SYNVEDA_FAKE_PITR_ANNOTATE_FAIL: "1" });
+    assert.equal(markerFailed.status, 57, markerFailed.stderr);
+    assert.equal(readFileSync(installed, "utf8"), original);
+    const recordPath = join(dirname(state.secrets), "pitr-ceremony.json");
+    const record = JSON.parse(readFileSync(recordPath, "utf8"));
+    assert.equal(record.replacement_config_sha256, createHash("sha256").update(moved).digest("hex"));
+    assert.equal(record.superseded_config_sha256, createHash("sha256").update(original).digest("hex"));
+    assert.ok(!JSON.stringify(record).includes("m".repeat(48)), "the record never holds the passphrase");
+    const markerCalls = readFileSync(state.log, "utf8");
+    assert.ok(markerCalls.indexOf("<run> <--rm> <--no-deps> <-T> <pitr-path> <info>") < markerCalls.indexOf("<stop> <--timeout> <210> <gateway>"), markerCalls);
+    assert.equal(run(state, "down", environment).status, 0);
+
+    // The new path's stanza fails after the switch: the rerun starts there.
+    const stanzaFailed = move("gen-2", { SYNVEDA_FAKE_PITR_STANZA_FAIL_INFO: environment.SYNVEDA_FAKE_PITR_MOVED_INFO });
+    assert.equal(stanzaFailed.status, 57, stanzaFailed.stderr);
+    assert.equal(readFileSync(installed, "utf8"), moved);
+    assert.equal(readFileSync(staged, "utf8"), moved, "PostgreSQL was recreated with the replacement");
+    const supersededDir = join(dirname(state.secrets), "pitr-superseded", "gen-1");
+    assert.equal(readFileSync(join(supersededDir, "pgbackrest.conf"), "utf8"), original);
+    const superseded = JSON.parse(readFileSync(join(supersededDir, "path.json"), "utf8"));
+    const oldNewest = pitrState(inputs).backup.at(-1);
+    assert.deepEqual(
+      { generation: superseded.generation, successor: superseded.successor_generation, marked: superseded.marker_backup_label },
+      { generation: "gen-1", successor: "gen-2", marked: oldNewest.label },
+    );
+    assert.equal(oldNewest.annotation["synveda-successor-lsn"], record.ceremony_lsn);
+    assert.equal(run(state, "down", environment).status, 0);
+    const withoutConfig = seal("gen-2");
+    assert.equal(withoutConfig.status, 64, withoutConfig.stderr);
+    assert.match(withoutConfig.stderr, /the open ceremony moves the repository; rerun it with the same replacement repository configuration/);
+    const otherPath = join(held, "other-path.conf");
+    writeFileSync(otherPath, moved.replace("/synveda/test-project-2", "/synveda/test-project-3"), { mode: 0o600 });
+    const otherConfig = move("gen-2", { SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: otherPath });
+    assert.equal(otherConfig.status, 64, otherConfig.stderr);
+    assert.match(otherConfig.stderr, /rerun it with the same replacement repository configuration/);
+
+    const finished = move("gen-2");
+    assert.equal(finished.status, 0, finished.stderr);
+    assert.match(finished.stdout, /the superseded repository path keeps the earlier generations' backups/);
+    assert.ok(!existsSync(recordPath));
+    const header = JSON.parse(readFileSync(join(inputs.custody, "gen-2", "binding.json"), "utf8"));
+    assert.equal(header.repository.path, "/synveda/test-project-2");
+    const bound = pitrState(inputs, environment.SYNVEDA_FAKE_PITR_MOVED_INFO).backup.at(-1);
+    assert.equal(bound.annotation["synveda-generation"], generationName(inputs.custody, "gen-2"));
+    const closed = JSON.parse(readFileSync(join(supersededDir, "path.json"), "utf8"));
+    assert.equal(closed.successor_backup_label, bound.label);
+    assert.match(closed.successor_backup_stopped_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    assert.equal(pitrState(inputs).backup.at(-1).label, superseded.marker_backup_label, "the superseded path keeps its backups");
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
+test("one seal ceremony moves the repository and replaces the KEK, resuming between the switch and the rewrap", () => {
+  const state = fixture();
+  const lock = join("/tmp", `.synveda-compose-locks-${process.getuid?.() ?? 0}`, `${state.project}.lock`);
+  try {
+    const { inputs, staged, held, replacementConfig, environment, seal } = prepareRepositoryMove(state);
+    const replacements = {
+      SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: replacementConfig,
+      SYNVEDA_KMS_REPLACEMENT_KEY_FILE: join(held, "kms_key"),
+      SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE: join(held, "kms_key_ref"),
+    };
+    writeFileSync(replacements.SYNVEDA_KMS_REPLACEMENT_KEY_FILE, `${"d".repeat(64)}\n`, { mode: 0o600 });
+    writeFileSync(replacements.SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE, "local:replacement-2\n", { mode: 0o600 });
+
+    writeFileSync(state.log, "");
+    const rewrapFailed = seal("gen-2", { ...replacements, SYNVEDA_FAKE_REWRAP_FAIL: "1" });
+    assert.equal(rewrapFailed.status, 57, rewrapFailed.stderr);
+    const calls = readFileSync(state.log, "utf8");
+    const recreated = calls.indexOf("<--force-recreate> <postgres>");
+    assert.ok(recreated > 0 && recreated < calls.indexOf("<run> <--rm> <--no-deps> <kms-rewrap>"), calls);
+    assert.equal(readFileSync(staged, "utf8"), readFileSync(replacementConfig, "utf8"));
+    assert.notEqual(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), `${"d".repeat(64)}\n`, "the KEK installs only after its rewrap");
+    assert.equal(run(state, "down", environment).status, 0);
+
+    writeFileSync(state.log, "");
+    const finished = seal("gen-2", replacements);
+    assert.equal(finished.status, 0, finished.stderr);
+    const rerun = readFileSync(state.log, "utf8");
+    assert.doesNotMatch(rerun, /<pitr-path> <info>/, "the rerun does not preflight a path it already switched to");
+    assert.doesNotMatch(rerun, /synveda-successor-lsn/, "the superseded path is marked once");
+    assert.equal(readFileSync(join(state.secrets, "synveda_kms_key"), "utf8"), `${"d".repeat(64)}\n`);
+    const header = JSON.parse(readFileSync(join(inputs.custody, "gen-2", "binding.json"), "utf8"));
+    assert.equal(header.repository.path, "/synveda/test-project-2");
+    assert.ok(!existsSync(join(dirname(state.secrets), "pitr-ceremony.json")));
+  } finally {
+    rmSync(lock, { force: true });
+    rmSync(state.scratch, { recursive: true, force: true });
+  }
+});
+
 test("KEK replacement stops writers, rewraps through one one-shot and resumes them", () => {
   const state = fixture();
   try {
@@ -2173,6 +2368,30 @@ test("PITR, custody and KEK rewrap overlays render with real Compose in their ex
     // The rewrap mounts the run's private copy, never the operator's file.
     assert.match(ceremonySecrets.replacement_kms_key, /\/synveda-pitr\.[^/]+\/replacement-kek\/synveda_kms_key$/);
     assert.deepEqual(sources(ceremony.services["recovery-custody-seal"]), ["recovery_custody_key"]);
+    assert.equal(ceremony.services["pitr-path"], undefined);
+
+    // A ceremony that moves the repository reaches the replacement through a
+    // one-shot shaped as the restore host's, while the source keeps archiving.
+    const moving = join(source.scratch, "render-replacement-config");
+    privateDirectoryForLifecycleTest(moving);
+    writeFileSync(join(moving, "pgbackrest.conf"),
+      readFileSync(join(source.runtime, "pgbackrest.conf"), "utf8").replace(/^repo1-path=.*$/m, "repo1-path=/synveda/render-moved"),
+      { mode: 0o600 });
+    const move = render(source, "pitr-seal", {
+      ...inputs.environment,
+      SYNVEDA_CUSTODY_GENERATION: "render-3",
+      SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE: join(moving, "pgbackrest.conf"),
+    });
+    const path = move.services["pitr-path"];
+    assert.deepEqual(sources(path), ["pgbackrest_path_conf"]);
+    assert.deepEqual(path.secrets.map((secret) => secret.target), ["pgbackrest_conf"]);
+    assert.deepEqual(Object.keys(path.networks), ["application-egress"]);
+    for (const key of ["entrypoint", "environment", "read_only", "init", "cap_drop", "cap_add", "security_opt",
+      "pids_limit", "restart", "mem_limit", "cpus", "tmpfs", "labels", "profiles"]) {
+      assert.deepEqual(path[key], services["pitr-repository"][key], key);
+    }
+    assert.match(move.secrets.pgbackrest_path_conf.file, /\/synveda-pitr\.[^/]+\/replacement-config\/pgbackrest\.conf$/);
+    assert.deepEqual(move.services.postgres.command, seal.services.postgres.command);
 
     const tenant = "0198f7c4-1c55-7a52-b7c1-6c1f0e2a7d10";
     const lifecycle = render(source, "tenant", {}, ["inventory", "--tenant", tenant]);

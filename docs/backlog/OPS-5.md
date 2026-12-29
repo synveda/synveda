@@ -76,13 +76,11 @@ Custody generations, scheduled bound backups, restore under generations,
 the drill's full-repository `verify` and window expiry on the current
 repository path are implemented in source (see Implemented, 2026-12-23 and
 2026-12-26). Still to do:
-- a new repository path, switched inside the seal's writer stop, when the
-  cipher passphrase or the repository locator changes, from a replacement
-  `pgbackrest.conf`; a marker on the superseded path; expiry on that path
-  until its removal, which needs the source to keep its passphrase until
-  then (owner decision, 2026-12-26); the drill's full verify of each
-  superseded path still in the window; and refusing an in-place locator edit
-  once a generation exists (see Implemented, 2026-12-28);
+- expiry on a superseded repository path until its removal, which needs
+  the source to keep its passphrase until then (owner decision, 2026-12-26),
+  and the drill's full verify of each superseded path still in the window;
+  a production repository move waits for both (see Implemented, 2026-12-29,
+  repository move);
 - a local object-lock rehearsal;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
   bound, and `--process-max` is not set, because a standalone verify on a
@@ -265,6 +263,58 @@ and full `verify`.
   `20261227-122336F` at `0/47000090` and closed the record, and
   `compose-up` converged. Drills passed with repository verify: gen-3 to
   `name:before-kek4` (277 s) and gen-4 at latest (278 s).
+
+### Implemented (2026-12-29, source): repository move
+
+- Owner decisions (2026-12-28): the move lands before expiry, removal and
+  drill verification of superseded paths, and a production move waits for
+  them; a rerun matches the replacement by SHA-256; a restored target's
+  marker covering only the source paths known at its restore is a
+  documented limit.
+- `pitr-seal` takes `SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE`, checks it as the
+  installed file, refuses storage overlapping any generation's (78) and,
+  before the writer stop, runs `info` through the `pitr-path` one-shot: the
+  path must report "missing stanza path" (73 otherwise). Without a
+  replacement, a seal, scheduled backup or mark refuses an endpoint, port,
+  bucket or path change (78), and a seal refuses a cluster other than the
+  newest generation's.
+- Inside the stop, `check` puts the ceremony position on the superseded
+  path, its newest full backup is annotated with the successor's position
+  and generation, and `pitr-superseded/<generation>/` receives the
+  superseded configuration and `path.json` (`synveda-pitr-superseded-v1`).
+  The replacement is installed by rename and PostgreSQL recreated to stage
+  it; the stanza is created and checked on the new path before the KEK
+  rewrap. Restore treats the annotation as a boundary. Ceremony record v2
+  holds both configurations' digests, and a rerun resumes before or after
+  the switch by which one is installed.
+- Evidence: planner unit tests (address and overlap rules, preflight on the
+  shapes pgBackRest 2.60.2 printed, record v1 normalisation, resume phases,
+  successor boundary, superseded record) and fake-Docker lifecycle tests
+  (refusals before the stop, a marker failure before the switch, a stanza
+  failure after it, mismatched reruns, a move with a KEK replacement
+  interrupted before its rewrap, and the real-Compose render of
+  `pitr-path`).
+- Live (2026-12-29, a4seal, final tree): an uninterrupted gen-5 move from
+  `/synveda/a4seal` to `/synveda/a4seal-5` reached the end of its bound
+  backup 18 s after the gateway stopped, the PostgreSQL recreate included.
+  The gateway ran again after 6 min 19 s; the rest was the writer restart,
+  and `compose-up` alone took 6 min 28 s later in the run. The host ran the
+  local test suite throughout, so these times are not comparable with the
+  4-minute gen-3 ceremony. A scheduled backup then bound to gen-5 on the
+  new path.
+  A gen-6 move with a KEK replacement to `/synveda/a4seal-6`, with the
+  bucket stopped once the replacement was installed, failed at the new
+  path's stanza (49) with the retiring KEK still installed and a record
+  holding no passphrase. Reruns without the replacement and with gen-5's
+  configuration were refused (64); the rerun with the opened inputs resumed
+  after the switch and finished in 19 s, and `path.json` for gen-4 and
+  gen-5 each name their successor's first bound backup. With the full
+  custody root, a drill of gen-4 at latest was refused (78); with a custody
+  root holding only gen-1 to gen-4, the annotation alone refused it the same
+  way. Drills passed for gen-4 to `name:before-move5` on the superseded path
+  (347 s) and gen-6 at latest on the new path (317 s). On a scratch path, a
+  passphrase edited in place made `stanza-create`, which the seal runs
+  before the writer stop, fail (95, "unable to load info file").
 
 ### Implemented (2026-12-28, source): every generation's repository path
 
