@@ -27,6 +27,10 @@ command -v openssl >/dev/null 2>&1 || {
     echo "generate-secrets: openssl is required" >&2
     exit 69
 }
+command -v node >/dev/null 2>&1 || {
+    echo "generate-secrets: node is required" >&2
+    exit 69
+}
 
 runtime=${SYNVEDA_COMPOSE_RUNTIME:-development}
 case "$runtime" in
@@ -76,6 +80,35 @@ fi
 script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 compose_dir=$(dirname "$script_dir")
 repo_root=$(CDPATH= cd "$compose_dir/../.." && pwd -P)
+
+# Flushes the named paths to stable storage; exits 73 if any cannot be synced.
+sync_paths() {
+    "$script_dir/run-node-closed" "$script_dir/sync-paths.mjs" "$@" || {
+        echo "generate-secrets: generated secrets could not be synced" >&2
+        exit 73
+    }
+}
+
+nearest_existing_ancestor() {
+    ancestor=$(dirname "$1")
+    while [ ! -e "$ancestor" ] && [ ! -L "$ancestor" ]; do
+        ancestor=$(dirname "$ancestor")
+    done
+    printf '%s\n' "$ancestor"
+}
+
+# Syncs any further paths given, then a directory that mkdir -p created, each
+# directory it created on the way, and the ancestor that already existed.
+sync_created_directories() {
+    created_directory=$1
+    existing_ancestor=$2
+    shift 2
+    while [ "$created_directory" != "$existing_ancestor" ]; do
+        set -- "$@" "$created_directory"
+        created_directory=$(dirname "$created_directory")
+    done
+    sync_paths "$@" "$existing_ancestor"
+}
 
 absolute_private_path() {
     configured=$1
@@ -326,6 +359,7 @@ ensure_private_directory() {
         require_marker "$directory"
         return
     fi
+    directory_ancestor=$(nearest_existing_ancestor "$directory")
     mkdir -p -m 700 "$directory" || {
         echo "generate-secrets: private directory could not be created" >&2
         exit 73
@@ -337,6 +371,7 @@ ensure_private_directory() {
     chmod 700 "$directory"
     printf '%s\n' "$marker_value" > "$directory/$marker_name"
     chmod 600 "$directory/$marker_name"
+    sync_created_directories "$directory" "$directory_ancestor" "$directory/$marker_name"
 }
 
 secret_parent=$(dirname "$secret_dir")
@@ -539,12 +574,14 @@ validate_complete_secret_set() {
 # check has passed. Existing state leaves need a project marker; their
 # metadata is validated, never silently repaired.
 if [ ! -e "$secret_parent" ]; then
+    secret_parent_ancestor=$(nearest_existing_ancestor "$secret_parent")
     mkdir -p -m 700 "$secret_parent" || {
         echo "generate-secrets: project runtime directory could not be created" >&2
         exit 73
     }
     chmod 700 "$secret_parent"
     validate_private_parent "$secret_parent"
+    sync_created_directories "$secret_parent" "$secret_parent_ancestor"
 fi
 ensure_private_directory "$authority_dir"
 ensure_private_directory "$gate_dir"
@@ -580,6 +617,7 @@ if [ "$existing_secret_set" = true ] && [ "$if_missing" -eq 1 ]; then
                 [ "$collision" = false ] && break
             done
         done
+        sync_paths "$apalis_stage"/*
         for name in $apalis_files; do
             staged_apalis=$apalis_stage/$name
             target_apalis=$secret_dir/$name
@@ -604,6 +642,7 @@ if [ "$existing_secret_set" = true ] && [ "$if_missing" -eq 1 ]; then
                 exit 73
             }
         done
+        sync_paths "$secret_dir"
         apalis_extension_committed=true
         for name in $apalis_files; do
             rm -f -- "$apalis_stage/$name" || {
@@ -647,6 +686,7 @@ if [ "$existing_secret_set" = true ] && [ "$if_missing" -eq 1 ]; then
                 [ "$collision" = false ] && break
             done
         done
+        sync_paths "$demo_stage"/*
         for name in $missing_demo_files; do
             staged_demo=$demo_stage/$name
             target_demo=$secret_dir/$name
@@ -669,6 +709,7 @@ if [ "$existing_secret_set" = true ] && [ "$if_missing" -eq 1 ]; then
             }
             echo "generated $name"
         done
+        sync_paths "$secret_dir"
         cleanup_demo_stage
         demo_stage=
     fi
@@ -756,6 +797,7 @@ publish_secret_stage() {
     [ ! -e "$secret_stage" ] && [ ! -L "$secret_stage" ]
 }
 
+sync_paths "$secret_stage"/* "$secret_stage/$marker_name" "$secret_stage"
 if [ "$existing_secret_set" = true ]; then
     require_unchanged_secret_set
     secret_basename=${secret_dir##*/}
@@ -794,6 +836,7 @@ else
     }
 fi
 secret_stage=
+sync_paths "$secret_parent"
 validate_secret_inventory "$secret_dir"
 for name in $files; do
     echo "generated $name"

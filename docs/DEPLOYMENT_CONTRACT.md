@@ -239,7 +239,10 @@ S3-compatible and SMTP settings without changing public or domain contracts.
 ## Secret files
 
 generate-secrets.sh creates mode-0600 files and refuses overwrite unless the
-operator explicitly requests it. Direct secret environment variables are
+operator explicitly requests it. It flushes the files, and every directory it
+creates, to stable storage before publishing the set and again after, so a
+power loss cannot keep data that PostgreSQL wrapped under a KEK that never
+reached disk. Direct secret environment variables are
 rejected by the selector.
 
 Bundled mode uses these files under the selected secret directory:
