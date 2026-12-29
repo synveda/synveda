@@ -363,7 +363,7 @@ have been measured, each on a small dataset:
 A restore of the pre-upgrade set took 382, 218, 367, 325, 229 and 227 seconds.
 The final start dominates every run, and every dataset was small, so DDL time
 on a large installation is not established. The owner still has to choose the
-window, the budget and the minimum rehearsal dataset.
+minimum rehearsal dataset.
 
 ## Evidence
 
