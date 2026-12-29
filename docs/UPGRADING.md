@@ -328,10 +328,10 @@ the provider's restore of that backup onto the previous release.
 The owner chose on 2026-11-01 to support the current release and the one
 before it, upgrading N-1 directly to N, in a planned maintenance window stated
 in each release's notes
-([owner decisions](PRODUCTION_ROADMAP.md#owner-decisions-2026-11-01)). The
-window's maximum length is not decided. The proposal: 15 minutes for the
-bundled single-host route. Six clean runs have been measured, each
-on a small dataset:
+([owner decisions](PRODUCTION_ROADMAP.md#owner-decisions-2026-11-01)). On
+2026-12-20 the owner set the window's maximum length at 30 minutes, in place
+of a 15-minute proposal for the bundled single-host route. Six clean runs
+have been measured, each on a small dataset:
 
 - **v0.4.6 → v0.4.7**, on a linux/amd64 Docker Desktop VM. Writers were down
   for 377.9 seconds, from writer stop until the new gateway was ready, and 384
@@ -363,7 +363,7 @@ on a small dataset:
 A restore of the pre-upgrade set took 382, 218, 367, 325, 229 and 227 seconds.
 The final start dominates every run, and every dataset was small, so DDL time
 on a large installation is not established. The owner still has to choose the
-window, the budget and the minimum rehearsal dataset.
+minimum rehearsal dataset.
 
 ## Evidence
 

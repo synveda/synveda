@@ -105,11 +105,13 @@ export function parsePgbackrestConfig(source, caPresent) {
   return options;
 }
 
+export const PGBACKREST_CONFIG_LIMIT = 16 * 1024;
+
 /** Reads a private repository configuration with the same bounds as Compose. */
 export function readPgbackrestConfig(path, caPresent) {
   let source;
   try {
-    if (statSync(path).size > 16 * 1024) refuse();
+    if (statSync(path).size > PGBACKREST_CONFIG_LIMIT) refuse();
     source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
   } catch (error) {
     if (error instanceof ConfigRefused) throw error;
