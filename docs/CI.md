@@ -76,11 +76,12 @@ Check and dependency policy always run. CI Result requires their success and
 every selected job's success, including Database acceptance whenever Rust is
 selected. Missing outputs, cancellation, failure, unexpected
 skips or a changed dependency inventory fail the gate. While hosted macOS
-arm64 runners are scarce, CI Result tolerates a CLI `darwin-arm64` leg that
-GitHub never started (cancelled with no runner or steps, which GitHub reports
-to CI Result as `abandoned`) if the other five CLI legs passed and no earlier
-attempt of it ran and failed. CI Result then prints a warning, and Release
-still requires every job of the main-push run.
+runners are scarce, CI Result tolerates CLI `darwin-arm64` and
+`darwin-x86_64` legs that GitHub never started (cancelled with no runner or
+steps, which GitHub reports to CI Result as `abandoned`) if every other CLI
+leg passed and no earlier attempt of a darwin leg ran and failed. CI Result
+then prints a warning naming the excused legs, and Release still requires
+every job of the main-push run.
 
 Caches are optional: lockfiles remain required; cache hits never skip tests.
 Rust/Kind/candidate build caches are saved only by main pushes. Candidate jobs
