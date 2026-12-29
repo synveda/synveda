@@ -76,10 +76,12 @@ so first-run onboarding offers the packs at the organisation root, before
 anyone is invited
 ([ADR-0162](adr/adr-0162-adopt-the-first-profile-at-the-tenant-root.md)).
 
-Still open: the maximum upgrade outage, minimum rehearsal dataset and pre-1.0
-reset end date; SLOs, on-call, support tiers and telemetry backend; the
-vulnerability response window; erasure, retention and legal-hold rules; and
-the concrete bucket, custodian and isolated host for the qualifying drill.
+On 2026-12-20 the owner set the maximum upgrade outage at 30 minutes.
+
+Still open: the minimum rehearsal dataset and pre-1.0 reset end date; SLOs,
+on-call, support tiers and telemetry backend; the vulnerability response
+window; erasure, retention and legal-hold rules; and the concrete bucket,
+custodian and isolated host for the qualifying drill.
 [SECURITY.md](../SECURITY.md) keeps stating that no support window exists until
 a release actually ships under these terms.
 

@@ -902,10 +902,11 @@ Owner decisions for the first small-team offer (2026-11-01):
   supported installation upgrades directly from N-1 to N. Before 1.0 releases
   advance by patch number, so N-1 is the immediately preceding published
   release; no supported pair crosses the epoch-3 baseline.
-- Upgrade outage: a planned maintenance window, stated in each release's notes.
+- Upgrade outage: a planned maintenance window, stated in each release's notes,
+  of at most 30 minutes (owner decision, 2026-12-20).
 
-Still open: the window's maximum duration, the minimum rehearsal dataset and
-the date the pre-1.0 reset policy ends.
+Still open: the minimum rehearsal dataset and the date the pre-1.0 reset
+policy ends.
 
 ### Published v0.4.9 to v0.4.10 pair (2026-11-19)
 

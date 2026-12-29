@@ -2175,12 +2175,26 @@ install_private_file() {
         echo "compose: project file $private_install_name copy did not verify" >&2
         exit 70
     }
+    # The copy and the rename reach stable storage before a later step, such
+    # as publishing a successor custody generation, relies on them.
+    sync_path "$private_install_temp" "$private_install_name"
     mv -f -- "$private_install_temp" "$private_install_target" || {
         echo "compose: project file $private_install_name could not be installed" >&2
         exit 70
     }
     private_install_temp=
+    sync_path "$(dirname "$private_install_target")" "$private_install_name"
     require_private_file "$private_install_target" "installed_$private_install_name"
+}
+
+# Flushes one file or directory of the named project file to stable storage.
+sync_path() {
+    run_bounded 30 "$node_runner" -e \
+        'const fs = require("node:fs"); const fd = fs.openSync(process.argv[1], "r"); fs.fsyncSync(fd); fs.closeSync(fd);' \
+        "$1" || {
+        echo "compose: project file $2 could not be synced" >&2
+        exit 70
+    }
 }
 
 # Replaces one project secret by a verified copy renamed over it whole.
