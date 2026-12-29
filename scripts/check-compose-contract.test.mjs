@@ -4133,7 +4133,9 @@ exec "$SYNVEDA_TEST_REAL_NODE" "$@"
     assert.equal(unsyncedDemo.status, 73, unsyncedDemo.stderr);
     assert.equal(syncCalls().at(-1), fresh.secrets);
     assert.match(syncCalls().at(-2), /\/\.synveda-demo-secret-stage\.[^/ ]+\/keycloak_demo_member_password /);
-    assert.ok(existsSync(join(fresh.secrets, "apalis_owner_password")), "the committed pair stays");
+    for (const name of ["apalis_owner_password", "apalis_runtime_password"]) {
+      assert.ok(existsSync(join(fresh.secrets, name)), `the committed ${name} stays`);
+    }
     assert.deepEqual(
       ["admin", "approver", "member", "viewer"].map((role) => existsSync(join(fresh.secrets, `keycloak_demo_${role}_password`))),
       [true, true, false, false],
