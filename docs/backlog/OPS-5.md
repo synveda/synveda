@@ -77,8 +77,6 @@ the drill's full-repository `verify`, window expiry on the current
 repository path, the drill's verify of each superseded path, and the
 expiry and removal of superseded paths are implemented in source (see
 Implemented, 2026-12-23, 2026-12-26 and 2026-12-29). Still to do:
-- live evidence of a superseded path's removal, which needs the sandbox
-  clock advanced past the window;
 - a local object-lock rehearsal, including what removal leaves on a locked
   bucket;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
@@ -310,8 +308,23 @@ and full `verify`.
   (18 s) that trimmed the current path, then gen-4's path (13 full backups)
   and gen-5's (2) through `pitr-path`, removing no backup because all lie
   inside the window, and marked each checked in the v2 claim; the next run
-  waited for a new drill (75). Removal needs the clock past the window and
-  has not yet run live.
+  waited for a new drill (75).
+- Live removal (2026-12-30, clock-advanced, not elapsed): a throwaway source
+  in a sandbox created with `--guest-clock off` sealed gen-1 on path a, then
+  moved to path b (gen-2) and path c (gen-3) at the real clock. With the
+  clock advanced 15 days, a gen-3 drill that presented no superseded path
+  passed in 304 s, and one `pitr-expire` (9 s) expired the current path's
+  older backup, then removed gen-1's path and gen-2's: the bucket kept only
+  directory markers under both, and each `path.json` became a tombstone. The
+  next run waited for a new drill (75) without starting a `pitr-path`
+  one-shot. In the long-lived sandbox the host's clock sync pulled an
+  advanced clock back within minutes; the first attempt, on a4seal, ended at
+  a drill record spanning the jump, which expiry refused (78) before any
+  path changed.
+- Probed at the real clock: the rebuilt image's `info`, `list` and `remove`
+  arms, run with the `pitr-path` entrypoint and hardening against a
+  throwaway stanza; `removal-check` refused their output before removal (74)
+  and accepted it after, leaving the tombstone.
 - Evidence: planner unit tests (record states, tombstones, overlap by
   storage, the actions at the window's boundary second, chains, unclosed
   records, removing paths, trims first, claim v2 and the latch, the bound
