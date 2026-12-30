@@ -158,7 +158,7 @@ function renderDetail(view: MeView, sessionId = "s-1"): string {
 
 /** The key the list page reads under, for a first page with no filters. */
 function listKey(): string {
-  return `sessions/${PROJECT_SCOPE}/${JSON.stringify(listQuery(NO_FILTERS, PROJECT_SCOPE, null))}`;
+  return `sessions/list/${PROJECT_SCOPE}/${JSON.stringify(listQuery(NO_FILTERS, PROJECT_SCOPE, null))}`;
 }
 
 beforeEach(() => {
@@ -169,7 +169,7 @@ test("an active run reads as running, and is a link to its own address", async (
   await seed(
     listKey(),
     ok({
-      sessions: [session({ task_summary: "Refactor the ledger" })],
+      sessions: [session({ task_summary: "Refactor the ledger", started_at: new Date().toISOString() })],
       next_cursor: null,
     }),
   );
@@ -189,6 +189,51 @@ test("an active run reads as running, and is a link to its own address", async (
   // A run that is still going is not "incomplete": it is running, and the
   // page must not offer an explanation for a thing that has not happened.
   assert.doesNotMatch(rendered, /No reason was recorded/);
+});
+
+test("an open run nobody has heard from for a day reads as quiet, and says why", async () => {
+  const quiet = session({
+    client_name: "copilot-cli",
+    task_summary: "Fix the crash loop",
+    last_observed_at: "2026-08-23T10:20:00Z",
+  });
+  await Promise.all([
+    seed(listKey(), ok({ sessions: [quiet], next_cursor: null })),
+    seed("sessions/one/s-1", ok(quiet)),
+    seed("sessions/timeline/s-1", ok(timeline())),
+    seed("projects/p-1/repositories", ok({ repositories: [] })),
+  ]);
+
+  const listed = renderList(me());
+  assert.match(listed, /Fix the crash loop quiet/);
+  assert.doesNotMatch(listed, /Fix the crash loop running/);
+  assert.match(listed, / · 20m · /, "the clock stops at the last delivery");
+
+  const detail = renderDetail(me());
+  assert.match(detail, /No events for \d+d \d+h, and nobody has ended this run/);
+  assert.match(detail, /ran for 20m/);
+});
+
+test("ending a run by hand is offered for an open run, and only with Session write", async () => {
+  const seedRun = async (run: SessionView) => {
+    cache.clear();
+    await Promise.all([
+      seed("sessions/one/s-1", ok(run)),
+      seed("sessions/timeline/s-1", ok(timeline())),
+      seed("projects/p-1/repositories", ok({ repositories: [] })),
+    ]);
+  };
+
+  for (const status of ["active", "ending"] as const) {
+    await seedRun(session({ status }));
+    assert.match(renderDetail(me({ "session.write": true })), /End this run/, status);
+    assert.doesNotMatch(renderDetail(me({ "session.write": false })), /End this run/, status);
+    assert.doesNotMatch(renderDetail(me()), /End this run/, `${status}, forecast pending`);
+  }
+  for (const status of ["ended", "abandoned", "failed"] as const) {
+    await seedRun(session({ status, ended_at: "2026-08-23T11:00:00Z" }));
+    assert.doesNotMatch(renderDetail(me({ "session.write": true })), /End this run/, status);
+  }
 });
 
 test("concurrent rows expose the project, repository reference, and distinct short session references", async () => {

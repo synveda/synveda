@@ -55,6 +55,7 @@ import {
   isIncomplete,
   listQuery,
   runDescription,
+  runStateOf,
   runTitle,
   shortSessionRef,
   statusLabel,
@@ -86,7 +87,7 @@ export function Sessions() {
   // Every part of the question is in the key. `cursor` included: a second
   // page is a second read, and holding both under one key would mean the
   // first answer overwriting the second on any refresh.
-  const cacheKey = `sessions/${scopeId ?? "all"}/${JSON.stringify(query)}`;
+  const cacheKey = `sessions/list/${scopeId ?? "all"}/${JSON.stringify(query)}`;
   const entry = useQuery(cacheKey, () => request("list_sessions", { query }));
   const retry = useRefresh(cacheKey);
 
@@ -158,12 +159,14 @@ export function Sessions() {
  * actually needs to do with it.
  */
 function Row({ session, projectLabel }: { session: SessionView; projectLabel: string }) {
-  const duration = durationOf(session, Date.now());
+  const now = Date.now();
+  const duration = durationOf(session, now);
+  const state = runStateOf(session, now);
   return (
-    <li className={isIncomplete(session) ? "incomplete" : undefined}>
+    <li className={isIncomplete(session, now) ? "incomplete" : undefined}>
       <Link href={hrefOf("session", { session_id: session.id })} className="row">
         <strong>{runTitle(session)}</strong>{" "}
-        <span className={`tag ${statusTone(session.status)}`}>{statusLabel(session.status)}</span>
+        <span className={`tag ${statusTone(state)}`}>{statusLabel(state)}</span>
         <div className="muted">
           {runDescription(session)} · {session.principal_id} · started {whenOf(session.started_at)}
           {duration === null ? null : ` · ${duration}`}

@@ -26,8 +26,12 @@ import {
   isLate,
   isWarning,
   listQuery,
+  QUIET_AFTER_MS,
+  acceptsEvents,
+  quietSince,
   repositoryLine,
   runDescription,
+  runStateOf,
   runTitle,
   statusLabel,
   statusTone,
@@ -62,10 +66,13 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
   } as SessionView;
 }
 
+/** Shortly after the fixture run started, long before it could go quiet. */
+const SOON = Date.parse("2026-08-23T10:05:30Z");
+
 test("every state has a label and a tone, and the two that read alike stay apart", () => {
-  const states = ["active", "ending", "ended", "abandoned", "failed"] as const;
-  const labels = states.map((status) => statusLabel(status));
-  assert.equal(new Set(labels).size, states.length, "five states, five distinct sentences");
+  const states = ["active", "quiet", "ending", "ended", "abandoned", "failed"] as const;
+  const labels = states.map((state) => statusLabel(state));
+  assert.equal(new Set(labels).size, states.length, "six states, six distinct sentences");
   for (const label of labels) {
     assert.ok(label.length > 0);
   }
@@ -73,6 +80,7 @@ test("every state has a label and a tone, and the two that read alike stay apart
   // not a run that broke.
   assert.notEqual(statusLabel("abandoned"), statusLabel("failed"));
   assert.equal(statusTone("active"), "live");
+  assert.equal(statusTone("quiet"), "warn");
   assert.equal(statusTone("ending"), "live");
   assert.equal(statusTone("ended"), "done");
   assert.equal(statusTone("abandoned"), "warn");
@@ -121,6 +129,40 @@ test("a duration is a measurement or it is absent", () => {
   assert.equal(durationOf(session({ started_at: "2026-08-23T11:00:00Z" }), now), null);
 });
 
+test("an open run that has delivered nothing for a day reads as quiet, not running", () => {
+  const heard = "2026-08-23T10:30:00Z";
+  const quietAt = Date.parse(heard) + QUIET_AFTER_MS;
+  const open = session({ last_observed_at: heard });
+
+  assert.equal(quietSince(open, quietAt - 1), null);
+  assert.equal(runStateOf(open, quietAt - 1), "active");
+  assert.equal(isIncomplete(open, quietAt - 1), false);
+  assert.equal(endLine(open, quietAt - 1), null);
+
+  assert.equal(quietSince(open, quietAt), Date.parse(heard));
+  assert.equal(runStateOf(open, quietAt), "quiet");
+  assert.equal(isIncomplete(open, quietAt), true);
+  assert.match(endLine(open, quietAt) ?? "", /^No events for 1d 0h, and nobody has ended this run/);
+  // The clock stops at the last delivery.
+  assert.equal(durationOf(open, quietAt + QUIET_AFTER_MS), "30m");
+
+  // A run that never delivered is measured from its start.
+  assert.equal(quietSince(session(), Date.parse("2026-08-24T10:00:00Z")), Date.parse("2026-08-23T10:00:00Z"));
+  // Only an open run can go quiet; a closing or closed one has its own state.
+  for (const status of ["ending", "ended", "abandoned", "failed"] as const) {
+    assert.equal(runStateOf(session({ status, last_observed_at: heard }), quietAt), status);
+  }
+  assert.equal(quietSince(session({ started_at: "not a date" }), quietAt), null);
+});
+
+test("only an open run accepts events, as the gateway decides it", () => {
+  assert.equal(acceptsEvents(session({ status: "active" })), true);
+  assert.equal(acceptsEvents(session({ status: "ending" })), true);
+  for (const status of ["ended", "abandoned", "failed"] as const) {
+    assert.equal(acceptsEvents(session({ status })), false, status);
+  }
+});
+
 test("the count summary leads with the busiest family", () => {
   assert.deepEqual(
     countSummary({ "adapter.warning": 1, "message.user": 10, "tool.invoked": 4 }),
@@ -163,32 +205,33 @@ test("the empty sentence refuses to claim nothing happened", () => {
 test("an incomplete run is told from a running one and from a finished one", () => {
   // The distinction the page turns on: `active` is not incomplete — it is
   // running, which reads differently and calls for nothing.
-  assert.equal(isIncomplete(session({ status: "active" })), false);
-  assert.equal(isIncomplete(session({ status: "ended" })), false);
-  assert.equal(isIncomplete(session({ status: "ending" })), true);
-  assert.equal(isIncomplete(session({ status: "abandoned" })), true);
-  assert.equal(isIncomplete(session({ status: "failed" })), true);
+  assert.equal(isIncomplete(session({ status: "active" }), SOON), false);
+  assert.equal(isIncomplete(session({ status: "ended" }), SOON), false);
+  assert.equal(isIncomplete(session({ status: "ending" }), SOON), true);
+  assert.equal(isIncomplete(session({ status: "abandoned" }), SOON), true);
+  assert.equal(isIncomplete(session({ status: "failed" }), SOON), true);
 });
 
 test("the end line names the reason when there is one, and says so when there is not", () => {
-  assert.equal(endLine(session({ status: "active" })), null);
-  assert.equal(endLine(session({ status: "ended" })), null);
+  assert.equal(endLine(session({ status: "active" }), SOON), null);
+  assert.equal(endLine(session({ status: "ended" }), SOON), null);
 
   const withReason = endLine(
     session({ status: "failed", ended_at: "2026-08-23T10:05:00Z", end_reason: "hook timed out" }),
+    SOON,
   );
   assert.ok(withReason?.includes("hook timed out"), withReason ?? "no line");
 
   // Without one it says nothing was recorded rather than inventing a cause:
   // that is a fact about the client, and a reader who sees it knows to go and
   // look at the adapter rather than at the run.
-  const without = endLine(session({ status: "failed", ended_at: "2026-08-23T10:05:00Z" }));
+  const without = endLine(session({ status: "failed", ended_at: "2026-08-23T10:05:00Z" }), SOON);
   assert.ok(without?.includes("No reason was recorded"), without ?? "no line");
 
   // `abandoned` and `failed` do not share a sentence, for `statusLabel`'s
   // reason one layer up.
   assert.notEqual(
-    endLine(session({ status: "abandoned", ended_at: "2026-08-23T10:05:00Z" })),
+    endLine(session({ status: "abandoned", ended_at: "2026-08-23T10:05:00Z" }), SOON),
     without,
   );
 });
