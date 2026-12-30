@@ -2225,9 +2225,7 @@ install_private_file() {
 
 # Flushes one file or directory of the named project file to stable storage.
 sync_path() {
-    run_bounded 30 "$node_runner" -e \
-        'const fs = require("node:fs"); const fd = fs.openSync(process.argv[1], "r"); fs.fsyncSync(fd); fs.closeSync(fd);' \
-        "$1" || {
+    run_bounded 30 "$node_runner" "$script_dir/sync-paths.mjs" "$1" || {
         echo "compose: project file $2 could not be synced" >&2
         exit 70
     }

@@ -27,6 +27,10 @@ command -v openssl >/dev/null 2>&1 || {
     echo "generate-secrets: openssl is required" >&2
     exit 69
 }
+command -v node >/dev/null 2>&1 || {
+    echo "generate-secrets: node is required" >&2
+    exit 69
+}
 
 runtime=${SYNVEDA_COMPOSE_RUNTIME:-development}
 case "$runtime" in
@@ -76,6 +80,41 @@ fi
 script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 compose_dir=$(dirname "$script_dir")
 repo_root=$(CDPATH= cd "$compose_dir/../.." && pwd -P)
+
+# Flushes the named paths to stable storage; exits 73 if any cannot be synced.
+sync_paths() {
+    "$script_dir/run-node-closed" "$script_dir/sync-paths.mjs" "$@" || {
+        echo "generate-secrets: generated secrets could not be synced" >&2
+        exit 73
+    }
+}
+
+nearest_existing_ancestor() {
+    ancestor=$(dirname "$1")
+    while [ ! -e "$ancestor" ] && [ ! -L "$ancestor" ]; do
+        ancestor=$(dirname "$ancestor")
+    done
+    printf '%s\n' "$ancestor"
+}
+
+# Syncs a marker if one is given, then a directory that mkdir -p created, each
+# directory it created on the way, and the ancestor that already existed. Until
+# the flush succeeds they stay in created_paths, which a failed run removes.
+sync_created_directories() {
+    created_directory=$1
+    existing_ancestor=$2
+    created_paths=${3:-}
+    while [ "$created_directory" != "$existing_ancestor" ]; do
+        created_paths="$created_paths $created_directory"
+        created_directory=$(dirname "$created_directory")
+    done
+    # Private paths hold no whitespace: absolute_private_path refuses it.
+    set -f
+    # shellcheck disable=SC2086
+    sync_paths $created_paths "$existing_ancestor"
+    set +f
+    created_paths=
+}
 
 absolute_private_path() {
     configured=$1
@@ -177,15 +216,19 @@ reject_directory_overlap "$authority_dir" "$gate_dir" \
 # shellcheck source=deploy/compose/scripts/project-lock.sh
 . "$script_dir/project-lock.sh"
 secret_stage=
-demo_stage=
-apalis_stage=
-apalis_extension_committed=false
-published_apalis_files=
-publishing_apalis_name=
-rollback_published_apalis() {
-    [ "$apalis_extension_committed" = false ] && [ -n "$apalis_stage" ] || return 0
-    for rollback_name in $published_apalis_files $publishing_apalis_name; do
-        rollback_source=$apalis_stage/$rollback_name
+# A marker and directories this run created, innermost first, until their flush
+# succeeds; a failed run removes them, so a rerun creates and flushes them again.
+created_paths=
+# The Apalis or demo extension staged in extension_stage. Until it is
+# committed, a failed run removes the files it linked into the secret directory.
+extension_label=
+extension_stage=
+extension_names=
+extension_committed=false
+rollback_published_extension() {
+    [ "$extension_committed" = false ] && [ -n "$extension_stage" ] || return 0
+    for rollback_name in $extension_names; do
+        rollback_source=$extension_stage/$rollback_name
         rollback_target=$secret_dir/$rollback_name
         if [ ! -e "$rollback_target" ] && [ ! -L "$rollback_target" ]; then
             continue
@@ -201,21 +244,29 @@ generate_secrets_cleanup() {
     cleanup_status=$?
     trap '' HUP INT TERM
     trap - EXIT
-    if ! rollback_published_apalis; then
+    if ! rollback_published_extension; then
+        echo "generate-secrets: $extension_label secret extension rollback failed" >&2
         cleanup_status=73
     fi
-    if [ -n "$demo_stage" ]; then
-        rm -f -- "$demo_stage/keycloak_demo_admin_password" \
-            "$demo_stage/keycloak_demo_approver_password" \
-            "$demo_stage/keycloak_demo_member_password" \
-            "$demo_stage/keycloak_demo_viewer_password" 2>/dev/null || true
-        rmdir -- "$demo_stage" 2>/dev/null || true
+    if [ -n "$extension_stage" ]; then
+        for staged_name in $extension_names; do
+            rm -f -- "$extension_stage/$staged_name" 2>/dev/null || true
+        done
+        rmdir -- "$extension_stage" 2>/dev/null || true
     fi
-    if [ -n "$apalis_stage" ]; then
-        rm -f -- "$apalis_stage/apalis_owner_password" \
-            "$apalis_stage/apalis_runtime_password" 2>/dev/null || true
-        rmdir -- "$apalis_stage" 2>/dev/null || true
-    fi
+    set -f
+    for created_path in $created_paths; do
+        if [ -d "$created_path" ] && [ ! -L "$created_path" ]; then
+            rmdir -- "$created_path"
+        else
+            rm -f -- "$created_path"
+        fi 2>/dev/null || {
+            echo "generate-secrets: created path $created_path could not be removed" >&2
+            cleanup_status=73
+            break
+        }
+    done
+    set +f
     if [ -n "$secret_stage" ]; then
         rmdir -- "$secret_stage/oidc-directory" 2>/dev/null || true
         for staged_name in ${files:-} .synveda-private-directory; do
@@ -326,6 +377,7 @@ ensure_private_directory() {
         require_marker "$directory"
         return
     fi
+    directory_ancestor=$(nearest_existing_ancestor "$directory")
     mkdir -p -m 700 "$directory" || {
         echo "generate-secrets: private directory could not be created" >&2
         exit 73
@@ -337,6 +389,7 @@ ensure_private_directory() {
     chmod 700 "$directory"
     printf '%s\n' "$marker_value" > "$directory/$marker_name"
     chmod 600 "$directory/$marker_name"
+    sync_created_directories "$directory" "$directory_ancestor" "$directory/$marker_name"
 }
 
 secret_parent=$(dirname "$secret_dir")
@@ -535,16 +588,67 @@ validate_complete_secret_set() {
     return 0
 }
 
+# Creates the stage for the Apalis or demo extension's files.
+stage_extension() {
+    extension_label=$1
+    extension_names=$2
+    extension_committed=false
+    extension_stage=$(mktemp -d "$secret_parent/.synveda-$3-secret-stage.XXXXXX") || {
+        echo "generate-secrets: $extension_label secret staging directory could not be created" >&2
+        exit 73
+    }
+    chmod 700 "$extension_stage"
+}
+
+# Flushes the staged extension files, links each into the secret directory,
+# flushes it and commits the extension, then removes the stage.
+publish_extension() {
+    sync_paths "$extension_stage"/*
+    for name in $extension_names; do
+        staged_extension=$extension_stage/$name
+        target_extension=$secret_dir/$name
+        staged_identity=$(identity_of "$staged_extension") || exit 73
+        ln "$staged_extension" "$target_extension" || {
+            echo "generate-secrets: $extension_label secret extension could not be installed" >&2
+            exit 73
+        }
+        [ ! -L "$target_extension" ] && [ -f "$target_extension" ] && \
+            [ "$(identity_of "$target_extension" 2>/dev/null || true)" = \
+                "$staged_identity" ] && \
+            [ "$(mode_of "$target_extension")" = 600 ] && \
+            [ "$(owner_of "$target_extension")" = "$(id -u)" ] || {
+            echo "generate-secrets: $extension_label secret extension changed during publication" >&2
+            exit 73
+        }
+    done
+    sync_paths "$secret_dir"
+    extension_committed=true
+    for name in $extension_names; do
+        rm -f -- "$extension_stage/$name" || {
+            echo "generate-secrets: $extension_label secret staging cleanup failed" >&2
+            exit 73
+        }
+        echo "generated $name"
+    done
+    rmdir -- "$extension_stage" || {
+        echo "generate-secrets: $extension_label secret staging cleanup failed" >&2
+        exit 73
+    }
+    extension_stage=
+}
+
 # Only mutate after every target, ancestor, existing secret set and overlap
 # check has passed. Existing state leaves need a project marker; their
 # metadata is validated, never silently repaired.
 if [ ! -e "$secret_parent" ]; then
+    secret_parent_ancestor=$(nearest_existing_ancestor "$secret_parent")
     mkdir -p -m 700 "$secret_parent" || {
         echo "generate-secrets: project runtime directory could not be created" >&2
         exit 73
     }
     chmod 700 "$secret_parent"
     validate_private_parent "$secret_parent"
+    sync_created_directories "$secret_parent" "$secret_parent_ancestor"
 fi
 ensure_private_directory "$authority_dir"
 ensure_private_directory "$gate_dir"
@@ -552,125 +656,47 @@ ensure_private_directory "$gate_dir"
 if [ "$existing_secret_set" = true ] && [ "$if_missing" -eq 1 ]; then
     require_unchanged_secret_set
     if [ "$apalis_extension_needed" = true ]; then
-        apalis_stage=$(mktemp -d "$secret_parent/.synveda-apalis-secret-stage.XXXXXX") || {
-            echo "generate-secrets: Apalis secret staging directory could not be created" >&2
-            exit 73
-        }
-        chmod 700 "$apalis_stage"
-        cleanup_apalis_stage() {
-            [ -n "$apalis_stage" ] || return 0
-            rm -f -- "$apalis_stage/apalis_owner_password" \
-                "$apalis_stage/apalis_runtime_password" 2>/dev/null || return 1
-            rmdir -- "$apalis_stage" 2>/dev/null
-        }
+        stage_extension Apalis "$apalis_files" apalis
         for name in $apalis_files; do
             while :; do
-                openssl rand -hex 32 > "$apalis_stage/$name"
-                chmod 600 "$apalis_stage/$name"
+                openssl rand -hex 32 > "$extension_stage/$name"
+                chmod 600 "$extension_stage/$name"
                 collision=false
                 for existing_name in $base_files $demo_files $apalis_files; do
                     [ "$existing_name" = "$name" ] && continue
                     existing_path=$secret_dir/$existing_name
-                    [ -f "$existing_path" ] || existing_path=$apalis_stage/$existing_name
+                    [ -f "$existing_path" ] || existing_path=$extension_stage/$existing_name
                     if [ -f "$existing_path" ] && \
-                        cmp -s -- "$apalis_stage/$name" "$existing_path"; then
+                        cmp -s -- "$extension_stage/$name" "$existing_path"; then
                         collision=true
                     fi
                 done
                 [ "$collision" = false ] && break
             done
         done
-        for name in $apalis_files; do
-            staged_apalis=$apalis_stage/$name
-            target_apalis=$secret_dir/$name
-            staged_apalis_identity=$(identity_of "$staged_apalis") || exit 73
-            publishing_apalis_name=$name
-            ln "$staged_apalis" "$target_apalis" || {
-                rollback_published_apalis || \
-                    echo "generate-secrets: Apalis secret extension rollback failed" >&2
-                echo "generate-secrets: Apalis secret extension could not be installed" >&2
-                exit 73
-            }
-            published_apalis_files="$published_apalis_files $name"
-            publishing_apalis_name=
-            [ ! -L "$target_apalis" ] && [ -f "$target_apalis" ] && \
-                [ "$(identity_of "$target_apalis" 2>/dev/null || true)" = \
-                    "$staged_apalis_identity" ] && \
-                [ "$(mode_of "$target_apalis")" = 600 ] && \
-                [ "$(owner_of "$target_apalis")" = "$(id -u)" ] || {
-                rollback_published_apalis || \
-                    echo "generate-secrets: Apalis secret extension rollback failed" >&2
-                echo "generate-secrets: Apalis secret extension changed during publication" >&2
-                exit 73
-            }
-        done
-        apalis_extension_committed=true
-        for name in $apalis_files; do
-            rm -f -- "$apalis_stage/$name" || {
-                echo "generate-secrets: Apalis secret staging cleanup failed" >&2
-                exit 73
-            }
-            echo "generated $name"
-        done
-        cleanup_apalis_stage
-        apalis_stage=
+        publish_extension
     fi
     if [ "$demo_extension_needed" = true ]; then
-        demo_stage=$(mktemp -d "$secret_parent/.synveda-demo-secret-stage.XXXXXX") || {
-            echo "generate-secrets: demo secret staging directory could not be created" >&2
-            exit 73
-        }
-        chmod 700 "$demo_stage"
-        cleanup_demo_stage() {
-            [ -n "$demo_stage" ] || return 0
-            rm -f -- "$demo_stage/keycloak_demo_admin_password" \
-                "$demo_stage/keycloak_demo_approver_password" \
-                "$demo_stage/keycloak_demo_member_password" \
-                "$demo_stage/keycloak_demo_viewer_password" 2>/dev/null || return 1
-            rmdir -- "$demo_stage" 2>/dev/null
-        }
+        stage_extension demo "$missing_demo_files" demo
         for name in $missing_demo_files; do
             while :; do
-                openssl rand -hex 32 > "$demo_stage/$name"
-                chmod 600 "$demo_stage/$name"
+                openssl rand -hex 32 > "$extension_stage/$name"
+                chmod 600 "$extension_stage/$name"
                 collision=false
                 for existing_name in keycloak_admin_password \
                     keycloak_convergence_admin_password $demo_files; do
                     [ "$existing_name" = "$name" ] && continue
                     existing_path=$secret_dir/$existing_name
-                    [ -f "$existing_path" ] || existing_path=$demo_stage/$existing_name
+                    [ -f "$existing_path" ] || existing_path=$extension_stage/$existing_name
                     if [ -f "$existing_path" ] && \
-                        cmp -s -- "$demo_stage/$name" "$existing_path"; then
+                        cmp -s -- "$extension_stage/$name" "$existing_path"; then
                         collision=true
                     fi
                 done
                 [ "$collision" = false ] && break
             done
         done
-        for name in $missing_demo_files; do
-            staged_demo=$demo_stage/$name
-            target_demo=$secret_dir/$name
-            staged_demo_identity=$(identity_of "$staged_demo") || exit 73
-            ln "$staged_demo" "$target_demo" || {
-                echo "generate-secrets: demo secret extension could not be installed" >&2
-                exit 73
-            }
-            [ ! -L "$target_demo" ] && [ -f "$target_demo" ] && \
-                [ "$(identity_of "$target_demo" 2>/dev/null || true)" = \
-                    "$staged_demo_identity" ] && \
-                [ "$(mode_of "$target_demo")" = 600 ] && \
-                [ "$(owner_of "$target_demo")" = "$(id -u)" ] || {
-                echo "generate-secrets: demo secret extension changed during publication" >&2
-                exit 73
-            }
-            rm -f -- "$staged_demo" || {
-                echo "generate-secrets: demo secret staging cleanup failed" >&2
-                exit 73
-            }
-            echo "generated $name"
-        done
-        cleanup_demo_stage
-        demo_stage=
+        publish_extension
     fi
     validate_complete_secret_set
     echo "existing secret set validated"
@@ -756,6 +782,7 @@ publish_secret_stage() {
     [ ! -e "$secret_stage" ] && [ ! -L "$secret_stage" ]
 }
 
+sync_paths "$secret_stage"/* "$secret_stage/$marker_name" "$secret_stage"
 if [ "$existing_secret_set" = true ]; then
     require_unchanged_secret_set
     secret_basename=${secret_dir##*/}
@@ -794,6 +821,7 @@ else
     }
 fi
 secret_stage=
+sync_paths "$secret_parent"
 validate_secret_inventory "$secret_dir"
 for name in $files; do
     echo "generated $name"

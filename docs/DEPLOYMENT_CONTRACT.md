@@ -239,8 +239,17 @@ S3-compatible and SMTP settings without changing public or domain contracts.
 ## Secret files
 
 generate-secrets.sh creates mode-0600 files and refuses overwrite unless the
-operator explicitly requests it. Direct secret environment variables are
-rejected by the selector.
+operator explicitly requests it. It flushes the files, and every directory it
+creates, to stable storage before publishing the set and again after. Once a
+run succeeds, a power loss cannot keep data that PostgreSQL wrapped under a KEK
+that never reached disk. A failed flush exits 73 and removes what the run had
+not committed: its stages, the files of an extension not yet committed, and
+directories it created whose flush had not succeeded. An extension or
+directory flushed earlier in the run stays. A fresh set already renamed into
+place also stays, with its durability unconfirmed, and a later `--if-missing`
+run accepts it without flushing again, because a flush retried after a
+failure proves nothing. Before the project first starts, remove that set and
+generate it again. Direct secret environment variables are rejected by the selector.
 
 Bundled mode uses these files under the selected secret directory:
 

@@ -139,6 +139,7 @@ for asset in \
   deploy/compose/scripts/manage-hosts-file.mjs \
   deploy/compose/scripts/recovery-set.mjs \
   deploy/compose/scripts/reset-runtime-state.mjs \
+  deploy/compose/scripts/sync-paths.mjs \
   deploy/compose/secrets.example/README.md; do
   copy_runtime_asset "$asset"
 done
