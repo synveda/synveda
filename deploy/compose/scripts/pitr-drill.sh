@@ -1,9 +1,10 @@
 #!/bin/sh
 # One isolated PITR restore drill. It restores a custody generation into
 # a disposable target project, then verifies the whole repository from that
-# target. It records result, restore duration, the backup it restored,
-# the verify's result and duration and generation age, then removes only that
-# exact target. Schedule it with the host's scheduler.
+# target, and each superseded repository path whose configuration it is given.
+# It records result, restore duration, the backup it restored, the verifies'
+# results and durations and generation age, then removes only that exact
+# target. Schedule it with the host's scheduler.
 set -eu
 umask 077
 
@@ -30,6 +31,8 @@ repository_ca=${SYNVEDA_PITR_DRILL_REPOSITORY_CA:-}
 recovery_target=${SYNVEDA_PITR_TARGET:-latest}
 custody_root=${SYNVEDA_RECOVERY_SECRETS_ROOT:-$compose_dir/backups/secrets/$source_project}
 keep_target=${SYNVEDA_PITR_DRILL_KEEP:-false}
+superseded_config_dir=${SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR:-}
+superseded_generations=
 
 [ -n "$source_project" ] && [ -n "$generation" ] || refuse "set SYNVEDA_RESTORE_SOURCE_PROJECT and SYNVEDA_CUSTODY_GENERATION"
 case "$suffix" in
@@ -47,6 +50,52 @@ case "$keep_target" in true|false) ;; *) refuse "SYNVEDA_PITR_DRILL_KEEP must be
 [ -f "$repository_config" ] && [ ! -L "$repository_config" ] || refuse "drill repository configuration is unavailable" 78
 binding=$custody_root/$generation/binding.json
 [ -f "$binding" ] && [ ! -L "$binding" ] || refuse "custody generation $generation has no binding record" 78
+# Each <generation>.conf is the configuration pitr-superseded/<generation>
+# keeps on the source; the generation's custody bundle must open it. The
+# record holds one entry per file, so their number stays inside the size
+# expiry reads.
+max_superseded_configs=64
+if [ -n "$superseded_config_dir" ]; then
+    # compose.sh accepts one spelling of each path.
+    while :; do
+        case "$superseded_config_dir" in
+            /*/) superseded_config_dir=${superseded_config_dir%/} ;;
+            *) break ;;
+        esac
+    done
+    case "$superseded_config_dir" in
+        /) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR path was refused" ;;
+        /*) ;;
+        *) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR must be absolute" ;;
+    esac
+    case "$superseded_config_dir" in
+        *//*|*/./*|*/../*|*/.|*/..|*[[:space:]]*) refuse "SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR path was refused" ;;
+    esac
+    [ -d "$superseded_config_dir" ] && [ ! -L "$superseded_config_dir" ] && \
+        [ "$(mode_of "$superseded_config_dir")" = 700 ] || \
+        refuse "superseded configuration directory must be an existing mode-0700 directory" 78
+    for superseded_config in "$superseded_config_dir"/* "$superseded_config_dir"/.[!.]* "$superseded_config_dir"/..?*; do
+        [ -e "$superseded_config" ] || [ -L "$superseded_config" ] || continue
+        superseded_name=${superseded_config##*/}
+        superseded_generation=${superseded_name%.conf}
+        # The generation grammar compose.sh and the drill record accept.
+        case "$superseded_name:$superseded_generation" in
+            *.conf:[a-z0-9]*) ;;
+            *) refuse "superseded configuration directory may hold only <generation>.conf files" 78 ;;
+        esac
+        case "$superseded_generation" in
+            *[!a-z0-9-]*|*-|*--*) refuse "superseded configuration directory may hold only <generation>.conf files" 78 ;;
+        esac
+        [ "${#superseded_generation}" -le 64 ] || \
+            refuse "superseded configuration directory may hold only <generation>.conf files" 78
+        [ -f "$superseded_config" ] && [ ! -L "$superseded_config" ] || \
+            refuse "superseded configuration $superseded_name is not a regular file" 78
+        superseded_generations="$superseded_generations $superseded_generation"
+    done
+    set -- $superseded_generations
+    [ "$#" -le "$max_superseded_configs" ] || \
+        refuse "superseded configuration directory holds more than $max_superseded_configs configurations" 78
+fi
 
 runtime=${SYNVEDA_COMPOSE_RUNTIME:-development}
 target_project=synveda-$runtime-$suffix
@@ -57,8 +106,11 @@ target_runtime=$compose_dir/runtime/$target_project
     refuse "drill target $target_project already holds a restore; choose a new suffix" 73
 
 # The target uses its own default project layout, never the source inputs.
+# Only the drill's own superseded verifies set the verify pair; inherited, it
+# would turn the full verify of the restored repository into another path's.
 unset SYNVEDA_SECRETS_DIR SYNVEDA_DATABASE_AUTHORITY_DIR SYNVEDA_KEYCLOAK_PUBLIC_GATE_DIR \
-    SYNVEDA_OIDC_ISSUERS_FILE SYNVEDA_CONFIRM_RESET
+    SYNVEDA_OIDC_ISSUERS_FILE SYNVEDA_CONFIRM_RESET \
+    SYNVEDA_PITR_VERIFY_GENERATION SYNVEDA_PITR_VERIFY_CONFIG_FILE
 SYNVEDA_COMPOSE_PROJECT_SUFFIX=$suffix
 SYNVEDA_COMPOSE_IPV4_POOL=$pool
 SYNVEDA_COMPOSE_PROFILES=demo,browser-acceptance
@@ -101,6 +153,32 @@ if [ "$status" -eq 0 ]; then
     repository_verify=passed
     [ "$status" -eq 0 ] || repository_verify=failed
 fi
+# Superseded paths are verified only after a passing restore and current
+# verify. A failure holds expiry on the source; the drill itself still passes.
+superseded_verify=
+superseded_failed=
+superseded_success_metrics=
+superseded_duration_metrics=
+if [ "$repository_verify" = passed ]; then
+    # Validated generation names hold no whitespace.
+    for superseded_generation in $superseded_generations; do
+        superseded_started=$(date -u '+%s')
+        if SYNVEDA_PITR_VERIFY_GENERATION=$superseded_generation \
+            SYNVEDA_PITR_VERIFY_CONFIG_FILE=$superseded_config_dir/$superseded_generation.conf \
+            "$lifecycle" pitr-verify; then
+            superseded_result=passed superseded_success=1
+        else
+            superseded_result=failed superseded_success=0
+            superseded_failed="$superseded_failed $superseded_generation"
+        fi
+        superseded_seconds=$(($(date -u '+%s') - superseded_started))
+        superseded_verify="$superseded_verify${superseded_verify:+,}{\"generation\":\"$superseded_generation\",\"result\":\"$superseded_result\",\"seconds\":$superseded_seconds}"
+        superseded_success_metrics="${superseded_success_metrics}synveda_pitr_drill_superseded_verify_success{generation=\"$superseded_generation\"} $superseded_success
+"
+        superseded_duration_metrics="${superseded_duration_metrics}synveda_pitr_drill_superseded_verify_duration_seconds{generation=\"$superseded_generation\"} $superseded_seconds
+"
+    done
+fi
 finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 # Expiry needs the restored backup's label.
 backup_label=$(sed -n 's/.*"backup_label":"\([0-9]\{8\}-[0-9]\{6\}F\)".*/\1/p' \
@@ -130,11 +208,11 @@ if [ -n "$created_at" ]; then
     generation_age=$(($(date -u '+%s') - $(date -u -d "$created_at" '+%s' 2>/dev/null || echo "$started")))
 fi
 record_temp=$(mktemp "$result_root/.pitr-drill-record.XXXXXX")
-printf '{"format":"synveda-pitr-drill-v3","source_project":"%s","generation":"%s","backup_label":%s,"target_project":"%s","recovery_target":"%s","started_at":"%s","finished_at":"%s","passed_at":%s,"duration_seconds":%s,"repository_verify":"%s","repository_verify_seconds":%s,"result":"%s","exit_status":%s,"cleanup_status":%s,"generation_created_at":"%s","generation_age_seconds":%s}\n' \
+printf '{"format":"synveda-pitr-drill-v4","source_project":"%s","generation":"%s","backup_label":%s,"target_project":"%s","recovery_target":"%s","started_at":"%s","finished_at":"%s","passed_at":%s,"duration_seconds":%s,"repository_verify":"%s","repository_verify_seconds":%s,"result":"%s","exit_status":%s,"cleanup_status":%s,"generation_created_at":"%s","generation_age_seconds":%s,"superseded_verify":[%s]}\n' \
     "$source_project" "$generation" "$backup_label_json" "$target_project" \
     "$recovery_target" "$started_at" "$finished_at" "$passed_at" "$duration" \
     "$repository_verify" "$verify_seconds" "$result" "$status" \
-    "$cleanup_status" "$created_at" "${generation_age:-null}" > "$record_temp"
+    "$cleanup_status" "$created_at" "${generation_age:-null}" "$superseded_verify" > "$record_temp"
 # Expiry reads every visible record, so a record appears only whole.
 mv -f "$record_temp" "$result_file"
 metrics=$result_root/pitr-drill.prom
@@ -157,6 +235,14 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
         echo "# TYPE synveda_pitr_drill_repository_verify_duration_seconds gauge"
         echo "synveda_pitr_drill_repository_verify_duration_seconds $verify_seconds"
     fi
+    if [ -n "$superseded_verify" ]; then
+        echo "# HELP synveda_pitr_drill_superseded_verify_success Whether the last drill's verify of each superseded repository path passed."
+        echo "# TYPE synveda_pitr_drill_superseded_verify_success gauge"
+        printf '%s' "$superseded_success_metrics"
+        echo "# HELP synveda_pitr_drill_superseded_verify_duration_seconds Wall time of the last drill's verify of each superseded repository path."
+        echo "# TYPE synveda_pitr_drill_superseded_verify_duration_seconds gauge"
+        printf '%s' "$superseded_duration_metrics"
+    fi
     echo "# HELP synveda_pitr_drill_generation_age_seconds Age of the custody generation the last drill restored."
     echo "# TYPE synveda_pitr_drill_generation_age_seconds gauge"
     echo "synveda_pitr_drill_generation_age_seconds ${generation_age:-0}"
@@ -173,6 +259,9 @@ metrics_temp=$(mktemp "$result_root/.pitr-drill.prom.XXXXXX")
 } > "$metrics_temp"
 mv -f "$metrics_temp" "$metrics"
 echo "pitr-drill: $result in ${duration}s for $source_project/$generation (backup ${backup_label:-none}, repository verify $repository_verify) into $target_project; record $result_file"
+if [ -n "$superseded_failed" ]; then
+    echo "pitr-drill: the verify of the superseded repository path of${superseded_failed} failed; expiry on the source waits for a drill that verifies every superseded path" >&2
+fi
 [ "$cleanup_status" -eq 0 ] || cat -- "$cleanup_log" >&2
 if [ "$target_removed" = false ]; then
     echo "pitr-drill: disposable target $target_project was not removed (status $cleanup_status); inspect it" >&2

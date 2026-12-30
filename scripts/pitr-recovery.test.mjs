@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -32,6 +33,7 @@ import {
   parseInfo,
   parseMetadata,
   plan,
+  readSupersededPaths,
   requireBinding,
   requireCeremonyResume,
   requireContiguous,
@@ -880,6 +882,7 @@ function drill(overrides = {}) {
     started_at: "2026-12-26T08:00:00Z", finished_at: "2026-12-26T08:20:00Z", passed_at: "2026-12-26T08:20:00Z",
     duration_seconds: 600, repository_verify: "passed", repository_verify_seconds: 300, result: "passed",
     exit_status: 0, cleanup_status: 0, generation_created_at: "2026-12-23T23:49:00Z", generation_age_seconds: 203_000,
+    superseded_verify: [],
     ...overrides,
   };
 }
@@ -898,7 +901,8 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
   const info = parseInfo(RETAINED_INFO);
   const now = "2026-12-27T08:00:00Z";
   const authorise = (records, extra = {}) => authorisingDrill({
-    records, project: PROJECT, info, now, repository: REPOSITORY, generations: [EARLIER_GEN, GEN_1], ...extra,
+    records, project: PROJECT, info, now, repository: REPOSITORY, generations: [EARLIER_GEN, GEN_1],
+    supersededPaths: [], ...extra,
   });
   const spent = { drill_target_project: "synveda-development-acceptance-drill-1", drill_finished_at: "2026-12-26T08:20:00Z", checked_at: "2026-12-26T09:00:00Z" };
   const older = drill({ target_project: "synveda-development-acceptance-drill-0", finished_at: "2026-12-19T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "skipped", repository_verify_seconds: null, backup_label: null });
@@ -934,6 +938,7 @@ test("expiry waits, with its own status, until a fresh drill pass names a curren
     ["other project", [drill({ source_project: "synveda-development-acceptance-other" })], /another project's record/],
     ["future", [drill({ finished_at: "2026-12-27T08:05:01Z", passed_at: "2026-12-27T08:05:01Z" })], /dated in the future/],
     ["retired format", [{ format: "synveda-pitr-drill-v2" }], /synveda-pitr-drill-v2 is retired or unknown/],
+    ["format before superseded verifies", [{ format: "synveda-pitr-drill-v3" }], /synveda-pitr-drill-v3 is retired or unknown/],
     ["malformed generation", [drill({ generation: "../gen-1" })], /drill record was refused/],
     ["same second", [drill(), drill({ target_project: "synveda-development-acceptance-drill-3" })], /same second/],
     ["pass without verify", [drill({ repository_verify: "skipped" })], /drill record was refused/],
@@ -1002,7 +1007,7 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
     const claim = () => spawnSync(process.execPath, [
       TOOL, "expiry-claim", "--info", join(work, "before"), "--drill-root", drills, "--claim", claimFile,
       "--config", join(work, "pgbackrest.conf"), "--ca", "false", "--custody-root", custody,
-      "--project", PROJECT, "--now", "2026-12-27T08:00:00Z",
+      "--superseded-root", join(work, "pitr-superseded"), "--project", PROJECT, "--now", "2026-12-27T08:00:00Z",
     ], { encoding: "utf8" });
     const claimed = claim();
     assert.equal(claimed.status, 0, claimed.stderr);
@@ -1041,6 +1046,134 @@ test("expiry-claim spends one drill pass and expiry-check reports what remains",
   }
 });
 
+const supersededVerify = (generation, result = "passed") => ({ generation, result, seconds: 12 });
+
+test("a drill record lists superseded path verifies only after a passing restore", () => {
+  const verified = drill({ superseded_verify: [supersededVerify("gen-0"), supersededVerify("gen-x", "failed")] });
+  assert.deepEqual(validateDrillRecord(verified), verified);
+  const { superseded_verify: _none, ...unlisted } = drill();
+  const failed = { finished_at: "2026-12-26T08:20:00Z", passed_at: null, result: "failed", exit_status: 78, repository_verify: "failed" };
+  for (const [label, record] of [
+    ["without the list", unlisted],
+    ["duplicate generation", drill({ superseded_verify: [supersededVerify("gen-0"), supersededVerify("gen-0")] })],
+    ["verify after a failed drill", drill({ ...failed, superseded_verify: [supersededVerify("gen-0")] })],
+    ["unknown result", drill({ superseded_verify: [supersededVerify("gen-0", "absent")] })],
+    ["extra key", drill({ superseded_verify: [{ ...supersededVerify("gen-0"), path: "/synveda" }] })],
+  ]) {
+    assert.throws(() => validateDrillRecord(record), Refused, label);
+  }
+});
+
+test("no path expires until the authorising drill verified every superseded path", () => {
+  const authorise = (records, supersededPaths) => authorisingDrill({
+    records, project: PROJECT, info: parseInfo(RETAINED_INFO), now: "2026-12-27T08:00:00Z", repository: REPOSITORY,
+    generations: [EARLIER_GEN, GEN_1], supersededPaths,
+  });
+  const earlier = [{ generation: "gen-0" }];
+  assert.equal(authorise([drill({ superseded_verify: [supersededVerify("gen-0")] })], earlier).target_project,
+    "synveda-development-acceptance-drill-1");
+  refusal(() => authorise([drill()], earlier), /did not verify the superseded repository path of gen-0 \(not presented\)/, 75);
+  refusal(() => authorise([drill({ superseded_verify: [supersededVerify("gen-0", "failed")] })], earlier),
+    /path of gen-0 \(failed\); expiry on every path waits/, 75);
+});
+
+/** A pitr-superseded root holding gen-0's path, which gen-1 succeeded. */
+function supersededRoot({ record = {}, config = CONFIG.replace("/synveda/source", EARLIER_STORAGE.path), extra } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "synveda-pitr-superseded-"));
+  chmodSync(root, 0o700);
+  const directory = join(root, "gen-0");
+  mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(join(directory, "path.json"), serialize({
+    format: SUPERSEDED_FORMAT, source_project: PROJECT, generation: "gen-0", successor_generation: "gen-1",
+    successor_ceremony_lsn: "0/3000100", marker_backup_label: B1.label, superseded_at: "2026-10-22T18:14:00Z",
+    successor_backup_label: "20261022-181600F", successor_backup_stopped_at: "2026-10-22T18:16:05Z",
+    removal_started_at: null, removed_at: null, ...record,
+  }), { mode: 0o600 });
+  writeFileSync(join(directory, "pgbackrest.conf"), config, { mode: 0o600 });
+  if (extra) writeFileSync(join(directory, extra), "", { mode: 0o600 });
+  return root;
+}
+
+test("superseded paths must name sealed generations and their own repository, apart from the installed one", () => {
+  const read = (root, overrides = {}) => readSupersededPaths({
+    root, project: PROJECT, generations: [EARLIER_GEN, GEN_1], repository: REPOSITORY, caPresent: false, ...overrides,
+  });
+  const roots = [];
+  const root = (options) => {
+    roots.push(supersededRoot(options));
+    return roots.at(-1);
+  };
+  try {
+    assert.deepEqual(read(join(tmpdir(), "synveda-pitr-superseded-absent")), []);
+    const [path] = read(root());
+    assert.deepEqual([path.generation, path.repository], ["gen-0", EARLIER_STORAGE]);
+    refusal(() => read(root(), { generations: [GEN_1] }), /names a custody generation the custody root lacks/, 78);
+    refusal(() => read(root(), { generations: [EARLIER_GEN] }), /custody root lacks/, 78);
+    refusal(() => read(root({ extra: "path.json.123.tmp" })), /holds unexpected files/);
+    refusal(() => read(root({ record: { source_project: "synveda-development-acceptance-other" } })), /superseded path gen-0 was refused/);
+    refusal(() => read(root({ config: CONFIG })), /names another repository than custody generation gen-0/);
+    refusal(() => read(root(), { repository: { ...REPOSITORY, path: "/synveda" } }), /overlaps the installed repository/);
+    const open = root();
+    chmodSync(join(open, "gen-0"), 0o755);
+    refusal(() => read(open), /superseded path gen-0 metadata was refused/);
+  } finally {
+    for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a superseded path configuration must name its generation's repository and open it with the escrowed passphrase", () => {
+  const opened = openedDirectory();
+  const custody = custodyRoot([GEN_1]);
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-generation-check-"));
+  const check = (config, generation = "gen-1") => {
+    writeFileSync(join(work, "pgbackrest.conf"), config);
+    return spawnSync(process.execPath, [
+      TOOL, "generation-repository-check", "--opened-dir", opened, "--custody-root", custody, "--project", PROJECT,
+      "--generation", generation, "--tenant-id", TENANT, "--config", join(work, "pgbackrest.conf"), "--ca", "false",
+    ], { encoding: "utf8" });
+  };
+  try {
+    const passed = check(CONFIG);
+    assert.equal(passed.status, 0, passed.stderr);
+    for (const [config, generation, pattern] of [
+      [CONFIG.replace(CIPHER, MOVED_CIPHER), "gen-1", /passphrase differs from the escrowed passphrase/],
+      [CONFIG.replace("/synveda/source", "/synveda/next"), "gen-1", /names a different repository than the custody set/],
+      [CONFIG, "gen-2", /names another generation/],
+    ]) {
+      const refused = check(config, generation);
+      assert.equal(refused.status, 78, refused.stderr);
+      assert.match(refused.stderr, pattern);
+      assert.doesNotMatch(refused.stderr, /private-key-sentinel|c{48}|d{48}/);
+    }
+  } finally {
+    for (const dir of [opened, custody, work]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("superseded-record rewrites its own path record on a rerun and refuses one another successor wrote", () => {
+  const custody = custodyRoot([GEN_1, GEN_2]);
+  const work = mkdtempSync(join(tmpdir(), "synveda-pitr-superseded-record-"));
+  writeFileSync(join(work, "ceremony.json"), serialize(ceremony()));
+  writeFileSync(join(work, "pgbackrest.conf"), CONFIG);
+  const record = () => spawnSync(process.execPath, [
+    TOOL, "superseded-record", "--record", join(work, "ceremony.json"), "--config", join(work, "pgbackrest.conf"),
+    "--ca", "false", "--custody-root", custody, "--project", PROJECT, "--marker-label", B4.label,
+    "--superseded-at", "2026-12-28T10:00:00Z", "--superseded-root", join(work, "pitr-superseded"),
+  ], { encoding: "utf8" });
+  const pathFile = join(work, "pitr-superseded", "gen-2", "path.json");
+  try {
+    for (const attempt of [record(), record()]) assert.equal(attempt.status, 0, attempt.stderr);
+    const written = JSON.parse(readFileSync(pathFile, "utf8"));
+    assert.deepEqual([written.generation, written.successor_generation], ["gen-2", "gen-3"]);
+    writeFileSync(pathFile, serialize({ ...written, successor_generation: "gen-7" }));
+    const refused = record();
+    assert.equal(refused.status, 73, refused.stderr);
+    assert.match(refused.stderr, /pitr-superseded\/gen-2 already records successor gen-7/);
+  } finally {
+    for (const dir of [custody, work]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** A copy of pitr-drill.sh beside a lifecycle stub that logs each action. */
 function drillHarness() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "synveda-pitr-drill-")));
@@ -1055,22 +1188,31 @@ function drillHarness() {
   stub("generate-secrets.sh", `${target}\nmkdir -p -m 700 "$runtime/secrets"`);
   stub("generate-issuer.sh", ":");
   stub("compose.sh", `${target}
-echo "$1" >> "$DRILL_CALLS"
+echo "$1\${SYNVEDA_PITR_VERIFY_GENERATION:+ $SYNVEDA_PITR_VERIFY_GENERATION \${SYNVEDA_PITR_VERIFY_CONFIG_FILE##*/}}" >> "$DRILL_CALLS"
+# compose.sh refuses any other spelling of an operator path.
+case "\${SYNVEDA_PITR_VERIFY_CONFIG_FILE:-}" in *//*) exit 64 ;; esac
 case "$1" in
   pitr-restore)
     [ "$DRILL_RESTORE_STATUS" = 0 ] || exit "$DRILL_RESTORE_STATUS"
     printf '{"backup_label":"20261022-181600F"}\\n' > "$runtime/pitr-restored.json"
     ;;
-  pitr-verify) exit "$DRILL_VERIFY_STATUS" ;;
+  pitr-verify)
+    if [ -n "\${SYNVEDA_PITR_VERIFY_GENERATION:-}" ]; then
+      case " \${DRILL_FAILED_SUPERSEDED:-} " in *" $SYNVEDA_PITR_VERIFY_GENERATION "*) exit 78 ;; esac
+      exit 0
+    fi
+    exit "$DRILL_VERIFY_STATUS"
+    ;;
 esac`);
   const results = join(root, "results");
   const custody = custodyRoot([GEN_1]);
   mkdirSync(results, { mode: 0o700 });
   chmodSync(results, 0o700);
   writeFileSync(join(root, "restore-pgbackrest.conf"), CONFIG);
-  const drillWith = (suffix, restoreStatus, verifyStatus) => spawnSync(join(scripts, "pitr-drill.sh"), [], {
+  const drillWith = (suffix, restoreStatus, verifyStatus, extra = {}) => spawnSync(join(scripts, "pitr-drill.sh"), [], {
     encoding: "utf8",
     env: {
+      ...extra,
       PATH: process.env.PATH,
       DRILL_CALLS: join(root, `${suffix}.calls`),
       DRILL_RESTORE_STATUS: String(restoreStatus),
@@ -1089,6 +1231,73 @@ esac`);
   return { root, custody, results, drillWith, record, calls };
 }
 
+test("a drill verifies each presented superseded path after a passing restore and records each result", () => {
+  const harness = drillHarness();
+  const configs = join(harness.root, "superseded");
+  mkdirSync(configs, { mode: 0o700 });
+  chmodSync(configs, 0o700);
+  for (const name of ["gen-0.conf", "gen-x.conf"]) writeFileSync(join(configs, name), CONFIG, { mode: 0o600 });
+  // A pair inherited from the operator's shell never reaches the full verify.
+  const superseded = {
+    SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR: configs, DRILL_FAILED_SUPERSEDED: "gen-x",
+    SYNVEDA_PITR_VERIFY_GENERATION: "gen-0", SYNVEDA_PITR_VERIFY_CONFIG_FILE: join(configs, "gen-0.conf"),
+  };
+  try {
+    const passed = harness.drillWith("acceptance-drill-s1", 0, 0, superseded);
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.match(passed.stderr, /superseded repository path of gen-x failed; expiry on the source waits/);
+    assert.deepEqual(harness.calls("acceptance-drill-s1"),
+      ["pitr-restore", "pitr-verify", "pitr-verify gen-0 gen-0.conf", "pitr-verify gen-x gen-x.conf", "down", "reset"]);
+    const record = validateDrillRecord(harness.record("acceptance-drill-s1"));
+    assert.deepEqual(
+      [record.format, record.result, record.superseded_verify.map(({ generation, result }) => `${generation}:${result}`)],
+      [DRILL_FORMAT, "passed", ["gen-0:passed", "gen-x:failed"]],
+    );
+    const metrics = readFileSync(join(harness.results, "pitr-drill.prom"), "utf8");
+    assert.match(metrics, /^synveda_pitr_drill_superseded_verify_success\{generation="gen-0"\} 1$/m);
+    assert.match(metrics, /^synveda_pitr_drill_superseded_verify_success\{generation="gen-x"\} 0$/m);
+    assert.match(metrics, /^synveda_pitr_drill_superseded_verify_duration_seconds\{generation="gen-x"\} \d+$/m);
+
+    // A trailing slash on the directory reaches compose.sh as one plain path.
+    const slashed = harness.drillWith("acceptance-drill-s3", 0, 0, {
+      ...superseded, SYNVEDA_PITR_DRILL_SUPERSEDED_CONFIG_DIR: `${configs}//`,
+    });
+    assert.equal(slashed.status, 0, slashed.stderr);
+    assert.deepEqual(harness.record("acceptance-drill-s3").superseded_verify.map(({ result }) => result), ["passed", "failed"]);
+
+    const unrestored = harness.drillWith("acceptance-drill-s2", 69, 0, superseded);
+    assert.equal(unrestored.status, 69, unrestored.stderr);
+    assert.deepEqual(harness.calls("acceptance-drill-s2"), ["pitr-restore", "down", "reset"]);
+    assert.deepEqual(harness.record("acceptance-drill-s2").superseded_verify, []);
+    assert.doesNotMatch(readFileSync(join(harness.results, "pitr-drill.prom"), "utf8"), /superseded/);
+
+    for (const [index, name] of ["notes.txt", "gen--x.conf", `${"g".repeat(65)}.conf`].entries()) {
+      writeFileSync(join(configs, name), "", { mode: 0o600 });
+      const refused = harness.drillWith(`acceptance-drill-r${index}`, 0, 0, superseded);
+      assert.equal(refused.status, 78, `${name}: ${refused.stderr}`);
+      assert.match(refused.stderr, /may hold only <generation>\.conf files/);
+      assert.equal(existsSync(join(harness.root, `acceptance-drill-r${index}.calls`)), false);
+      rmSync(join(configs, name));
+    }
+    // 64 configurations of 64-character names keep the record under expiry's 16 KiB read.
+    for (let index = 0; index < 63; index += 1) {
+      writeFileSync(join(configs, `${String(index).padStart(2, "0")}${"g".repeat(62)}.conf`), CONFIG, { mode: 0o600 });
+    }
+    rmSync(join(configs, "gen-x.conf"));
+    const most = harness.drillWith("acceptance-drill-m1", 0, 0, { ...superseded, DRILL_FAILED_SUPERSEDED: "" });
+    assert.equal(most.status, 0, most.stderr);
+    assert.equal(harness.record("acceptance-drill-m1").superseded_verify.length, 64);
+    assert.ok(statSync(join(harness.results, "gen-1-acceptance-drill-m1.json")).size < 16 * 1024);
+    writeFileSync(join(configs, "gen-x.conf"), CONFIG, { mode: 0o600 });
+    const tooMany = harness.drillWith("acceptance-drill-m2", 0, 0, superseded);
+    assert.equal(tooMany.status, 78, tooMany.stderr);
+    assert.match(tooMany.stderr, /holds more than 64 configurations/);
+    assert.equal(existsSync(join(harness.root, "acceptance-drill-m2.calls")), false);
+  } finally {
+    for (const dir of [harness.root, harness.custody]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a drill passes only when the restore and the untimed full verify pass, and its record authorises expiry", () => {
   const harness = drillHarness();
   const stanza = parseInfo(INFO);
@@ -1097,7 +1306,8 @@ test("a drill passes only when the restore and the untimed full verify pass, and
   const claim = () => spawnSync(process.execPath, [
     TOOL, "expiry-claim", "--info", join(harness.root, "info"), "--drill-root", harness.results,
     "--claim", join(harness.root, "pitr-expiry.json"), "--config", join(harness.root, "restore-pgbackrest.conf"),
-    "--ca", "false", "--custody-root", harness.custody, "--project", PROJECT, "--now", utcSecond(Date.now()),
+    "--ca", "false", "--custody-root", harness.custody, "--superseded-root", join(harness.root, "pitr-superseded"),
+    "--project", PROJECT, "--now", utcSecond(Date.now()),
   ], { encoding: "utf8" });
   try {
     const passed = harness.drillWith("acceptance-drill-t1", 0, 0);

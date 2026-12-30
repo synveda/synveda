@@ -779,12 +779,26 @@ pitr_target=
 custody_generation=
 custody_key_file=
 custodian=
+# A drill verifies a superseded repository path through the generation whose
+# custody bundle names it; without the pair, pitr-verify reads the installed path.
+pitr_verify_config_file=
+if [ "$action" = pitr-verify ] && \
+    [ -n "${SYNVEDA_PITR_VERIFY_GENERATION:-}${SYNVEDA_PITR_VERIFY_CONFIG_FILE:-}" ]; then
+    custody_generation=${SYNVEDA_PITR_VERIFY_GENERATION:-}
+    pitr_verify_config_file=${SYNVEDA_PITR_VERIFY_CONFIG_FILE:-}
+    [ -n "$pitr_verify_config_file" ] && valid_recovery_identifier "$custody_generation" || {
+        echo "compose: a superseded path verify sets SYNVEDA_PITR_VERIFY_GENERATION matching [a-z0-9][a-z0-9-]{0,63} and SYNVEDA_PITR_VERIFY_CONFIG_FILE together" >&2
+        exit 64
+    }
+fi
 if [ "$action" = pitr-seal ] || [ "$action" = pitr-backup ] || \
     [ "$action" = pitr-mark ] || [ "$action" = pitr-restore ] || \
-    [ "$action" = pitr-expire ]; then
+    [ "$action" = pitr-expire ] || [ -n "$pitr_verify_config_file" ]; then
     pitr_source_project=$project
     if [ "$action" = pitr-restore ]; then
         pitr_source_project=${SYNVEDA_RESTORE_SOURCE_PROJECT:-}
+    elif [ -n "$pitr_verify_config_file" ]; then
+        pitr_source_project=${SYNVEDA_RESTORE_SOURCE_PROJECT:-$project}
     fi
     case "$pitr_source_project" in
         synveda-development|synveda-reference|\
@@ -2049,6 +2063,18 @@ if [ "$action" = pitr-seal ] && \
     replacement_kms_key_ref_file=$operator_kek_ref_file
 fi
 
+# Resolves a pgbackrest.conf the operator holds outside the project runtime
+# and points the pitr-path one-shot at it.
+resolve_pitr_path_config() {
+    resolve_operator_file "$1" "$2" "$3 repository configuration"
+    paths_overlap "$operator_file" "$pitr_config_dir" && {
+        echo "compose: the $3 repository configuration must be held outside the project runtime" >&2
+        exit 78
+    }
+    require_private_file "$operator_file" "pgbackrest-$3-configuration"
+    export SYNVEDA_PITR_PATH_CONFIG_FILE=$operator_file
+}
+
 # A ceremony moves the repository only to a replacement configuration the
 # operator holds apart from the project.
 replacement_config_file=
@@ -2057,15 +2083,12 @@ if [ "$action" = pitr-seal ] && [ -n "${SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE:-}"
         echo "compose: SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE moves a PITR source's repository; set SYNVEDA_PITR_ENABLED=true" >&2
         exit 78
     }
-    resolve_operator_file "$SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE" SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE \
-        "replacement repository configuration"
+    resolve_pitr_path_config "$SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE" SYNVEDA_PITR_REPLACEMENT_CONFIG_FILE replacement
     replacement_config_file=$operator_file
-    paths_overlap "$replacement_config_file" "$pitr_config_dir" && {
-        echo "compose: the replacement repository configuration must be held outside the project runtime" >&2
-        exit 78
-    }
-    require_private_file "$replacement_config_file" pgbackrest-replacement-configuration
-    export SYNVEDA_PITR_PATH_CONFIG_FILE=$replacement_config_file
+fi
+if [ -n "$pitr_verify_config_file" ]; then
+    resolve_pitr_path_config "$pitr_verify_config_file" SYNVEDA_PITR_VERIFY_CONFIG_FILE superseded
+    pitr_verify_config_file=$operator_file
 fi
 
 tenant_archive_dir=
@@ -2903,7 +2926,7 @@ fi
 if [ "$action" = restore-smoke ]; then
     set -- "$@" -f "$compose_dir/compose.restore.yaml"
 fi
-if [ "$action" = pitr-seal ] || [ "$action" = pitr-restore ]; then
+if [ "$action" = pitr-seal ] || [ "$action" = pitr-restore ] || [ -n "$pitr_verify_config_file" ]; then
     set -- "$@" -f "$compose_dir/compose.recovery-custody.yaml"
 fi
 if [ "$action" = kek-rewrap ] || [ -n "$replacement_kms_key_file" ]; then
@@ -2915,7 +2938,7 @@ if [ "$action" = tenant ]; then
         set -- "$@" -f "$compose_dir/compose.tenant-archive.yaml"
     fi
 fi
-if [ -n "$replacement_config_file" ]; then
+if [ -n "$replacement_config_file" ] || [ -n "$pitr_verify_config_file" ]; then
     set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.yaml"
     if [ "$pitr_ca_enabled" = true ]; then
         set -- "$@" -f "$compose_dir/compose.postgres.pitr.path.ca.yaml"
@@ -3917,6 +3940,23 @@ snapshot_replacement_kek() {
     export SYNVEDA_KMS_REPLACEMENT_KEY_REF_FILE=$replacement_kms_key_ref_file
 }
 
+# The pitr-path one-shot reads one private, checked copy of a replacement or
+# superseded repository configuration. Sets pitr_path_config_file.
+stage_pitr_path_config() {
+    pitr_path_role=$2
+    pitr_stage "$pitr_path_role-config"
+    cp -- "$1" "$pitr_stage_path/pgbackrest.conf" && \
+        chmod 600 "$pitr_stage_path/pgbackrest.conf" || {
+        echo "compose: the $pitr_path_role repository configuration could not be staged" >&2
+        exit 70
+    }
+    pitr_path_config_file=$pitr_stage_path/pgbackrest.conf
+    require_private_file "$pitr_path_config_file" "staged-pgbackrest-$pitr_path_role-configuration"
+    run_bounded 30 "$node_runner" "$script_dir/check-pgbackrest-config.mjs" \
+        "$pitr_path_config_file" "$pitr_ca_enabled"
+    export SYNVEDA_PITR_PATH_CONFIG_FILE=$pitr_path_config_file
+}
+
 # The ceremony checks, records and installs one private copy of the
 # replacement repository configuration.
 snapshot_replacement_config() {
@@ -3924,20 +3964,11 @@ snapshot_replacement_config() {
         echo "compose: the replacement repository configuration must be held apart from the custody root" >&2
         exit 78
     }
-    pitr_stage replacement-config
-    cp -- "$replacement_config_file" "$pitr_stage_path/pgbackrest.conf" && \
-        chmod 600 "$pitr_stage_path/pgbackrest.conf" || {
-        echo "compose: the replacement repository configuration could not be staged" >&2
-        exit 70
-    }
-    replacement_config_file=$pitr_stage_path/pgbackrest.conf
-    require_private_file "$replacement_config_file" staged-pgbackrest-replacement-configuration
-    run_bounded 30 "$node_runner" "$script_dir/check-pgbackrest-config.mjs" \
-        "$replacement_config_file" "$pitr_ca_enabled"
+    stage_pitr_path_config "$replacement_config_file" replacement
+    replacement_config_file=$pitr_path_config_file
     if [ -e "$pitr_restored_marker" ] || [ -L "$pitr_restored_marker" ]; then
         guard_pitr_archive "$replacement_config_file"
     fi
-    export SYNVEDA_PITR_PATH_CONFIG_FILE=$replacement_config_file
 }
 
 # Ceremony planner steps, given the replacement KEK pair and repository
@@ -4086,19 +4117,50 @@ refuse_failed_pitr_verify() {
     }
 }
 
-# Every retained backup and the archive, verified; a restore verifies only its
-# own backup, so its time does not grow with retention.
-verify_pitr_repository() {
-    pitr_stage work
-    pitr_work_dir=$pitr_stage_path
-    require_staged_pitr_config "$@"
-    run_pitr_pgbackrest info "$@" > "$pitr_work_dir/info.json"
+# pgBackRest info or a verify of every backup through the pitr-path one-shot,
+# which reaches the repository its staged configuration names.
+run_pitr_path() {
+    case "$1" in
+        info) pitr_path_command=info pitr_path_bound=300 ;;
+        verify) pitr_path_command=verify-all pitr_path_bound=$lifecycle_timeout ;;
+    esac
+    shift
+    run_bounded "$pitr_path_bound" "$docker_bin" "$@" run --rm --no-deps -T pitr-path "$pitr_path_command"
+}
+
+# Every retained backup and the archive on the repository the runner reaches,
+# verified and counted; a restore verifies only its own backup, so its time
+# does not grow with retention.
+verify_whole_repository() {
+    pitr_runner=$1
+    shift
+    "$pitr_runner" info "$@" > "$pitr_work_dir/info.json"
     pitr_verify_status=0
-    run_pitr_pgbackrest verify "$@" > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
+    "$pitr_runner" verify "$@" > "$pitr_work_dir/verify.txt" || pitr_verify_status=$?
     refuse_failed_pitr_verify "$pitr_verify_status"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" repository-verify \
         --info "$pitr_work_dir/info.json" --verify "$pitr_work_dir/verify.txt"
     pitr_verified_count=$bounded_output
+}
+
+verify_pitr_repository() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    require_staged_pitr_config "$@"
+    verify_whole_repository run_pitr_pgbackrest "$@"
+}
+
+# A superseded path, verified once the generation's custody bundle proves the
+# staged configuration names its repository and opens it.
+verify_superseded_path() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    open_pitr_generation "$@"
+    run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" generation-repository-check \
+        --opened-dir "$pitr_opened_stage" --custody-root "$pitr_custody_root" \
+        --project "$pitr_source_project" --generation "$custody_generation" \
+        --tenant-id "$bootstrap_tenant_id" --config "$pitr_path_config_file" --ca "$pitr_ca_enabled"
+    verify_whole_repository run_pitr_path "$@"
 }
 
 # pgBackRest's own repository lock serializes expiry with backups, so a
@@ -4116,7 +4178,7 @@ expire_pitr_window() {
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" expiry-claim \
         --info "$pitr_work_dir/before.json" --drill-root "$pitr_drill_root" \
         --claim "$pitr_expiry_claim" --config "$pitr_config_file" --ca "$pitr_ca_enabled" \
-        --custody-root "$pitr_custody_root" --project "$project" \
+        --custody-root "$pitr_custody_root" --superseded-root "$pitr_superseded_root" --project "$project" \
         --now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     read -r pitr_drill_target pitr_drilled_label pitr_retention_options <<PLANNED
 $bounded_output
@@ -4165,9 +4227,8 @@ run_pitr_restore_planner() {
         --postgres-image "$postgres_image" --product-image "$product_image" "$@"
 }
 
-plan_pitr_restore() {
-    pitr_stage work
-    pitr_work_dir=$pitr_stage_path
+# Opens the custody generation into a private stage. Sets pitr_opened_stage.
+open_pitr_generation() {
     pitr_stage opened
     pitr_opened_stage=$pitr_stage_path
     require_private_directory "$pitr_custody_dir" pitr-custody-generation
@@ -4176,6 +4237,12 @@ plan_pitr_restore() {
     SYNVEDA_CUSTODY_OPENED_DIR=$pitr_opened_stage
     export SYNVEDA_CUSTODY_BUNDLE_DIR SYNVEDA_CUSTODY_OPENED_DIR
     run_bounded 120 "$docker_bin" "$@" run --rm --no-deps -T recovery-custody-open >/dev/null
+}
+
+plan_pitr_restore() {
+    pitr_stage work
+    pitr_work_dir=$pitr_stage_path
+    open_pitr_generation "$@"
     run_bounded 300 "$docker_bin" "$@" run --rm --no-deps -T pitr-repository info \
         > "$pitr_work_dir/info.json"
     capture_bounded_output 30 "$node_runner" "$script_dir/pitr-recovery.mjs" \
@@ -4460,8 +4527,7 @@ case "$action" in
             if [ -n "$replacement_config_file" ]; then
                 # A wrong credential or a used path is refused while the
                 # writers still run.
-                run_bounded 300 "$docker_bin" "$@" run --rm --no-deps -T pitr-path info \
-                    > "$pitr_work_dir/replacement-info.json"
+                run_pitr_path info "$@" > "$pitr_work_dir/replacement-info.json"
                 run_bounded 30 "$node_runner" "$script_dir/pitr-recovery.mjs" replacement-preflight \
                     --info "$pitr_work_dir/replacement-info.json"
             fi
@@ -4612,10 +4678,18 @@ case "$action" in
         [ "$tenant_status" -eq 0 ] || exit "$tenant_status"
         ;;
     pitr-verify)
+        # The one-shot mounts the run's private copy, never the operator's file.
+        [ -z "$pitr_verify_config_file" ] || stage_pitr_path_config "$pitr_verify_config_file" superseded
         prepare_asset_contract "$@"
         prove_assets_converged
-        verify_pitr_repository "$@"
-        echo "repository verify passed for $project: the archive and all $pitr_verified_count full backups are valid"
+        if [ -n "$pitr_verify_config_file" ]; then
+            verify_superseded_path "$@"
+            verified_repository="the superseded path of $pitr_source_project/$custody_generation"
+        else
+            verify_pitr_repository "$@"
+            verified_repository=$project
+        fi
+        echo "repository verify passed for $verified_repository: the archive and all $pitr_verified_count full backups are valid"
         ;;
     pitr-expire)
         prepare_asset_contract "$@"
