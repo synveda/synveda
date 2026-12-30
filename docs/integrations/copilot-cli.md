@@ -47,7 +47,9 @@ lists the `synveda` server. To undo both changes, run
   owns the task asks for Capture and ends the Session through the
   [SDKs](../../sdks/README.md) or the public API. The console shows a Session
   that has delivered nothing for a day as quiet, and anyone with
-  `session.write` at its scope can end it from its page.
+  `session.write` at its scope can end it from its page. Ending is final: if
+  the task resumes later, its new events are refused and stay in the local
+  spool.
 - **Opting out.** `SYNVEDA_DISABLED=1`, or `"disabled": true` in
   `.synveda/config.json`, turns the hooks off.
 - **Profiles.** If you sign in with `--profile NAME`, run `synveda setup` with
