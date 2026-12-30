@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use synveda_store::knowledge::{
@@ -144,6 +144,28 @@ async fn create_item(
         .expect("create Knowledge item")
 }
 
+fn root_filters(scope_id: ScopeId, at: DateTime<Utc>) -> knowledge_search::Filters {
+    knowledge_search::Filters {
+        scope_ids: vec![scope_id],
+        workspace_id: None,
+        project_id: None,
+        scope_id: None,
+        owner_principal_id: None,
+        knowledge_type: None,
+        origin: None,
+        lifecycle: None,
+        tag: None,
+        source_type: None,
+        updated_from: None,
+        updated_before: None,
+        stale: None,
+        at,
+        as_known_at: None,
+        include_history: false,
+        include_transitional: false,
+    }
+}
+
 #[test]
 fn current_search_heads_and_explicit_transaction_history_stay_distinct() {
     let Some(db) = db() else { return };
@@ -187,25 +209,7 @@ fn current_search_heads_and_explicit_transaction_history_stay_distinct() {
 
         // Hold valid time before the archive. Only an explicit transaction
         // cutoff may rewind its database-stamped lifecycle or aggregate head.
-        let mut filters = knowledge_search::Filters {
-            scope_ids: vec![root_scope_id],
-            workspace_id: None,
-            project_id: None,
-            scope_id: None,
-            owner_principal_id: None,
-            knowledge_type: None,
-            origin: None,
-            lifecycle: None,
-            tag: None,
-            source_type: None,
-            updated_from: None,
-            updated_before: None,
-            stale: None,
-            at: active.item.transaction_from,
-            as_known_at: None,
-            include_history: false,
-            include_transitional: false,
-        };
+        let mut filters = root_filters(root_scope_id, active.item.transaction_from);
         let mut tx = tenant_fixture::begin(&db.pool, tenant_id).await;
         for (cutoff, lifecycle, expected) in [
             (None, None, None),
@@ -263,6 +267,63 @@ fn current_search_heads_and_explicit_transaction_history_stay_distinct() {
             }
         }
         tx.commit().await.expect("commit selected-head reads");
+    });
+}
+
+#[test]
+fn flags_and_quoted_words_in_prose_keep_lexical_recall() {
+    let Some(db) = db() else { return };
+    db.rt.block_on(async {
+        let (tenant_id, root_scope_id) = new_tenant(&db.pool).await;
+        let source = manual_source(tenant_id, root_scope_id);
+        let mut tx = tenant_fixture::begin(&db.pool, tenant_id).await;
+        knowledge::create_source(&mut tx, &source)
+            .await
+            .expect("create source");
+        let mut crash_loop_items = HashSet::new();
+        for (title, body) in [
+            (
+                "Backend crash loop",
+                "The backend restarted in a crash loop after db-timeout fired.",
+            ),
+            (
+                "Raise the db-timeout",
+                "A short db-timeout caused the backend crash loop.",
+            ),
+            ("Crash loop runbook", "Check the backend pod logs first."),
+        ] {
+            let new_item = item(tenant_id, root_scope_id, KnowledgeType::Episode);
+            create_item(&mut tx, &new_item, &revision(title, body), source.id).await;
+            crash_loop_items.insert(new_item.id);
+        }
+        let unrelated = item(tenant_id, root_scope_id, KnowledgeType::Convention);
+        create_item(
+            &mut tx,
+            &unrelated,
+            &revision("Request correlation", "Propagate request correlation."),
+            source.id,
+        )
+        .await;
+        tx.commit().await.expect("commit Knowledge");
+
+        let filters = root_filters(root_scope_id, Utc::now());
+        let mut tx = tenant_fixture::begin(&db.pool, tenant_id).await;
+        for query in [
+            "What caused the backend crash loop?",
+            "What caused the backend crash loop with db-timeout?",
+            "What caused the backend crash loop with --db-timeout?",
+            "What caused the \"backend\" crash loop?",
+        ] {
+            let found =
+                knowledge_search::lexical_candidates(&mut tx, tenant_id, &filters, query, 10)
+                    .await
+                    .expect("search Knowledge lexically")
+                    .into_iter()
+                    .map(|candidate| candidate.item_id)
+                    .collect::<HashSet<_>>();
+            assert_eq!(found, crash_loop_items, "{query}");
+        }
+        tx.rollback().await.expect("finish lexical reads");
     });
 }
 
@@ -680,25 +741,7 @@ fn forced_rls_hides_every_knowledge_relation_from_another_tenant() {
         .expect("create hidden relation");
         tx.commit().await.expect("commit hidden fixture");
         let known_at = Utc::now();
-        let filters = knowledge_search::Filters {
-            scope_ids: vec![root_scope_id],
-            workspace_id: None,
-            project_id: None,
-            scope_id: None,
-            owner_principal_id: None,
-            knowledge_type: None,
-            origin: None,
-            lifecycle: None,
-            tag: None,
-            source_type: None,
-            updated_from: None,
-            updated_before: None,
-            stale: None,
-            at: known_at,
-            as_known_at: None,
-            include_history: false,
-            include_transitional: false,
-        };
+        let filters = root_filters(root_scope_id, known_at);
         let historical = knowledge_search::Filters {
             as_known_at: Some(known_at),
             include_history: true,
