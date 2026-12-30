@@ -596,9 +596,12 @@ Keycloak databases. The source lifecycle now has these pieces:
   one per superseded repository path the operator presents. It records
   each result, the restore's duration and generation age.
 - `pitr-expire` runs 14-day time retention only after a passing drill at most
-  eight days old that verified every superseded path, spends that pass, and
-  then requires the window's anchor, newer backups and contiguous WAL from
-  the oldest retained backup to the newest backup's stop WAL to remain.
+  eight days old that verified every superseded path it trims, spends that
+  pass, and then requires the window's anchor, newer backups and contiguous
+  WAL from the oldest retained backup to the newest backup's stop WAL to
+  remain. It trims each superseded path the same way, and removes them all
+  once the current path alone covers the window, confirming each removal
+  before its record becomes a tombstone.
 
 The work also fixed a latent `pgbackrest` role default in the existing backup.
 Deterministic Rust, store, planner and fake-Docker lifecycle tests pass, as

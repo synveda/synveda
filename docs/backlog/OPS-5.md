@@ -74,14 +74,11 @@ The drill cadence and custodian key rows above also changed on 2026-12-21.
 [ADR-0154 amendment 1](../adr/adr-0154-joint-pitr-recovery-and-kek-custody.md) records the mechanism.
 Custody generations, scheduled bound backups, restore under generations,
 the drill's full-repository `verify`, window expiry on the current
-repository path and the drill's verify of each superseded path are
-implemented in source (see Implemented, 2026-12-23, 2026-12-26 and
-2026-12-29). Still to do:
-- expiry and removal of a superseded repository path, which needs the
-  source to keep its passphrase until then (owner decision, 2026-12-26); a
-  production repository move waits for it (see Implemented, 2026-12-29,
-  superseded path verify);
-- a local object-lock rehearsal;
+repository path, the drill's verify of each superseded path, and the
+expiry and removal of superseded paths are implemented in source (see
+Implemented, 2026-12-23, 2026-12-26 and 2026-12-29). Still to do:
+- a local object-lock rehearsal, including what removal leaves on a locked
+  bucket;
 - sizing the full verify: it runs one pgBackRest process under the one-hour
   bound, and `--process-max` is not set, because a standalone verify on a
   source would share the live database's CPUs.
@@ -264,6 +261,79 @@ and full `verify`.
   `compose-up` converged. Drills passed with repository verify: gen-3 to
   `name:before-kek4` (277 s) and gen-4 at latest (278 s).
 
+### Implemented (2026-12-29, source): superseded path expiry and removal
+
+- Owner decisions (2026-12-29, set with the verify above): a path eligible
+  for removal needs no passing verify, and in a chain of moves a path is
+  removed only once the current path alone covers the window.
+- One rule decides both: once the current path holds a full backup, bound
+  to one of its generations, that ended before the window began, every
+  superseded path whose successor bound its first backup is removed in the
+  same run; until then each is trimmed by the same 14-day time retention,
+  and the verify hold applies to the paths being trimmed. One instant
+  decides the plan before any path's `info` is taken and again when the
+  claim is written.
+- Expiry claim `synveda-pitr-expiry-v2` lists each trimmed path's backups;
+  an unsettled trim latches the next run (78), like the current path's.
+  Removal progress lives in `path.json` instead: the guard records
+  `removal_started_at` after re-proving coverage on the current path's
+  state after its own expiry, and a removal that stops short exits 74 and
+  is finished by the next authorised run whatever the window. Trims run
+  before removals, so a removal that stops short never leaves a trim
+  unstarted. v1 claims are refused as retired.
+- A trimmed path's check requires its marked backup and WAL through the
+  archive's maximum before the trim, the WAL archived until the move.
+- The `pitr-path` wrapper gains `expire` (time retention only), `list` (the
+  root listing) and `remove` (`stop` with no repository option, then
+  `stanza-delete` against the one-shot's own empty data volume).
+- Removal is confirmed when `info` reports the stanza missing (1, or 3
+  where the store keeps directory markers) with no backup or archive, and
+  the root listing holds only zero-size keys ending in `/`. The planning
+  deviation that read code 3 as incomplete did not survive the probe: the
+  sandbox's S3 store never returns 1 after `stanza-delete`, and a
+  half-deleted stanza also reports 3, so the listing decides. `removed_at`
+  is written before the kept configuration is deleted, so a stop between the
+  two leaves a tombstone, which the next claim tidies.
+- The reader also refuses a superseded path whose storage overlaps any other
+  path's, since removal deletes the whole path; several generations on one
+  path, as a KEK-only seal leaves, are one storage.
+- Qualified live (sandbox, 2026-12-29, one-shot hardened as `pitr-path`):
+  `stop` refuses repository options (31); `stop` then `stanza-delete` exits 0
+  without a cluster, also on a stanza whose info files were already removed
+  and on a deleted path; afterwards `info` reports 3 and the listing holds
+  only directory markers.
+- Live (2026-12-29, a4seal, the sandbox's own clock): `pitr-expire` refused
+  the v1 claim the verify run left as retired (78, 5 s). Once it was removed,
+  the drill that verified both superseded paths authorised one expiry
+  (18 s) that trimmed the current path, then gen-4's path (13 full backups)
+  and gen-5's (2) through `pitr-path`, removing no backup because all lie
+  inside the window, and marked each checked in the v2 claim; the next run
+  waited for a new drill (75).
+- Live removal (2026-12-30, clock-advanced, not elapsed): a throwaway source
+  in a sandbox created with `--guest-clock off` sealed gen-1 on path a, then
+  moved to path b (gen-2) and path c (gen-3) at the real clock. With the
+  clock advanced 15 days, a gen-3 drill that presented no superseded path
+  passed in 304 s, and one `pitr-expire` (9 s) expired the current path's
+  older backup, then removed gen-1's path and gen-2's: the bucket kept only
+  directory markers under both, and each `path.json` became a tombstone. The
+  next run waited for a new drill (75) without starting a `pitr-path`
+  one-shot. In the long-lived sandbox the host's clock sync pulled an
+  advanced clock back within minutes; the first attempt, on a4seal, ended at
+  a drill record spanning the jump, which expiry refused (78) before any
+  path changed.
+- Probed at the real clock: the rebuilt image's `info`, `list` and `remove`
+  arms, run with the `pitr-path` entrypoint and hardening against a
+  throwaway stanza; `removal-check` refused their output before removal (74)
+  and accepted it after, leaving the tombstone.
+- Evidence: planner unit tests (record states, tombstones, overlap by
+  storage, the actions at the window's boundary second, chains, unclosed
+  records, removing paths, trims first, claim v2 and the latch, the bound
+  anchor on a trimmed path, the WAL tail, the removal guard and the removal
+  check matrix, the tombstone order) with each property's mutation failing a
+  test, and fake-Docker lifecycle tests (a trim after a move, in order after
+  the current path; a removal that stops short at 74, waits for the next
+  drill and completes to a tombstone; a removed path left alone).
+
 ### Implemented (2026-12-29, source): superseded path verify
 
 - Owner decisions (2026-12-29): expiry and removal of superseded paths land
@@ -280,7 +350,9 @@ and full `verify`.
   `pitr-path` one-shot runs `info` and a `verify` without `--set` (the new
   `verify-all` arm). Drill record `synveda-pitr-drill-v4` adds
   `superseded_verify`, and expiry refuses v3 records as retired. The textfile
-  gains per-generation success and duration gauges.
+  gains per-generation success and duration gauges. The drill drops
+  trailing slashes from the directory and refuses more than 64
+  configurations, so a record stays inside the 16 KiB expiry reads.
 - `pitr-expire` reads `pitr-superseded/` before any claim: each record must
   name a generation and successor the custody root holds (78), its stored
   configuration must name that generation's repository and not overlap the
