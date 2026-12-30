@@ -873,6 +873,11 @@ function requirePrivateNode(path, isDirectory, label) {
  * generation and successor. Until the path is removed, its stored
  * configuration names that generation's repository, apart from the installed
  * one and every other path's; a removed path keeps only its record.
+ *
+ * Every writer of these files and every caller holds the project lock, so a
+ * stage of either found here was abandoned by an interrupted write, before
+ * its rename, and the file beside it is intact: the stage is removed, so a
+ * removal or ceremony that stopped there resumes.
  */
 export function readSupersededPaths({ root, project, generations, repository, caPresent }) {
   if (!lstatSync(root, { throwIfNoEntry: false })) return [];
@@ -881,7 +886,7 @@ export function readSupersededPaths({ root, project, generations, repository, ca
   return readdirSync(root).sort().map((name) => {
     const directory = `${root}/${name}`;
     requirePrivateNode(directory, true, `superseded path ${name}`);
-    const leaves = readdirSync(directory).sort();
+    const leaves = withoutAbandonedStages(directory, name);
     if (!leaves.includes("path.json") || !leaves.every((leaf) => SUPERSEDED_LEAVES.includes(leaf))) {
       refuse(`superseded path ${name} holds unexpected files`);
     }
@@ -906,6 +911,18 @@ export function readSupersededPaths({ root, project, generations, repository, ca
     if (overlapped) refuse(`superseded path ${name} overlaps the repository of custody generation ${overlapped.header.generation}`);
     return { generation: name, record, state };
   });
+}
+
+function withoutAbandonedStages(directory, name) {
+  const leaves = readdirSync(directory).sort();
+  const staged = leaves.filter((leaf) =>
+    STAGE_SUFFIX.test(leaf) && SUPERSEDED_LEAVES.includes(leaf.replace(STAGE_SUFFIX, "")));
+  for (const leaf of staged) {
+    requirePrivateNode(`${directory}/${leaf}`, false, `superseded path ${name}`);
+    unlinkSync(`${directory}/${leaf}`);
+  }
+  if (staged.length > 0) fsyncDirectory(directory);
+  return leaves.filter((leaf) => !staged.includes(leaf));
 }
 
 /** One superseded path's record, which must belong to the project and name its directory. */
@@ -1434,8 +1451,12 @@ function fsyncDirectory(path) {
   closeSync(directory);
 }
 
+// A replacement is staged beside its target as <target>.<pid>.tmp.
+const stagedPath = (path) => `${path}.${process.pid}.tmp`;
+const STAGE_SUFFIX = /\.[0-9]+\.tmp$/;
+
 function writeDurable(path, text, { replace = false } = {}) {
-  const staged = replace ? `${path}.${process.pid}.tmp` : path;
+  const staged = replace ? stagedPath(path) : path;
   try {
     const file = openSync(staged, "wx", 0o600);
     writeFileSync(file, text);

@@ -532,13 +532,17 @@ case " $* " in
   *" -T pitr-path remove "*)
     fake_superseded_path || exit 64
     # stanza-delete leaves the path reporting missing stanza data; a stop
-    # part way leaves the same report over data files.
+    # part way leaves the same report over data files, which stay until a
+    # removal completes.
+    if [ "\${SYNVEDA_FAKE_PITR_REMOVE_PARTIAL:-0}" = 0 ]; then
+      : > "$SYNVEDA_FAKE_PITR_INFO.emptied"
+    fi
     printf '%s\n' '[{"archive":[],"backup":[],"cipher":"aes-256-cbc","db":[],"name":"synveda","repo":[{"cipher":"aes-256-cbc","key":1,"status":{"code":3,"message":"missing stanza data"}}],"status":{"code":3,"lock":{"backup":{"held":false},"restore":{"held":false}},"message":"missing stanza data"}}]' > "$SYNVEDA_FAKE_PITR_INFO"
     exit 0
     ;;
   *" -T pitr-path list "*)
     fake_superseded_path || exit 64
-    if [ "\${SYNVEDA_FAKE_PITR_REMOVE_PARTIAL:-0}" = 0 ]; then
+    if [ -e "$SYNVEDA_FAKE_PITR_INFO.emptied" ]; then
       printf '%s\n' '{".":{"type":"path"},"archive/synveda/17-1/0000000100000000/":{"type":"file","size":0,"time":1}}'
     else
       printf '%s\n' '{"archive/synveda/17-1/0000000100000000/000000010000000000000004-ab.gz":{"type":"file","size":16512,"time":1}}'
@@ -2221,8 +2225,10 @@ test("a superseded path is removed once the current path covers the window, and 
     const spent = run(state, "pitr-expire", expiry);
     assert.equal(spent.status, 75, spent.stderr);
     drillRecord("acceptance-drill-2", 1800);
+    writeFileSync(state.log, "");
     const removed = run(state, "pitr-expire", expiry);
     assert.equal(removed.status, 0, removed.stderr);
+    assertCallOrder(readFileSync(state.log, "utf8"), ["<pitr-path> <remove>", "<pitr-path> <list>"]);
     assert.match(removed.stdout, /remain with contiguous WAL; superseded path of gen-1 removed\n/);
     assert.deepEqual(readdirSync(supersededPath), ["path.json"]);
     assert.notEqual(record().removed_at, null);

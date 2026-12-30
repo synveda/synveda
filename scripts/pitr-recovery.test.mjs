@@ -1096,6 +1096,8 @@ const GEN_0_SUPERSEDED = {
   successor_backup_label: "20261022-181600F", successor_backup_stopped_at: "2026-10-22T18:16:05Z",
   removal_started_at: null, removed_at: null,
 };
+const REMOVAL_STARTED = { removal_started_at: "2027-01-11T08:00:00Z" };
+const REMOVED = { ...REMOVAL_STARTED, removed_at: "2027-01-11T08:05:00Z" };
 
 /** A pitr-superseded root holding gen-0's path, which gen-1 succeeded. */
 function supersededRoot({ record = {}, config = CONFIG.replace("/synveda/source", EARLIER_STORAGE.path), extra } = {}) {
@@ -1124,7 +1126,17 @@ test("superseded paths must name sealed generations and their own repository, ap
     assert.deepEqual([path.generation, path.state], ["gen-0", "live"]);
     refusal(() => read(root(), { generations: [GEN_1] }), /names a custody generation the custody root lacks/, 78);
     refusal(() => read(root(), { generations: [EARLIER_GEN] }), /custody root lacks/, 78);
-    refusal(() => read(root({ extra: "path.json.123.tmp" })), /holds unexpected files/);
+    refusal(() => read(root({ extra: "path.json.tmp" })), /holds unexpected files/);
+    refusal(() => read(root({ extra: "notes.123.tmp" })), /holds unexpected files/);
+    // A write stopped before its rename leaves its stage beside the intact file.
+    for (const stage of ["path.json.123.tmp", "pgbackrest.conf.456.tmp"]) {
+      const interrupted = root({ record: REMOVAL_STARTED, extra: stage });
+      assert.equal(read(interrupted)[0].state, "removing", stage);
+      assert.deepEqual(readdirSync(join(interrupted, "gen-0")).sort(), ["path.json", "pgbackrest.conf"], stage);
+    }
+    const exposed = root({ extra: "path.json.123.tmp" });
+    chmodSync(join(exposed, "gen-0", "path.json.123.tmp"), 0o644);
+    refusal(() => read(exposed), /superseded path gen-0 metadata was refused/);
     refusal(() => read(root({ record: { source_project: "synveda-development-acceptance-other" } })), /superseded path gen-0 was refused/);
     refusal(() => read(root({ config: CONFIG })), /names another repository than custody generation gen-0/);
     refusal(() => read(root(), { repository: { ...REPOSITORY, path: "/synveda" } }), /overlaps the installed repository/);
@@ -1189,8 +1201,6 @@ test("superseded-record rewrites its own path record on a rerun and refuses one 
   }
 });
 
-const REMOVAL_STARTED = { removal_started_at: "2027-01-11T08:00:00Z" };
-const REMOVED = { ...REMOVAL_STARTED, removed_at: "2027-01-11T08:05:00Z" };
 /** A generation sealed on gen-0's earlier path, which a KEK-only seal leaves beside it. */
 const EARLIER_KEK_GEN = generationOnPath({ name: "gen-00", ceremonyLsn: "0/0800100" }, EARLIER_STORAGE.path);
 /** A stanza whose backups all stopped `seconds` later, so a later instant still holds them inside the window. */
