@@ -502,11 +502,8 @@ async fn classify_write(
     let depth = knowledge_conflicts::MAX_CONFLICT_MEMBERS as i64 * 2;
     let mut candidates =
         knowledge_search::lexical_candidates(tx, tenant_id, &filters, &query, depth).await?;
-    // A negation or renamed term can make the web-search expression narrower
-    // than the actual shared subject. Complete the bounded pool with recent
-    // same-type/scope heads, then run the one deterministic classifier over
-    // both sources. This is still bounded and every row is independently
-    // authorised below.
+    // A renamed term can keep the shared subject out of the lexical pool, so
+    // recent same-type/scope heads complete it.
     let mut seen = candidates
         .iter()
         .map(|candidate| candidate.item_id)
