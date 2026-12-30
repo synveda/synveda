@@ -191,7 +191,7 @@ test("an active run reads as running, and is a link to its own address", async (
   assert.doesNotMatch(rendered, /No reason was recorded/);
 });
 
-test("an open run nobody has heard from for a day reads as quiet, and says why", async () => {
+test("an open run with no event for a day reads as quiet, and says why", async () => {
   const quiet = session({
     client_name: "copilot-cli",
     task_summary: "Fix the crash loop",
@@ -207,7 +207,7 @@ test("an open run nobody has heard from for a day reads as quiet, and says why",
   const listed = renderList(me());
   assert.match(listed, /Fix the crash loop quiet/);
   assert.doesNotMatch(listed, /Fix the crash loop running/);
-  assert.match(listed, / · 20m · /, "the clock stops at the last delivery");
+  assert.match(listed, / · 20m · /, "the clock stops at the newest event");
 
   const detail = renderDetail(me());
   assert.match(detail, /No events for \d+d \d+h, and nobody has ended this run/);

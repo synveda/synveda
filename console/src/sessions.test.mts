@@ -129,28 +129,28 @@ test("a duration is a measurement or it is absent", () => {
   assert.equal(durationOf(session({ started_at: "2026-08-23T11:00:00Z" }), now), null);
 });
 
-test("an open run that has delivered nothing for a day reads as quiet, not running", () => {
-  const heard = "2026-08-23T10:30:00Z";
-  const quietAt = Date.parse(heard) + QUIET_AFTER_MS;
-  const open = session({ last_observed_at: heard });
+test("an open run with no event for a day reads as quiet, not running", () => {
+  const newest = "2026-08-23T10:30:00Z";
+  const quietAt = Date.parse(newest) + QUIET_AFTER_MS;
+  const open = session({ last_observed_at: newest });
 
   assert.equal(quietSince(open, quietAt - 1), null);
   assert.equal(runStateOf(open, quietAt - 1), "active");
   assert.equal(isIncomplete(open, quietAt - 1), false);
   assert.equal(endLine(open, quietAt - 1), null);
 
-  assert.equal(quietSince(open, quietAt), Date.parse(heard));
+  assert.equal(quietSince(open, quietAt), Date.parse(newest));
   assert.equal(runStateOf(open, quietAt), "quiet");
   assert.equal(isIncomplete(open, quietAt), true);
   assert.match(endLine(open, quietAt) ?? "", /^No events for 1d 0h, and nobody has ended this run/);
-  // The clock stops at the last delivery.
+  // The clock stops at the newest event.
   assert.equal(durationOf(open, quietAt + QUIET_AFTER_MS), "30m");
 
-  // A run that never delivered is measured from its start.
+  // A run with no events is measured from its start.
   assert.equal(quietSince(session(), Date.parse("2026-08-24T10:00:00Z")), Date.parse("2026-08-23T10:00:00Z"));
   // Only an open run can go quiet; a closing or closed one has its own state.
   for (const status of ["ending", "ended", "abandoned", "failed"] as const) {
-    assert.equal(runStateOf(session({ status, last_observed_at: heard }), quietAt), status);
+    assert.equal(runStateOf(session({ status, last_observed_at: newest }), quietAt), status);
   }
   assert.equal(quietSince(session({ started_at: "not a date" }), quietAt), null);
 });

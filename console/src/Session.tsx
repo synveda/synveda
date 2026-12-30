@@ -198,9 +198,10 @@ function EndRun({ session, write }: { session: SessionView; write: Forecast }) {
     });
     setBusy(false);
     setConfirm(false);
-    if (answer.kind === "ok") {
-      // Not all of `sessions/`: re-reading an open payload writes a new
-      // diagnostics audit record.
+    // A conflict means the run is already closed: re-read it to show how it
+    // ended. Not all of `sessions/`: re-reading an open payload writes a new
+    // diagnostics audit record.
+    if (answer.kind === "ok" || answer.kind === "conflict") {
       invalidate(
         `sessions/one/${session.id}`,
         `sessions/timeline/${session.id}`,
@@ -208,13 +209,13 @@ function EndRun({ session, write }: { session: SessionView; write: Forecast }) {
         "context/sessions/",
         `capture/session/${session.id}/`,
       );
-    } else {
-      setError(
-        answer.kind === "unauthenticated"
-          ? "Your session expired before the run was ended."
-          : answer.message,
-      );
+      return;
     }
+    setError(
+      answer.kind === "unauthenticated"
+        ? "Your session expired before the run was ended."
+        : answer.message,
+    );
   };
 
   return (

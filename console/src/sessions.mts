@@ -19,7 +19,7 @@
 
 import type { RepositoryView, SessionView, TimelineEntry } from "./generated/api.js";
 
-/** A run's status, or `quiet` for an open run that has stopped delivering. */
+/** A run's status, or `quiet` for an open run with no recent event (see `QUIET_AFTER_MS`). */
 export type RunState = SessionView["status"] | "quiet";
 
 /**
@@ -64,16 +64,20 @@ export function statusTone(state: RunState): "live" | "done" | "warn" {
 }
 
 /**
- * How long an open run may deliver nothing before it reads as quiet. A day:
- * hooks that record locally deliver only at exit, so a long live run is silent too.
+ * How long after its newest event an open run reads as quiet. A day: hooks that
+ * record locally deliver only at exit, so a long live run shows no new event until then.
  */
 export const QUIET_AFTER_MS = 24 * 60 * 60 * 1000;
 
-/** When a quiet run last delivered anything, or `null` for any other run. */
+/**
+ * When a quiet run's newest event happened, or `null` for any other run. The
+ * event's own time, not `updated_at`: a backlog flushed late must not make a
+ * stopped run look live.
+ */
 export function quietSince(session: SessionView, now: number): number | null {
   if (session.status !== "active") return null;
-  const heard = Date.parse(session.last_observed_at ?? session.started_at);
-  return Number.isNaN(heard) || now - heard < QUIET_AFTER_MS ? null : heard;
+  const newest = Date.parse(session.last_observed_at ?? session.started_at);
+  return Number.isNaN(newest) || now - newest < QUIET_AFTER_MS ? null : newest;
 }
 
 /** A run's state as it reads at `now`. */
@@ -93,7 +97,7 @@ export function acceptsEvents(session: SessionView): boolean {
  * run from a complete one at a glance. `ending` is incomplete because the
  * adapter said it was flushing and never said it had; `abandoned` and
  * `failed` are the two ways a run stops without finishing, and a quiet run is
- * one nobody has closed. An `active` run that is still delivering is not
+ * one nobody has closed. An `active` run that is still recording events is not
  * incomplete — it is running, which is a different thing and reads as one.
  */
 export function isIncomplete(session: SessionView, now: number): boolean {
@@ -117,10 +121,10 @@ export function isIncomplete(session: SessionView, now: number): boolean {
  * run.
  */
 export function endLine(session: SessionView, now: number): string | null {
-  const heard = quietSince(session, now);
-  if (heard !== null) {
+  const newest = quietSince(session, now);
+  if (newest !== null) {
     return (
-      `No events for ${gapOf(now - heard)}, and nobody has ended this run. Clients that keep a ` +
+      `No events for ${gapOf(now - newest)}, and nobody has ended this run. Clients that keep a ` +
       "task open across exits, such as Copilot CLI and Codex, leave it open until someone ends it."
     );
   }
@@ -223,7 +227,7 @@ export function repositoryLine(
 
 /**
  * How long a run took, or how long it has been going. A quiet run's clock
- * stops at the last thing it delivered.
+ * stops at its newest event.
  *
  * `null` when the timestamps cannot be read: a duration nobody can compute
  * is not rendered as `0m`, which would be a measurement.
