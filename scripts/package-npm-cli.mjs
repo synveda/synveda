@@ -20,7 +20,9 @@ export function packNpmCli({ version, sourceCommit, checksums, output }) {
     const { private: _, ...manifest } = JSON.parse(readFileSync(join(stage, "package.json"), "utf8"));
     writeFileSync(join(stage, "package.json"), `${JSON.stringify({ ...manifest, version, gitHead: sourceCommit }, null, 2)}\n`);
     const packed = execFileSync("npm", ["pack", "--json", "--pack-destination", resolve(output)], { cwd: stage, encoding: "utf8" });
-    return join(resolve(output), JSON.parse(packed)[0].filename);
+    // npm 12 keys this by package name; earlier versions return an array.
+    const [{ filename }] = Object.values(JSON.parse(packed));
+    return join(resolve(output), filename);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

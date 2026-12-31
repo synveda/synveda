@@ -475,12 +475,16 @@ export function cliNpmReleaseWorkflowFindings(workflow, reviewedSha256 = cliNpmR
   for (const marker of ['test "$GITHUB_REF_NAME" = "v$version"', 'sh scripts/release-version.sh "$version"', 'test "$(git rev-parse HEAD)" = "$source_commit"'])
     require(choose.includes(marker), `CLI npm release identity check missing: ${marker}`);
   const verify = stepBlock(candidate, "Verify the published release's checksum inventory");
-  for (const marker of ["--signer-workflow synveda/synveda/.github/workflows/release.yml", '--source-ref "refs/tags/v$VERSION" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners'])
+  for (const marker of ["\n          gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \\\n",
+    "--signer-workflow synveda/synveda/.github/workflows/release.yml", '--source-ref "refs/tags/v$VERSION" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners'])
     require(verify.includes(marker), `CLI npm release publisher check missing: ${marker}`);
   require(candidate.indexOf(verify) < candidate.indexOf('node scripts/package-npm-cli.mjs "$VERSION" "$SOURCE_COMMIT" "$RUNNER_TEMP/release/SHA256SUMS"'),
     "the package is built from the verified checksum inventory");
   require(install.includes("runner: [macos-15, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]"),
     "every supported platform must install and run the package");
+  for (const line of ['npm install --global --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz"',
+    "synveda=$RUNNER_TEMP/prefix/bin/synveda", 'test "$("$synveda" --version)" = "synveda $VERSION"', 'test "$("$synveda" --version 2>&1)" = "synveda $VERSION"'])
+    require(install.includes(`\n          ${line}\n`), `the install job must run the package: ${line}`);
   require([install, publish].every((job) => job.includes('"$RUNNER_TEMP/npm-cli" "$RUNNER_TEMP/verified" .tgz')),
     "the install and publish jobs use only the package they verified");
   require(publish.includes("\n    needs: [candidate, install]\n") && publish.includes("\n    if: github.ref_type == 'tag'\n") &&

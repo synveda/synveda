@@ -300,6 +300,7 @@ if [ "$verify_publisher" = yes ]; then
   verifier_pid=$!
   # POSIX hosts do not share a timeout utility. Poll instead of cancelling a
   # background timer: a shell can lose a signal sent to a process it just forked.
+  # Waiting for each sleep also collects a finished verifier, so kill -0 then fails.
   seconds_left=120
   while kill -0 "$verifier_pid" 2>/dev/null; do
     # A failed timer also closes verification rather than leaving it unbounded.
