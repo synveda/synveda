@@ -1,0 +1,156 @@
+name: CLI npm release
+
+# Run at a published release tag to publish @synveda/cli for it. Run from any other ref to
+# build and test the package for the release named in `version`; that publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published release to rehearse with, such as 0.4.13 (ignored at a release tag)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Build the package from the published release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      archives: ${{ steps.pack.outputs.archives }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Choose the release and its source commit
+        id: release
+        env:
+          REHEARSAL_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=$REHEARSAL_VERSION
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          sh scripts/release-version.sh "$version"
+          source_commit=$(git rev-parse --verify "refs/tags/v$version^{commit}")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$(git rev-parse HEAD)" = "$source_commit"
+          fi
+          { echo "version=$version"; echo "source_commit=$source_commit"; } >> "$GITHUB_OUTPUT"
+      # Anonymous downloads fail while the GitHub release is still a draft.
+      - name: Verify the published release's checksum inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.release.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          for asset in SHA256SUMS SHA256SUMS.sigstore.json; do
+            curl -fsSL --proto '=https' --max-time 60 -o "$asset" \
+              "https://github.com/synveda/synveda/releases/download/v$VERSION/$asset"
+          done
+          gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+            --repo synveda/synveda --signer-workflow synveda/synveda/.github/workflows/release.yml \
+            --source-ref "refs/tags/v$VERSION" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
+      - name: Pack the npm package
+        id: pack
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.release.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/npm-cli"
+          node scripts/package-npm-cli.mjs "$VERSION" "$SOURCE_COMMIT" "$RUNNER_TEMP/release/SHA256SUMS" "$RUNNER_TEMP/npm-cli"
+          cd "$RUNNER_TEMP/npm-cli"
+          { echo "archives<<SUMS"; sha256sum -- *.tgz; echo SUMS; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/npm-cli
+          retention-days: 30
+          if-no-files-found: error
+
+  install:
+    name: Install and run / ${{ matrix.runner }}
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/npm-cli
+      - name: Install the package and run the released client through it
+        env:
+          ARCHIVES: ${{ needs.candidate.outputs.archives }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          SYNVEDA_HOME: ${{ runner.temp }}/synveda-home
+        run: |
+          set -euo pipefail
+          node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/npm-cli" "$RUNNER_TEMP/verified" .tgz
+          npm install --global --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz"
+          synveda=$RUNNER_TEMP/prefix/bin/synveda
+          test "$("$synveda" --version)" = "synveda $VERSION"
+          test "$("$synveda" --version 2>&1)" = "synveda $VERSION"
+
+  publish:
+    name: Publish to npm
+    needs: [candidate, install]
+    if: github.ref_type == 'tag'
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/npm-cli
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish the tested package
+        env:
+          ARCHIVES: ${{ needs.candidate.outputs.archives }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/npm-cli" "$RUNNER_TEMP/verified" .tgz
+          # Trusted publishing needs npm 11.5.1 or later.
+          printf '11.5.1\n%s\n' "$(npm --version)" | sort --version-sort --check=quiet
+          case "$VERSION" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish "$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz" --access public --tag "$dist_tag"

@@ -36,6 +36,7 @@ independent. Only CLI and Docker share reusable jobs between CI and Release.
 | Eval `eval`, `retrieval`, `security` | Scheduled deeper evaluation | Extended Tests (same `eval.yml`) | Same nightly deterministic, real TEI retrieval and 10,000-variant security gates |
 | Pages `build` ×2, `deploy` | Website | Pages unchanged | Native amd64/arm64 site/brand/docs checks; main-only deployment |
 | — | SDK publication | SDK release (`sdk-release.yml`) | Builds and tests the archives once and keeps the tested bytes; an `sdk-v*` tag publishes them to npm, then PyPI. See [Release a candidate](../sdks/MAINTAINING.md#release-a-candidate) |
+| — | CLI on npm | CLI npm release (`cli-npm-release.yml`) | Run by hand at a published release tag: packs `@synveda/cli` from the verified checksum inventory, installs and runs it on four native runners, then publishes it. See [Publish the CLI to npm](RELEASING.md#publish-the-cli-to-npm) |
 
 **Verified duplication removed:** chart lint/render ran in `layering` and both
 operations jobs; it now runs once in deployment Check. CI and Release now share

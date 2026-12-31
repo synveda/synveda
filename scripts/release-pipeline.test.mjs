@@ -19,8 +19,9 @@ import {
   workflowSources,
   releaseWorkflowFindings,
   ciWorkflowFindings,
-  sdkReleaseDigest,
+  cliNpmReleaseWorkflowFindings,
   sdkReleaseWorkflowFindings,
+  workflowDigest,
 } from "./check-workflows.mjs";
 import { validatedRun, requireResult } from "./require-release-ci.mjs";
 import { verifiedArchives } from "./verify-sdk-archives.mjs";
@@ -228,6 +229,15 @@ test("workflow refactor retains release, native platform and security boundaries
     assert.ok(ciWorkflowFindings(current.ci.replace(from, to)).length);
 });
 
+// Each weakening is refused even after it is reviewed and its digest pinned.
+function assertWeakeningsRefused(source, findingsOf, weakenings) {
+  for (const [from, to] of weakenings) {
+    const mutated = source.replace(from, to);
+    assert.notEqual(mutated, source, `mutation did not apply: ${from}`);
+    assert.ok(findingsOf(mutated, workflowDigest(mutated)).length, `not caught once pinned: ${from}`);
+  }
+}
+
 test("SDK release publishes only the tested archives, from tagged jobs", () => {
   const source = workflowSources()["sdk-release"];
   assert.deepEqual(sdkReleaseWorkflowFindings(source), []);
@@ -237,10 +247,9 @@ test("SDK release publishes only the tested archives, from tagged jobs", () => {
   assert.deepEqual(sdkReleaseWorkflowFindings(reworded), []);
   const retimed = source.replace("timeout-minutes: 30", "timeout-minutes: 40");
   assert.match(sdkReleaseWorkflowFindings(retimed).join("\n"), /differs from its reviewed text/);
-  assert.deepEqual(sdkReleaseWorkflowFindings(retimed, sdkReleaseDigest(retimed)), []);
-  // Each weakening is refused even after it is reviewed and its digest pinned.
+  assert.deepEqual(sdkReleaseWorkflowFindings(retimed, workflowDigest(retimed)), []);
   const download = "          name: sdk-archives\n          path: ${{ runner.temp }}/sdk-archives\n";
-  for (const [from, to] of [
+  assertWeakeningsRefused(source, sdkReleaseWorkflowFindings, [
     ['tags: ["sdk-v*"]', 'tags: ["v*"]'],
     ["  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"],
     ["  contents: read\n\nconcurrency", "  contents: write\n\nconcurrency"],
@@ -271,11 +280,35 @@ test("SDK release publishes only the tested archives, from tagged jobs", () => {
     ["          persist-credentials: false\n      - uses: actions/download-artifact", "          persist-credentials: false\n          ref: main\n      - uses: actions/download-artifact"],
     ["          packages-dir: dist/\n", "          packages-dir: dist/\n          attestations: false\n"],
     ['dist .tar.gz .whl', '"$RUNNER_TEMP/elsewhere" .tar.gz .whl'],
-  ]) {
-    const mutated = source.replace(from, to);
-    assert.notEqual(mutated, source, `mutation did not apply: ${from}`);
-    assert.ok(sdkReleaseWorkflowFindings(mutated, sdkReleaseDigest(mutated)).length, `not caught once pinned: ${from}`);
-  }
+  ]);
+});
+
+test("CLI npm release publishes only the installed package, from a release tag", () => {
+  const source = workflowSources()["cli-npm-release"];
+  assert.deepEqual(cliNpmReleaseWorkflowFindings(source), []);
+  assert.match(cliNpmReleaseWorkflowFindings(source.replace("timeout-minutes: 15", "timeout-minutes: 20")).join("\n"),
+    /differs from its reviewed text/);
+  assertWeakeningsRefused(source, cliNpmReleaseWorkflowFindings, [
+    ["concurrency:\n", "env:\n  BASE: x\n\nconcurrency:\n"],
+    ["  cancel-in-progress: false\n", "  cancel-in-progress: true\n"],
+    ["    timeout-minutes: 10\n", "    timeout-minutes: 10\n    if: always()\n"],
+    ["on:\n  workflow_dispatch:\n", "on:\n  pull_request:\n  workflow_dispatch:\n"],
+    ["  contents: read\n\nconcurrency", "  contents: write\n\nconcurrency"],
+    ["    needs: candidate\n", "    needs: candidate\n    if: false\n"],
+    ["    needs: [candidate, install]\n", "    needs: candidate\n"],
+    ["    if: github.ref_type == 'tag'\n", ""],
+    ["    environment: release\n", ""],
+    ["      version: ${{ steps.release.outputs.version }}\n", "      version: ${{ inputs.version }}\n"],
+    ["          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ secrets.NPM_TOKEN }}\n"],
+    ['            test "$(git rev-parse HEAD)" = "$source_commit"\n', "            true\n"],
+    [' --source-digest "$SOURCE_COMMIT"', ""],
+    [" --deny-self-hosted-runners", " || true"],
+    ["ubuntu-latest, ubuntu-24.04-arm]", "ubuntu-latest]"],
+    ["*-*) dist_tag=next ;;", "*-*) dist_tag=latest ;;"],
+    ["      - name: Publish the tested package\n", "      - name: Publish the tested package\n        if: always()\n"],
+    ['"$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz" --access', '"$RUNNER_TEMP/npm-cli/synveda-cli-$VERSION.tgz" --access'],
+    ["          name: npm-cli\n          path: ${{ runner.temp }}/npm-cli\n      - name", "          name: npm-cli\n          run-id: 1\n          path: ${{ runner.temp }}/npm-cli\n      - name"],
+  ]);
 });
 
 test("a publish job accepts exactly the archives the build job tested", (t) => {

@@ -46,6 +46,9 @@
 #                     verification also pins the release to that commit, and
 #                     a signed local asset directory is verified too. Local
 #                     assets without it are development candidates only.
+#   SYNVEDA_CHECKSUMS_FILE  optional path to the release's SHA256SUMS, already
+#                     verified by whoever supplies it, such as the npm package.
+#                     Without SYNVEDA_SOURCE_SHA the GitHub CLI is not needed.
 set -eu
 
 REPO="synveda/synveda"
@@ -250,8 +253,9 @@ case "$base" in
     ;;
   *) die "use an HTTPS release URL or an absolute local file:/// candidate directory" ;;
 esac
+CHECKSUMS_FILE="${SYNVEDA_CHECKSUMS_FILE:-}"
 verify_publisher=yes
-if [ "$local_candidate" = yes ] && [ -z "$SOURCE_SHA" ]; then
+if [ -z "$SOURCE_SHA" ] && { [ "$local_candidate" = yes ] || [ -n "$CHECKSUMS_FILE" ]; }; then
   verify_publisher=no
 fi
 if [ "$verify_publisher" = yes ]; then
@@ -282,7 +286,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-fetch "$base/SHA256SUMS" "$work/SHA256SUMS" 1048576 || die "release has no readable SHA256SUMS"
+if [ -n "$CHECKSUMS_FILE" ]; then
+  cp "$CHECKSUMS_FILE" "$work/SHA256SUMS" || die "SYNVEDA_CHECKSUMS_FILE is not a readable file"
+else
+  fetch "$base/SHA256SUMS" "$work/SHA256SUMS" 1048576 || die "release has no readable SHA256SUMS"
+fi
 [ "$(wc -c < "$work/SHA256SUMS")" -le 1048576 ] || die "checksum inventory exceeds its size bound"
 if [ "$verify_publisher" = yes ]; then
   fetch "$base/SHA256SUMS.sigstore.json" "$work/SHA256SUMS.sigstore.json" 4194304 || die "release has no readable publisher attestation"
@@ -315,6 +323,8 @@ if [ "$verify_publisher" = yes ]; then
   watchdog_pid=""
   [ "$verification_status" -eq 0 ] || die "release publisher verification failed or exceeded 120 seconds; installation stopped"
   say "Release publisher verified for $version${SOURCE_SHA:+ at $SOURCE_SHA}."
+elif [ -n "$CHECKSUMS_FILE" ]; then
+  say "Using the checksums in $CHECKSUMS_FILE."
 else
   say "Local development candidate: publisher identity was not verified; checksums validate local bytes only."
 fi

@@ -1,0 +1,21 @@
+{
+  "name": "@synveda/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Synveda command line: connect Claude Code, Codex CLI and GitHub Copilot CLI to shared, reviewed project memory.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://synveda.github.io/synveda/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/synveda/synveda.git",
+    "directory": "npm/cli"
+  },
+  "bugs": "https://github.com/synveda/synveda/issues",
+  "keywords": ["synveda", "ai-agents", "agent-memory", "claude-code", "codex", "copilot-cli", "mcp"],
+  "bin": { "synveda": "bin/synveda.mjs" },
+  "files": ["bin", "install.sh", "SHA256SUMS", "LICENSE", "NOTICE"],
+  "engines": { "node": ">=22" },
+  "os": ["darwin", "linux"],
+  "cpu": ["x64", "arm64"]
+}

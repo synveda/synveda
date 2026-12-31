@@ -3724,3 +3724,20 @@ Next steps:
 2. Run the Windows installer and browser sign-in on a Windows host.
 3. Rerun the published sample and the native Codex and Copilot adapter
    install on v0.4.13, and the three unfamiliar engineers' guide-only trials.
+
+### The CLI on npm (2026-12-31)
+
+`@synveda/cli` is in source, unpublished
+([ADR-0167](../adr/adr-0167-npm-package-installs-the-released-client.md)). A package built from the
+published v0.4.13 inventory installed and ran `synveda 0.4.13` on macOS arm64 and in a Debian 13
+arm64 container without the GitHub CLI.
+
+On Debian 12 the released client does not start: both v0.4.13 Linux CLI binaries need glibc 2.39,
+because they are built on Ubuntu 24.04. The shell installer has the same limit. Ubuntu 22.04 and
+RHEL 9 also ship an older glibc.
+
+Next steps:
+1. The owner publishes the npm placeholder and trusted publisher, then runs the workflow at the first
+   release tag that contains it. The steps are in
+   [Publish the CLI to npm](../RELEASING.md#publish-the-cli-to-npm).
+2. Build the Linux client against an older glibc.
