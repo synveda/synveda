@@ -111,9 +111,10 @@ synveda setup --project PROJECT_ID --observation on
 synveda adapter install --client claude-code
 ```
 
-For the local setup, the server is `http://localhost:8080`, or the port you chose. The first `setup` lists
-your projects; the second picks one and, with `--observation on`, records this
-repository's sessions. The other clients are `codex` and `copilot-cli`.
+For the local setup, the server is `http://localhost:8080`, or the port you chose.
+The first `setup` lists your projects; the second picks one and, with
+`--observation on`, records this repository's sessions. The other clients are `codex`
+and `copilot-cli`.
 
 The local setup answers only on its own machine. To reach a server from other
 machines, set up [HTTPS](deploy/compose/PREBUILT.md#use-existing-infrastructure).
