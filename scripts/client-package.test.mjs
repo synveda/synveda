@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -382,7 +383,7 @@ case "$1" in
   --version) printf 'synveda ${version}\\n' ;;
   echo) shift; printf '%s\\n' "$SYNVEDA_HOME" "$@" ;;
   exit) exit "$2" ;;
-  signal) kill -TERM $$ ;;
+  wait) echo ready; exec sleep 30 ;;
 esac
 `);
   f.seal({ source_sha: sourceCommit });
@@ -398,10 +399,10 @@ esac
     return spawnSync("script", recorder, { env: f.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   };
   const installedCommit = () => JSON.parse(readFileSync(join(f.home, "client/current/client.json"))).source_sha;
-  return { ...f, synveda, inTerminal, installedCommit };
+  return { ...f, launcher, synveda, inTerminal, installedCommit };
 }
 
-test("the npm package installs its exact client once and then behaves as the CLI", (t) => {
+test("the npm package installs its exact client once and then behaves as the CLI", async (t) => {
   const f = npmFixture(t);
   const manifest = JSON.parse(readFileSync(join(f.scratch, "package/package.json"), "utf8"));
   assert.equal(manifest.version, version);
@@ -412,7 +413,12 @@ test("the npm package installs its exact client once and then behaves as the CLI
   const second = f.synveda("exit", "7");
   assert.equal(second.status, 7);
   assert.equal(second.stderr, "");
-  assert.equal(f.synveda("signal").signal, "SIGTERM");
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    const waiting = spawn(f.launcher[0], [f.launcher[1], "wait"], { env: f.env, stdio: ["ignore", "pipe", "inherit"], timeout: 10_000, killSignal: "SIGKILL" });
+    await once(waiting.stdout, "data");
+    waiting.kill(signal);
+    assert.deepEqual(await once(waiting, "close"), [null, signal]);
+  }
 });
 
 test("the npm package switches an existing client from a terminal, never from a hook", (t) => {

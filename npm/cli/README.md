@@ -32,7 +32,13 @@ or later, such as Ubuntu 24.04 or Debian 13. On Windows, or without Node, use th
 [installer](https://github.com/synveda/synveda/blob/main/docs/AGENT_SETUP.md).
 
 To update, run `npm install -g @synveda/cli@latest && synveda --version` in a terminal. Until you
-run `synveda` in a terminal, your agents keep using the client that is already installed. Before you uninstall the package, disconnect each agent with
+run `synveda` in a terminal, your agents keep using the client that is already installed.
+
+If you installed Synveda with the shell installer before, `synveda` may still start that copy, which
+never updates itself from npm. After each `npm install`, run
+`"$(npm prefix -g)/bin/synveda" --version` once in a terminal to switch both to the new version.
+
+Before you uninstall the package, disconnect each agent with
 `synveda adapter uninstall --client NAME`. Uninstalling the package leaves the client in
 `~/.synveda`; the [setup guide](https://github.com/synveda/synveda/blob/main/docs/AGENT_SETUP.md#update-or-disconnect)
 says what is safe to delete there.

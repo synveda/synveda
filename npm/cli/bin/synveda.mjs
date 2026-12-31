@@ -56,9 +56,7 @@ function run() {
     stdio: "inherit",
     env: { ...process.env, SYNVEDA_HOME: home },
   });
-  // A terminal sends Ctrl-C to the CLI too; stay alive to report how it ended.
-  process.on("SIGINT", () => {});
-  for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => cli.kill(signal));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => cli.kill(signal));
   cli.on("error", fail);
   cli.on("exit", (code, signal) => {
     if (!signal) process.exit(code);
