@@ -18,9 +18,11 @@ Both SDKs are release candidates and cover 17 operations. The
 ## Install
 
 ```sh
-npm install @synveda/sdk@next        # Node 22 or later
-pip install "synveda-sdk>=0.1.0rc1"  # Python 3.11 or later
+npm install @synveda/sdk@next
+pip install "synveda-sdk>=0.1.0rc1"
 ```
+
+They need Node 22 or Python 3.11, or later.
 
 Each candidate is tested against one server release. For an older server, install the
 version listed under [Published candidates](#published-candidates).

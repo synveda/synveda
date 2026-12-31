@@ -11,10 +11,10 @@ Follow [Connect an AI coding agent](../AGENT_SETUP.md). The Claude Code step, ru
 at the root of your Git repository after `synveda setup`, is:
 
 ```sh
-synveda adapter install --client claude-code   # --dry-run to preview
+synveda adapter install --client claude-code
 ```
 
-This registers the Synveda plugin with Claude Code for this repository only. Start
+Add `--dry-run` to preview it. This registers the Synveda plugin with Claude Code for this repository only. Start
 a new session and accept the trust prompt. `claude plugin list` should show
 `synveda@synveda` as enabled.
 
@@ -66,7 +66,10 @@ and its design.
 ## Check what is waiting to be sent
 
 ```sh
-synveda session spool status                # what is held, and since when
-synveda session flush                       # send it now
-synveda session spool purge --acknowledged  # delete what the server already has
+synveda session spool status
+synveda session flush
+synveda session spool purge --acknowledged
 ```
+
+`status` shows what is held and since when, `flush` sends it now, and `purge` deletes
+what the server already has.

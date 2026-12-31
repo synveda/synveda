@@ -213,10 +213,10 @@ SCIM is separate from sign-in. Issue a token and give it to your directory
 provider, with the endpoint `https://YOUR_HOST/scim/v2`:
 
 ```sh
-synveda scim token issue --label directory   # printed once
+synveda scim token issue --label directory
 ```
 
-Synced users and groups get no access by themselves. An administrator creates a
+The token is printed once. Synced users and groups get no access by themselves. An administrator creates a
 directory access assignment through the [API](api/openapi.json). For Microsoft
 Entra ID, set the issuer's `external_id_claim` to `oid` so sign-in and SCIM agree
 on who someone is.
