@@ -74,7 +74,8 @@ safe to run again. It ends with `Fictional Northstar sample: learning_pending`.
    review. Note the change ID there.
 3. Run `./synveda-compose credential reviewer`. In a **private browser window**,
    sign in as `synveda-demo-member` and open
-   `http://localhost:8080/console/advanced/reviews/CHANGE_ID`. This account cannot
+   `http://localhost:8080/console/advanced/reviews/CHANGE_ID`, with your own port if
+   you changed it. This account cannot
    open the **Reviews** list, but the page itself works.
 4. Read the change, then select **Approve** and **Apply approved change**. The
    learning is now knowledge.
@@ -233,15 +234,18 @@ export SYNVEDA_AUTH_HOST=auth.example.com
 Set `SYNVEDA_COMPOSE_RUNTIME=reference` in every shell you use for this deployment.
 Without it, the launcher starts a separate local evaluation. Of the commands above,
 only `up`, `down`, `backup` and `reset` exist here. `backup` takes its name from
-`SYNVEDA_BACKUP_ID`, and `reset` prints the confirmation it needs. To restore, see
-[backup and restore](README.md#logical-backup-and-isolated-restore).
+`SYNVEDA_BACKUP_ID` and needs both bundled PostgreSQL and the bundled identity
+provider. `reset` needs bundled PostgreSQL, and prints the confirmation it wants. To
+restore, see [backup and restore](README.md#logical-backup-and-isolated-restore).
 
 Install your certificate files before `up`. The source guide has the details for
 [HTTPS](README.md#reference-https),
 [external PostgreSQL](README.md#external-postgresql) and
 [external OIDC](README.md#external-oidc). Where it says `make compose-ACTION`, run
-`./synveda-compose ACTION` instead. With external services you supply the files
-that `secrets` and `issuer` would create.
+`./synveda-compose ACTION` instead.
+
+With external PostgreSQL, skip `secrets`; with an external identity provider, skip
+`issuer`. Each refuses to run, and you supply the files it would create.
 
 | PostgreSQL | Identity | What you provide |
 |---|---|---|

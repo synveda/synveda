@@ -46,9 +46,9 @@ Open a new terminal and check:
 synveda --version
 ```
 
-Use the same version as your server. To install a specific version, end the command
-above with `| SYNVEDA_VERSION=0.4.13 sh`, or download `install.ps1` and run
-`./install.ps1 -Version 0.4.13`. To leave your PATH alone, set
+Use the same version as your server. To install a specific version, replace the final
+`sh` in the command above with `SYNVEDA_VERSION=0.4.13 sh`. On Windows, download
+`install.ps1` and run `./install.ps1 -Version 0.4.13`. To leave your PATH alone, set
 `SYNVEDA_NO_MODIFY_PATH=1` (Windows: `-NoModifyEnvironment`).
 
 On Windows, if PowerShell says running scripts is disabled, allow local scripts

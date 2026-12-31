@@ -58,6 +58,15 @@ synveda policy apply --tenant TENANT_ID --name PACK FILE
 synveda policy clear --tenant TENANT_ID --name PACK
 ```
 
+`apply` replaces the whole pack, not only its policy text. Pass its redaction,
+composition and Skill scan settings again as options, or they are cleared
+(`synveda policy apply --help` lists them). It has no option for a pack's own approval
+or Skill quality settings, so it always clears those. Note what the pack uses first.
+
+These commands, and the `tenant` commands [below](#keys-and-tenant-export), connect
+straight to the database. `synveda login` is not enough: set `DATABASE_URL_FILE` to a
+file that holds the deployment's database URL.
+
 Both are recorded as break-glass audit events. While a pack is broken, the gateway
 and worker report not ready for **every** tenant after 30 seconds, and recover on
 the next successful check. A storage failure is a separate `503`.
