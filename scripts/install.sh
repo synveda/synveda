@@ -271,15 +271,10 @@ fi
 
 work="$(mktemp -d)"
 verifier_pid=""
-watchdog_pid=""
 cleanup() {
   if [ -n "$verifier_pid" ]; then
     kill -KILL "$verifier_pid" 2>/dev/null || true
     wait "$verifier_pid" 2>/dev/null || true
-  fi
-  if [ -n "$watchdog_pid" ]; then
-    kill "$watchdog_pid" 2>/dev/null || true
-    wait "$watchdog_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
 }
@@ -303,24 +298,20 @@ if [ "$verify_publisher" = yes ]; then
     --cert-oidc-issuer https://token.actions.githubusercontent.com \
     --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners &
   verifier_pid=$!
-  # POSIX hosts do not share a timeout utility. Keep the timer's own child
-  # cancellable so successful verification does not leave a sleeping process.
-  (
-    timer_pid=""
-    trap 'if [ -n "$timer_pid" ]; then kill "$timer_pid" 2>/dev/null || true; wait "$timer_pid" 2>/dev/null || true; fi; exit' TERM INT
-    sleep 120 &
-    timer_pid=$!
+  # POSIX hosts do not share a timeout utility. Poll instead of cancelling a
+  # background timer: a shell can lose a signal sent to a process it just forked.
+  seconds_left=120
+  while kill -0 "$verifier_pid" 2>/dev/null; do
     # A failed timer also closes verification rather than leaving it unbounded.
-    wait "$timer_pid" || true
-    kill -KILL "$verifier_pid" 2>/dev/null || true
-  ) &
-  watchdog_pid=$!
+    if [ "$seconds_left" -eq 0 ] || ! sleep 1; then
+      kill -KILL "$verifier_pid" 2>/dev/null || true
+      break
+    fi
+    seconds_left=$((seconds_left - 1))
+  done
   verification_status=0
   wait "$verifier_pid" || verification_status=$?
   verifier_pid=""
-  kill "$watchdog_pid" 2>/dev/null || true
-  wait "$watchdog_pid" 2>/dev/null || true
-  watchdog_pid=""
   [ "$verification_status" -eq 0 ] || die "release publisher verification failed or exceeded 120 seconds; installation stopped"
   say "Release publisher verified for $version${SOURCE_SHA:+ at $SOURCE_SHA}."
 elif [ -n "$CHECKSUMS_FILE" ]; then
