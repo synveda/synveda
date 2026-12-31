@@ -93,6 +93,9 @@ On 2026-12-07, after v0.4.13 was published, tag `sdk-v0.1.0-rc.2` on its release
 [SDK maintainer guide](../../sdks/MAINTAINING.md#published-archives) lists its versions, run and archive
 digests.
 
+The [v0.4.14 preparation](OPS-12.md#v0414-release-preparation-2026-12-31) moves both packages to
+`0.1.0-rc.3` (Python `0.1.0rc3`), targeting API 0.4.14. Their operations and types are unchanged.
+
 Batch 3 is next. Outside the repository, the owner still needs to:
 
 - name the release owner and the account-recovery custodian;

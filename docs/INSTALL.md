@@ -3,7 +3,7 @@
 This guide covers day-to-day use: signing in, inviting people, reviewing
 learnings, and changing settings. It assumes a running server.
 
-<!-- installation-version: 0.4.13; publication: published -->
+<!-- installation-version: 0.4.14; publication: unreleased -->
 It describes **[v0.4.13](https://github.com/synveda/synveda/releases/tag/v0.4.13)**,
 the current release. This is an evaluation release and
 [not production-ready](PRODUCTION_READINESS.md).

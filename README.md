@@ -43,7 +43,7 @@ decisions. The Docker setup below calls no model, embedding or analytics service
 <a id="run-with-prebuilt-docker-images"></a>
 ## Try it locally
 
-<!-- installation-version: 0.4.13; publication: published -->
+<!-- installation-version: 0.4.14; publication: unreleased -->
 You need a Linux machine (AMD64 or ARM64) with a browser, Docker Engine 28+,
 Compose 2.33.1+ and about 6 GiB of memory for Docker. To verify the download you
 need the [GitHub CLI](https://cli.github.com/) 2.68 or later; the Ubuntu and Debian

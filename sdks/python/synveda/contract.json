@@ -1,7 +1,7 @@
 {
-  "sdk_version": "0.1.0rc2",
-  "api_version": "0.4.13",
-  "openapi_sha256": "f9b7dec0c3f5e90ab4bc0f8a9372fba17f762714e0909596a11b944eacd48e5e",
+  "sdk_version": "0.1.0rc3",
+  "api_version": "0.4.14",
+  "openapi_sha256": "7d5b95ee8aea2d1abc87ea56bb3597d8538a72a616cbb4503c89aba18e99e295",
   "operations": {
     "list_audit_events": {
       "path": "/v1/audit/events",
