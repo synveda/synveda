@@ -1,6 +1,6 @@
 # ADR-0155: One-step client installation and managed Codex/Copilot registration
 
-- **Status**: Accepted
+- **Status**: Accepted; ADR-0167 adds an npm package for the client
 - **Date**: 2026-10-23
 - **Feature(s)**: Consumer installation and harness setup
 - **Deciders**: Synveda maintainers

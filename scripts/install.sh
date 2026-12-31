@@ -46,6 +46,9 @@
 #                     verification also pins the release to that commit, and
 #                     a signed local asset directory is verified too. Local
 #                     assets without it are development candidates only.
+#   SYNVEDA_CHECKSUMS_FILE  optional path to the release's SHA256SUMS, already
+#                     verified by whoever supplies it, such as the npm package.
+#                     Without SYNVEDA_SOURCE_SHA the GitHub CLI is not needed.
 set -eu
 
 REPO="synveda/synveda"
@@ -250,8 +253,9 @@ case "$base" in
     ;;
   *) die "use an HTTPS release URL or an absolute local file:/// candidate directory" ;;
 esac
+CHECKSUMS_FILE="${SYNVEDA_CHECKSUMS_FILE:-}"
 verify_publisher=yes
-if [ "$local_candidate" = yes ] && [ -z "$SOURCE_SHA" ]; then
+if [ -z "$SOURCE_SHA" ] && { [ "$local_candidate" = yes ] || [ -n "$CHECKSUMS_FILE" ]; }; then
   verify_publisher=no
 fi
 if [ "$verify_publisher" = yes ]; then
@@ -267,22 +271,21 @@ fi
 
 work="$(mktemp -d)"
 verifier_pid=""
-watchdog_pid=""
 cleanup() {
   if [ -n "$verifier_pid" ]; then
     kill -KILL "$verifier_pid" 2>/dev/null || true
     wait "$verifier_pid" 2>/dev/null || true
-  fi
-  if [ -n "$watchdog_pid" ]; then
-    kill "$watchdog_pid" 2>/dev/null || true
-    wait "$watchdog_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-fetch "$base/SHA256SUMS" "$work/SHA256SUMS" 1048576 || die "release has no readable SHA256SUMS"
+if [ -n "$CHECKSUMS_FILE" ]; then
+  cp "$CHECKSUMS_FILE" "$work/SHA256SUMS" || die "SYNVEDA_CHECKSUMS_FILE is not a readable file"
+else
+  fetch "$base/SHA256SUMS" "$work/SHA256SUMS" 1048576 || die "release has no readable SHA256SUMS"
+fi
 [ "$(wc -c < "$work/SHA256SUMS")" -le 1048576 ] || die "checksum inventory exceeds its size bound"
 if [ "$verify_publisher" = yes ]; then
   fetch "$base/SHA256SUMS.sigstore.json" "$work/SHA256SUMS.sigstore.json" 4194304 || die "release has no readable publisher attestation"
@@ -295,26 +298,25 @@ if [ "$verify_publisher" = yes ]; then
     --cert-oidc-issuer https://token.actions.githubusercontent.com \
     --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners &
   verifier_pid=$!
-  # POSIX hosts do not share a timeout utility. Keep the timer's own child
-  # cancellable so successful verification does not leave a sleeping process.
-  (
-    timer_pid=""
-    trap 'if [ -n "$timer_pid" ]; then kill "$timer_pid" 2>/dev/null || true; wait "$timer_pid" 2>/dev/null || true; fi; exit' TERM INT
-    sleep 120 &
-    timer_pid=$!
+  # POSIX hosts do not share a timeout utility. Poll instead of cancelling a
+  # background timer: a shell can lose a signal sent to a process it just forked.
+  # Waiting for each sleep also collects a finished verifier, so kill -0 then fails.
+  seconds_left=120
+  while kill -0 "$verifier_pid" 2>/dev/null; do
     # A failed timer also closes verification rather than leaving it unbounded.
-    wait "$timer_pid" || true
-    kill -KILL "$verifier_pid" 2>/dev/null || true
-  ) &
-  watchdog_pid=$!
+    if [ "$seconds_left" -eq 0 ] || ! sleep 1; then
+      kill -KILL "$verifier_pid" 2>/dev/null || true
+      break
+    fi
+    seconds_left=$((seconds_left - 1))
+  done
   verification_status=0
   wait "$verifier_pid" || verification_status=$?
   verifier_pid=""
-  kill "$watchdog_pid" 2>/dev/null || true
-  wait "$watchdog_pid" 2>/dev/null || true
-  watchdog_pid=""
   [ "$verification_status" -eq 0 ] || die "release publisher verification failed or exceeded 120 seconds; installation stopped"
   say "Release publisher verified for $version${SOURCE_SHA:+ at $SOURCE_SHA}."
+elif [ -n "$CHECKSUMS_FILE" ]; then
+  say "Using the checksums in $CHECKSUMS_FILE."
 else
   say "Local development candidate: publisher identity was not verified; checksums validate local bytes only."
 fi

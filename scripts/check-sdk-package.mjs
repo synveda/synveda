@@ -32,7 +32,8 @@ try {
       symlinkSync(join(source, "node_modules", dependency), join(stage, "node_modules", dependency), "dir");
     }
     symlinkSync(join(source, "node_modules/typescript/bin/tsc"), join(stage, "node_modules/.bin/tsc"));
-    const [packed] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", stage], stage));
+    // npm 12 keys this by package name; earlier versions return an array.
+    const [packed] = Object.values(JSON.parse(run("npm", ["pack", "--json", "--pack-destination", stage], stage)));
     const files = new Set(packed.files.map((file) => file.path));
     for (const file of ["dist/client.mjs", "dist/client.d.mts", "dist/generated/api.d.ts", "dist/generated/contract.js", "README.md", "LICENSE", "NOTICE"]) {
       assert.ok(files.has(file), `archive is missing ${file}`);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { inventory, nodePath, sha256, targetName, validateClient } from "./clien
 import { installClient } from "./client-install.mjs";
 import { checkClientRelease } from "./check-client-release.mjs";
 import { clientNodeFixture } from "./fixtures/client-node.mjs";
+import { packNpmCli } from "./package-npm-cli.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const version = "0.4.0";
@@ -215,6 +217,25 @@ test("without a source commit the publisher, workflow and tag are still pinned",
   assert.match(result.stdout, /Release publisher verified for v0\.4\.0\./);
 });
 
+test("supplied checksums replace the download and the verifier, never the digest check", (t) => {
+  const f = signedShellFixture(t);
+  const supplied = join(f.scratch, "SHA256SUMS");
+  const listed = readFileSync(join(f.assets, "SHA256SUMS"), "utf8");
+  Object.assign(f.env, { SYNVEDA_SOURCE_SHA: "", SYNVEDA_CHECKSUMS_FILE: supplied });
+  assert.match(f.run().stderr, /SYNVEDA_CHECKSUMS_FILE is not a readable file/);
+  writeFileSync(supplied, `${"0".repeat(64)}  ${f.name}\n`);
+  assert.match(f.run().stderr, /failed its checksum/);
+  assert.equal(existsSync(f.home), false);
+  writeFileSync(supplied, listed);
+  assert.equal(f.run().status, 0);
+  assert.deepEqual(readFileSync(f.downloads, "utf8").trim().split("\n"), [f.name, f.name]);
+  assert.equal(existsSync(f.verification), false);
+  // A requested source commit still has the publisher's signature checked.
+  f.env.SYNVEDA_SOURCE_SHA = "1".repeat(40);
+  f.env.FAKE_VERIFICATION_STATUS = "1";
+  assert.match(f.run().stderr, /release publisher verification failed/);
+});
+
 test("client install adds the launcher directory to the shell profile once", (t) => {
   const f = shellFixture(t);
   delete f.env.SYNVEDA_NO_MODIFY_PATH;
@@ -353,6 +374,76 @@ test("shell rejects traversal, foreign roots and duplicate tar entries before ex
     assert.match(result.stderr, /unsafe client archive path inventory|invalid client archive/);
     assert.equal(existsSync(f.home), false);
   }
+});
+
+function npmFixture(t, sourceCommit = "1".repeat(40)) {
+  const f = shellFixture(t);
+  f.write("bin/synveda", `#!/bin/sh
+case "$1" in
+  --version) printf 'synveda ${version}\\n' ;;
+  echo) shift; printf '%s\\n' "$SYNVEDA_HOME" "$@" ;;
+  exit) exit "$2" ;;
+  wait) echo ready; exec sleep 30 ;;
+esac
+`);
+  f.seal({ source_sha: sourceCommit });
+  f.pack();
+  const archive = packNpmCli({ version, sourceCommit, checksums: join(f.assets, "SHA256SUMS"), output: f.scratch });
+  execFileSync("tar", ["-xzf", archive, "-C", f.scratch]);
+  for (const name of ["SYNVEDA_BIN", "SYNVEDA_VERSION", "SYNVEDA_INSTALL_MODE"]) delete f.env[name];
+  const launcher = [process.execPath, join(f.scratch, "package/bin/synveda.mjs")];
+  const synveda = (...args) => spawnSync(launcher[0], [launcher[1], ...args], { env: f.env, encoding: "utf8" });
+  const inTerminal = (...args) => {
+    const command = [...launcher, ...args];
+    const recorder = process.platform === "darwin" ? ["-q", "/dev/null", ...command] : ["-qec", command.map(quote).join(" "), "/dev/null"];
+    return spawnSync("script", recorder, { env: f.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  };
+  const installedCommit = () => JSON.parse(readFileSync(join(f.home, "client/current/client.json"))).source_sha;
+  return { ...f, launcher, synveda, inTerminal, installedCommit };
+}
+
+test("the npm package installs its exact client once and then behaves as the CLI", async (t) => {
+  const f = npmFixture(t);
+  const manifest = JSON.parse(readFileSync(join(f.scratch, "package/package.json"), "utf8"));
+  assert.equal(manifest.version, version);
+  assert.equal("private" in manifest || "scripts" in manifest, false);
+  const first = f.synveda("echo", "two words", "--flag");
+  assert.equal(first.stdout, `${f.home}\ntwo words\n--flag\n`, first.stderr);
+  assert.match(first.stderr, /Installing Synveda 0\.4\.0/);
+  const second = f.synveda("exit", "7");
+  assert.equal(second.status, 7);
+  assert.equal(second.stderr, "");
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    const waiting = spawn(f.launcher[0], [f.launcher[1], "wait"], { env: f.env, stdio: ["ignore", "pipe", "inherit"], timeout: 10_000, killSignal: "SIGKILL" });
+    await once(waiting.stdout, "data");
+    waiting.kill(signal);
+    assert.deepEqual(await once(waiting, "close"), [null, signal]);
+  }
+});
+
+test("the npm package switches an existing client from a terminal, never from a hook", (t) => {
+  const f = npmFixture(t, "3".repeat(40));
+  const bin = join(f.scratch, "elsewhere");
+  f.seal({ source_sha: "1".repeat(40) });
+  installClient(f.source, f.home, bin);
+  const hook = f.synveda("--version");
+  assert.equal(hook.stdout, `synveda ${version}\n`);
+  assert.match(hook.stderr, /run synveda in a terminal to switch/);
+  assert.equal(f.installedCommit(), "1".repeat(40));
+  const switched = f.inTerminal("--version");
+  assert.match(switched.stdout, /Installing Synveda/, switched.stderr);
+  assert.equal(f.installedCommit(), "3".repeat(40));
+  assert.equal(JSON.parse(readFileSync(join(f.home, "client/install.json"))).bin, bin);
+});
+
+test("the npm package refuses a client archive that differs from its checksums", (t) => {
+  const f = npmFixture(t);
+  writeFileSync(join(f.assets, f.name), "changed after publication");
+  const refused = f.synveda("--version");
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /installation failed[^]*failed its checksum/);
+  assert.equal(existsSync(f.home), false);
 });
 
 test("native runtime pins cover four Unix and two Windows candidates with immutable checksums", () => {

@@ -10,7 +10,7 @@ const read = (path) =>
   readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 export const workflowSources = () =>
   Object.fromEntries(
-    ["ci", "cli", "docker", "release", "sdk-release"].map((name) => [
+    ["ci", "cli", "docker", "release", "sdk-release", "cli-npm-release"].map((name) => [
       name,
       read(`.github/workflows/${name}.yml`),
     ]),
@@ -390,38 +390,52 @@ export function releaseWorkflowFindings(source, shared = workflowSources()) {
 // The reviewed text of sdk-release.yml, comments and blank lines aside. Any edit needs review
 // and the digest its finding prints; the rules below still hold through a reviewed edit.
 const sdkReleaseSha256 = "d3bcfc397e1d909bcfd2dc6bee12d20d215167fc5c94a7a7f3e507b22842da21";
-export const sdkReleaseDigest = (source) =>
+export const workflowDigest = (source) =>
   createHash("sha256").update(withoutInertComments(source).replace(/\n\s*\n/g, "\n")).digest("hex");
 // A YAML key at `indent`, however it is quoted or spaced. Each call is a fresh global pattern.
 const yamlKey = (indent, name) => new RegExp(`^ {${indent}}["']?${name}["']?\\s*:`, "gm");
-// Only tagged jobs publish, and they publish the bytes the build job tested.
-export function sdkReleaseWorkflowFindings(source, reviewedSha256 = sdkReleaseSha256) {
-  const digest = sdkReleaseDigest(source);
+// The rules every workflow with a registry identity keeps, whatever it publishes.
+function publishWorkflow(source, { file, label, reviewedSha256, jobIds, publishJobs, environment, archiveJobs, archiveDirectory }) {
+  const digest = workflowDigest(source);
   source = withoutInertComments(source);
   const findings = [];
   const require = (ok, message) => {
     if (!ok) findings.push(message);
   };
-  require(digest === reviewedSha256, `sdk-release.yml differs from its reviewed text (now sha256 ${digest})`);
+  require(digest === reviewedSha256, `${file} differs from its reviewed text (now sha256 ${digest})`);
   const topLevel = [...source.matchAll(/^([^\s#][^:]*):/gm)].map((match) => match[1]);
   require(topLevel.join() === "name,on,permissions,concurrency,jobs",
-    "SDK releases set no workflow-level env, defaults or other keys the publish jobs would inherit");
-  const jobIds = [...source.slice(source.indexOf("\njobs:\n")).matchAll(/^ {2}([^\s:]+):/gm)].map((match) => match[1]);
-  require(jobIds.join() === "candidate,handoff,npm,pypi", "SDK releases have exactly the build, handoff, npm and PyPI jobs");
+    `${label} set no workflow-level env, defaults or other keys the publish jobs would inherit`);
+  const actualJobIds = [...source.slice(source.indexOf("\njobs:\n")).matchAll(/^ {2}([^\s:]+):/gm)].map((match) => match[1]);
+  require(actualJobIds.join() === jobIds.join(), `${label} have exactly these jobs: ${jobIds.join(", ")}`);
+  require(/^permissions:\n {2}contents: read\n(?! )/m.test(source) && source.includes("cancel-in-progress: false") &&
+    !/continue-on-error|write-all|\|\|\s*(true|:)|BASH_ENV|shell:|skip-existing|attestations: false/.test(source) &&
+    !yamlKey(4, "(env|defaults)").test(source),
+    `${label} default to a read-only token, never cancel one another, and cannot mask failures or alter shells`);
+  require(!crossRunDownload.test(source) && !yamlKey(10, "ref").test(source),
+    `${label} check out the triggering commit and download only this run's artifacts`);
+  const jobs = Object.fromEntries(jobIds.map((id) => [id, jobBlock(source, id)]));
+  for (const marker of ["id-token: write", `environment: ${environment}\n`])
+    require(source.split(marker).length === publishJobs.length + 1 && publishJobs.every((id) => jobs[id].includes(marker)),
+      `only the publish jobs (${publishJobs.join(", ")}) get a registry identity and the ${environment} environment`);
+  for (const id of archiveJobs) {
+    require(jobs[id].includes("ARCHIVES: ${{ needs.candidate.outputs.archives }}") &&
+      jobs[id].includes(`node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/${archiveDirectory}"`) &&
+      !yamlKey(8, "if").test(jobs[id]) && (jobs[id].match(/^ +(?:- )?run:/gm) ?? []).length === 1,
+      `${id}: verifies the downloaded archives against the build job's digests in its only shell step`);
+  }
+  return { source, findings, require, jobs };
+}
+// Only tagged jobs publish, and they publish the bytes the build job tested.
+export function sdkReleaseWorkflowFindings(workflow, reviewedSha256 = sdkReleaseSha256) {
+  const { source, findings, require, jobs: { candidate, handoff, npm, pypi } } = publishWorkflow(workflow, {
+    file: "sdk-release.yml", label: "SDK releases", reviewedSha256, jobIds: ["candidate", "handoff", "npm", "pypi"],
+    publishJobs: ["npm", "pypi"], environment: "sdk-release", archiveJobs: ["handoff", "npm", "pypi"], archiveDirectory: "sdk-archives",
+  });
   const trigger = /^on:\n((?:[ \t].*\n|\n)*)/m.exec(source)?.[1].replace(/\n+/g, "\n");
   require(trigger === '  push:\n    tags: ["sdk-v*"]\n  workflow_dispatch:\n',
     "SDK releases start only from an sdk-v* tag or a manual dry run");
-  require(/^permissions:\n {2}contents: read\n(?! )/m.test(source) && source.includes("cancel-in-progress: false") &&
-    !/continue-on-error|write-all|\|\|\s*(true|:)|BASH_ENV|skip-existing|attestations: false/.test(source) &&
-    !yamlKey(4, "(env|defaults)").test(source),
-    "SDK releases default to a read-only token, never cancel one another, and cannot mask failures or alter shells");
   require(!/secrets\.(?!GITHUB_TOKEN\b)|secrets\[/.test(source), "SDK releases use trusted publishing, not stored tokens");
-  require(!crossRunDownload.test(source) && !yamlKey(10, "ref").test(source),
-    "SDK releases check out the triggering commit and download only this run's artifacts");
-  const [candidate, handoff, npm, pypi] = ["candidate", "handoff", "npm", "pypi"].map((id) => jobBlock(source, id));
-  require((source.match(/id-token: write/g) ?? []).length === 2 && [npm, pypi].every((job) => job.includes("id-token: write")) &&
-    (source.match(/environment: sdk-release\n/g) ?? []).length === 2 && [npm, pypi].every((job) => job.includes("environment: sdk-release\n")),
-    "only the two publish jobs get a registry identity and the sdk-release environment");
   // The build and the handoff check run in manual and tagged runs alike.
   require(!yamlKey(4, "(if|needs)").test(candidate) && !yamlKey(4, "if").test(handoff) && handoff.includes("\n    needs: candidate\n"),
     "the build and handoff jobs must run in manual and tagged runs alike");
@@ -439,16 +453,44 @@ export function sdkReleaseWorkflowFindings(source, reviewedSha256 = sdkReleaseSh
     require(/^ {4}if: github\.event_name == 'push'$/m.test(job) && (job.match(yamlKey(4, "if")) ?? []).length === 1 &&
       job.includes(`\n    needs: ${needs}\n`), `${id}: publishes only on a tag push, after ${needs}`);
   }
-  for (const [id, job] of [["handoff", handoff], ["npm", npm], ["pypi", pypi]]) {
-    require(job.includes("ARCHIVES: ${{ needs.candidate.outputs.archives }}") &&
-      job.includes('node scripts/verify-sdk-archives.mjs "$RUNNER_TEMP/sdk-archives"') &&
-      !yamlKey(8, "if").test(job) && !/shell:/.test(job) && (job.match(/^ +(?:- )?run:/gm) ?? []).length === 1,
-      `${id}: verifies the downloaded archives against the build job's digests in its only shell step`);
-  }
   require(npm.includes("sdk-v*-*) dist_tag=next ;;") && npm.includes('npm publish "./$1" --access public --tag "$dist_tag"'),
     "npm publishes the verified archive, with prereleases on the next dist-tag");
   require(pypi.includes("verify-sdk-archives.mjs \"$RUNNER_TEMP/sdk-archives\" dist ") && pypi.includes("packages-dir: dist/"),
     "PyPI publishes only the verified archives");
+  return findings;
+}
+// The reviewed text of cli-npm-release.yml, pinned the same way.
+const cliNpmReleaseSha256 = "5986f5ac961bb64198a7c9189b07b1355dd8a2cd9215be935f14465c15bf046f";
+// Only a run at a release tag publishes, and it publishes the package the native runners installed.
+export function cliNpmReleaseWorkflowFindings(workflow, reviewedSha256 = cliNpmReleaseSha256) {
+  const { source, findings, require, jobs: { candidate, install, publish } } = publishWorkflow(workflow, {
+    file: "cli-npm-release.yml", label: "CLI npm releases", reviewedSha256, jobIds: ["candidate", "install", "publish"],
+    publishJobs: ["publish"], environment: "release", archiveJobs: ["install", "publish"], archiveDirectory: "npm-cli",
+  });
+  require(/^on:\n {2}workflow_dispatch:\n(?: {4}.*\n)+\n?permissions:\n/m.test(source), "CLI npm releases start only by hand");
+  require(!/secrets[.[]/.test(source), "CLI npm releases use trusted publishing, not stored tokens");
+  require(!yamlKey(8, "if").test(source), "CLI npm releases skip no step");
+  require(source.split("${{ inputs.version }}").length === 2, "the rehearsal version enters only through an environment variable");
+  const choose = stepBlock(candidate, "Choose the release and its source commit");
+  for (const marker of ['test "$GITHUB_REF_NAME" = "v$version"', 'sh scripts/release-version.sh "$version"', 'test "$(git rev-parse HEAD)" = "$source_commit"'])
+    require(choose.includes(marker), `CLI npm release identity check missing: ${marker}`);
+  const verify = stepBlock(candidate, "Verify the published release's checksum inventory");
+  for (const marker of ["\n          gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \\\n",
+    "--signer-workflow synveda/synveda/.github/workflows/release.yml", '--source-ref "refs/tags/v$VERSION" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners'])
+    require(verify.includes(marker), `CLI npm release publisher check missing: ${marker}`);
+  require(candidate.indexOf(verify) < candidate.indexOf('node scripts/package-npm-cli.mjs "$VERSION" "$SOURCE_COMMIT" "$RUNNER_TEMP/release/SHA256SUMS"'),
+    "the package is built from the verified checksum inventory");
+  require(install.includes("runner: [macos-15, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]"),
+    "every supported platform must install and run the package");
+  for (const line of ['npm install --global --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz"',
+    "synveda=$RUNNER_TEMP/prefix/bin/synveda", 'test "$("$synveda" --version)" = "synveda $VERSION"', 'test "$("$synveda" --version 2>&1)" = "synveda $VERSION"'])
+    require(install.includes(`\n          ${line}\n`), `the install job must run the package: ${line}`);
+  require([install, publish].every((job) => job.includes('"$RUNNER_TEMP/npm-cli" "$RUNNER_TEMP/verified" .tgz')),
+    "the install and publish jobs use only the package they verified");
+  require(publish.includes("\n    needs: [candidate, install]\n") && publish.includes("\n    if: github.ref_type == 'tag'\n") &&
+    (source.match(yamlKey(4, "if")) ?? []).length === 1, "only a tag publishes, after every install; no other job is conditional");
+  require(publish.includes("*-*) dist_tag=next ;;") && publish.includes('npm publish "$RUNNER_TEMP/verified/synveda-cli-$VERSION.tgz" --access public --tag "$dist_tag"'),
+    "npm publishes the verified package, with prereleases on the next dist-tag");
   return findings;
 }
 export function ciWorkflowFindings(source) {
@@ -552,6 +594,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     ...releaseWorkflowFindings(sources.release, sources),
     ...ciWorkflowFindings(sources.ci),
     ...sdkReleaseWorkflowFindings(sources["sdk-release"]),
+    ...cliNpmReleaseWorkflowFindings(sources["cli-npm-release"]),
   ];
   for (const file of readdirSync(
     new URL("../.github/workflows/", import.meta.url),

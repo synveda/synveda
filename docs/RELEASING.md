@@ -556,6 +556,34 @@ and [organization tokens](https://docs.docker.com/security/access-tokens/organiz
 The workflow retains the existing reviewed Docker action pins rather than
 upgrading them as part of this change.
 
+## Publish the CLI to npm
+
+`@synveda/cli` installs the client archives of a published release
+([ADR-0167](adr/adr-0167-npm-package-installs-the-released-client.md)), so publish it after the
+GitHub release is public:
+
+```sh
+gh workflow run cli-npm-release.yml --ref "v$VERSION"
+```
+
+The workflow checks the release's attestation, installs and runs the package on macOS and Linux, then
+waits for approval of the `release` environment and publishes. To rehearse without publishing, run it
+from `main` and name a published release: `--ref main -f version=0.4.13`. A rehearsal tests the
+current launcher and installer with that release's client.
+
+If it fails before publishing, fix the cause and run it again. npm never accepts the same version
+twice. Deprecate a defective version with `npm deprecate`; do not unpublish it.
+
+Before the first publication, the `@synveda` scope owner does this once:
+
+1. npm can trust a workflow only for a package that already exists, so publish a placeholder by hand,
+   version `0.0.0-bootstrap.0`, and deprecate it.
+2. In the package's settings on npm, add a trusted publisher: repository `synveda/synveda`, workflow
+   `cli-npm-release.yml`, environment `release`. Under **Allowed actions**, tick `npm publish`. npm
+   drops a trusted publisher that has not published within two days, so do this just before the release.
+3. After the first release is published, add `npm install -g @synveda/cli` to the
+   [agent setup guide](AGENT_SETUP.md) and README.
+
 ## Docker Hub token setup
 
 **A Docker Hub token is required for tagged publication.** CI and Release's
