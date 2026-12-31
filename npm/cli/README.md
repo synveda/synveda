@@ -9,10 +9,13 @@ npm install -g @synveda/cli
 
 synveda login --gateway https://YOUR-SYNVEDA-URL
 cd /path/to/your/repository
-synveda setup                                        # lists your projects
-synveda setup --project PROJECT_ID --observation on  # on = record this repository's sessions
-synveda adapter install --client claude-code         # or codex, copilot-cli
+synveda setup
+synveda setup --project PROJECT_ID --observation on
+synveda adapter install --client claude-code
 ```
+
+The first `setup` lists your projects. The second picks one and, with `--observation on`, records
+this repository's sessions. The other clients are `codex` and `copilot-cli`.
 
 You need a running server and an account on it. To try one on your own machine, see
 [Try it locally](https://github.com/synveda/synveda#try-it-locally).

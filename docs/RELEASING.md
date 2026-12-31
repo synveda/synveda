@@ -568,7 +568,8 @@ gh workflow run cli-npm-release.yml --ref "v$VERSION"
 
 The workflow checks the release's attestation, installs and runs the package on macOS and Linux, then
 waits for approval of the `release` environment and publishes. To rehearse without publishing, run it
-from `main` and name a published release: `--ref main -f version=0.4.13`.
+from `main` and name a published release: `--ref main -f version=0.4.13`. A rehearsal tests the
+current launcher and installer with that release's client.
 
 If it fails before publishing, fix the cause and run it again. npm never accepts the same version
 twice. Deprecate a defective version with `npm deprecate`; do not unpublish it.
