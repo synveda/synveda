@@ -37,6 +37,7 @@ import { PageHeading, useApp } from "./Shell.js";
 import { whenOf } from "./people.mjs";
 import { hrefOf } from "./routes.mjs";
 import {
+  acceptsEvents,
   countSummary,
   checkoutOf,
   deliveryNote,
@@ -46,6 +47,7 @@ import {
   isWarning,
   repositoryLine,
   runDescription,
+  runStateOf,
   runTitle,
   shortSessionRef,
   statusLabel,
@@ -98,19 +100,17 @@ export function Session({ sessionId }: { sessionId: string }) {
  */
 function SessionBody({ session }: { session: SessionView }) {
   const forecasts = useForecasts([session.scope_id], [DIAGNOSTICS, SESSION_WRITE]);
+  const write = forecasts.at(session.scope_id, SESSION_WRITE);
   return (
     <>
       <Summary session={session} />
+      <EndRun session={session} write={write} />
       <Timeline
         session={session}
         diagnostics={forecasts.at(session.scope_id, DIAGNOSTICS)}
         onRetry={forecasts.retry}
       />
-      <Capture
-        session={session}
-        write={forecasts.at(session.scope_id, SESSION_WRITE)}
-        onRetry={forecasts.retry}
-      />
+      <Capture session={session} write={write} onRetry={forecasts.retry} />
     </>
   );
 }
@@ -118,15 +118,17 @@ function SessionBody({ session }: { session: SessionView }) {
 /** The header block: what this run was, who ran it, and how it ended. */
 function Summary({ session }: { session: SessionView }) {
   const { me } = useApp();
-  const duration = durationOf(session, Date.now());
-  const ended = endLine(session);
+  const now = Date.now();
+  const duration = durationOf(session, now);
+  const ended = endLine(session, now);
+  const state = runStateOf(session, now);
   const checkout = checkoutOf(session);
   const project = me.projects.find((candidate) => candidate.id === session.project_id);
   return (
     <section className="run-summary">
       <h2>
         {runTitle(session)}{" "}
-        <span className={`tag ${statusTone(session.status)}`}>{statusLabel(session.status)}</span>
+        <span className={`tag ${statusTone(state)}`}>{statusLabel(state)}</span>
       </h2>
       {ended ? (
         <div className="banner warn" role="status">
@@ -173,6 +175,73 @@ function Summary({ session }: { session: SessionView }) {
         <dt>Lineage</dt>
         <dd>not reported by this integration</dd>
       </dl>
+    </section>
+  );
+}
+
+/**
+ * Ends an open run by hand, for a client that will never say it stopped.
+ * Offered from the forecast; the gateway decides again on the click.
+ */
+function EndRun({ session, write }: { session: SessionView; write: Forecast }) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (write !== "allowed" || !acceptsEvents(session)) return null;
+
+  const end = async () => {
+    setBusy(true);
+    setError(null);
+    const answer = await request("end_session", {
+      path: { session_id: session.id },
+      body: { status: "abandoned", end_reason: "ended from the console" },
+    });
+    setBusy(false);
+    setConfirm(false);
+    // A conflict means the run is already closed: re-read it to show how it
+    // ended. Not all of `sessions/`: re-reading an open payload writes a new
+    // diagnostics audit record.
+    if (answer.kind === "ok" || answer.kind === "conflict") {
+      invalidate(
+        `sessions/one/${session.id}`,
+        `sessions/timeline/${session.id}`,
+        "sessions/list/",
+        "context/sessions/",
+        `capture/session/${session.id}/`,
+      );
+      return;
+    }
+    setError(
+      answer.kind === "unauthenticated"
+        ? "Your session expired before the run was ended."
+        : answer.message,
+    );
+  };
+
+  return (
+    <section>
+      {confirm ? (
+        <div className="inline-confirm" role="group" aria-label="Confirm ending this run">
+          <span>
+            End this run? It cannot be reopened and its client can no longer add events. If
+            Capture runs when a session ends, this freezes its evidence now.
+          </span>
+          <button type="button" className="danger" disabled={busy} onClick={() => void end()}>
+            {busy ? "Ending…" : "Confirm end"}
+          </button>
+          <button type="button" disabled={busy} onClick={() => setConfirm(false)}>
+            Keep run open
+          </button>
+        </div>
+      ) : (
+        <>
+          <button type="button" className="danger" onClick={() => setConfirm(true)}>
+            End this run
+          </button>{" "}
+          <span className="muted">Records that its client stopped without ending it.</span>
+        </>
+      )}
+      {error ? <div className="banner error" role="alert">{error}</div> : null}
     </section>
   );
 }

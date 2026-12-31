@@ -32,7 +32,7 @@ import { Link } from "./Router.js";
 import { PageHeading, useApp } from "./Shell.js";
 import { whenOf } from "./people.mjs";
 import { hrefOf } from "./routes.mjs";
-import { runDescription, runTitle, statusLabel } from "./sessions.mjs";
+import { runDescription, runStateOf, runTitle, statusLabel } from "./sessions.mjs";
 import type {
   ContextCandidateView,
   ContextHealthEvidence,
@@ -234,7 +234,7 @@ function ContextRequestForm({
         <select value={sessionId} disabled={busy} onChange={(event) => { setSessionId(event.target.value); setPreview(null); }}>
           {sessions.map((session) => (
             <option key={session.id} value={session.id}>
-              {runTitle(session)} · {statusLabel(session.status)} · {runDescription(session)}
+              {runTitle(session)} · {statusLabel(runStateOf(session, Date.now()))} · {runDescription(session)}
             </option>
           ))}
         </select>

@@ -53,7 +53,11 @@ servers by default. Add `env_vars = ["XDG_CONFIG_HOME"]` to the
   `"observe": false` in `.synveda/config.json`.
 - **Ending a task.** Codex exiting does not end the Synveda Session. Whoever
   owns the task asks for Capture and ends the Session through the
-  [SDKs](../../sdks/README.md) or the public API.
+  [SDKs](../../sdks/README.md) or the public API. The console marks a Session
+  quiet once its newest event is a day old, and anyone with
+  `session.write` at its scope can end it from its page. Ending is final: if
+  the task resumes later, its new events are refused and stay in the local
+  spool.
 - **Opting out.** `SYNVEDA_DISABLED=1`, or `"disabled": true` in
   `.synveda/config.json`, turns the hooks off.
 
