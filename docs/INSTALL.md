@@ -110,14 +110,15 @@ or wait for review, like any other change.
 You can do the same from the CLI:
 
 ```sh
-synveda configuration effective SCOPE_ID      # what applies now
+synveda configuration effective SCOPE_ID
 synveda configuration templates
 synveda configuration create --scope SCOPE_ID --name project-runtime --template team
-synveda configuration show CONFIGURATION_ID   # the ID that create returned
+synveda configuration show CONFIGURATION_ID
 synveda configuration bind --scope SCOPE_ID --artifact CONFIGURATION_ID
 ```
 
-The [policy guide](../policies/README.md) explains the policy packs. To send agents
+`effective` shows what applies now, and `create` returns the `CONFIGURATION_ID`. The
+[policy guide](../policies/README.md) explains the policy packs. To send agents
 a list of knowledge instead of its full text, see
 [Knowledge as a manifest](REFERENCE.md#knowledge-as-a-manifest).
 

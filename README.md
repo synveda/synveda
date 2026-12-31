@@ -54,11 +54,12 @@ Download the bundle, check who published it, and unpack it:
 
 ```sh
 V=0.4.13
+SOURCE_SHA=1d21225ba8d3a287b2a4730b56a55566c5fbb024
 mkdir "synveda-$V" && cd "synveda-$V" &&
 curl -fL --remote-name-all "https://github.com/synveda/synveda/releases/download/v$V/{SHA256SUMS,SHA256SUMS.sigstore.json,synveda-reference-$V.tar.gz}" &&
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
-  --repo synveda/synveda --source-ref "refs/tags/v$V" --deny-self-hosted-runners \
-  --signer-workflow synveda/synveda/.github/workflows/release.yml &&
+  --repo synveda/synveda --source-ref "refs/tags/v$V" --source-digest "$SOURCE_SHA" \
+  --signer-workflow synveda/synveda/.github/workflows/release.yml --deny-self-hosted-runners &&
 sha256sum --check --ignore-missing SHA256SUMS &&
 tar -xzf "synveda-reference-$V.tar.gz" && cd "synveda-reference-$V"
 ```
@@ -74,11 +75,11 @@ other administrator must approve each change.
 ```sh
 ./synveda-compose up
 ./synveda-compose sample
-./synveda-compose credential author   # prints a password
+./synveda-compose credential author
 ```
 
-Open <http://localhost:8080/console/> on the same machine, sign in as
-`synveda-demo-admin` with that password, and look under **New Learnings**. A retry
+The last command prints a password. Open <http://localhost:8080/console/> on the same
+machine, sign in as `synveda-demo-admin` with it, and look under **New Learnings**. A retry
 finding is waiting for review. The
 [walkthrough](deploy/compose/PREBUILT.md#review-the-sample) shows how to approve it
 and see it arrive in a session's context.
@@ -103,22 +104,27 @@ instead.
 Then open a new terminal at the root of your Git repository:
 
 ```sh
-synveda login --gateway https://YOUR-SERVER          # http://localhost:8080 for the local setup
-synveda setup                                        # lists your projects
-synveda setup --project PROJECT_ID --observation on  # on = record this repository's sessions
-synveda adapter install --client claude-code         # or codex, copilot-cli
+synveda login --gateway https://YOUR-SERVER
+synveda setup
+synveda setup --project PROJECT_ID --observation on
+synveda adapter install --client claude-code
 ```
+
+For the local setup, the server is `http://localhost:8080`. The first `setup` lists
+your projects; the second picks one and, with `--observation on`, records this
+repository's sessions. The other clients are `codex` and `copilot-cli`.
 
 The local setup answers only on its own machine. To reach a server from other
 machines, set up [HTTPS](deploy/compose/PREBUILT.md#use-existing-infrastructure).
 
 ## Build with the SDKs
 
-There are typed clients for TypeScript and Python, currently release candidates:
+There are typed clients for TypeScript (Node 22 or later) and Python (3.11 or later),
+currently release candidates:
 
 ```sh
-npm install @synveda/sdk@next        # Node 22 or later
-pip install "synveda-sdk>=0.1.0rc1"  # Python 3.11 or later
+npm install @synveda/sdk@next
+pip install "synveda-sdk>=0.1.0rc1"
 ```
 
 ```typescript

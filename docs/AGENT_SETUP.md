@@ -69,13 +69,14 @@ account only. Plain `http://` URLs are accepted only for `localhost`.
 Run these from the root of the Git repository you work in:
 
 ```sh
-synveda setup                                        # lists the projects you can use
+synveda setup
 synveda setup --project PROJECT_ID --observation on
 ```
 
-This writes `.synveda/config.json` in the repository. With `--observation on`, the
-agent's hooks record this repository's sessions. With `off`, the default, the agent
-still receives context but nothing is recorded.
+The first command lists the projects you can use. The second writes
+`.synveda/config.json` in the repository. With `--observation on`, the agent's hooks
+record this repository's sessions. With `off`, the default, the agent still receives
+context but nothing is recorded.
 
 ## 4. Connect your agent
 

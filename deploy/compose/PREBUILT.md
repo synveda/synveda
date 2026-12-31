@@ -10,11 +10,9 @@ The current release is v0.4.13, an evaluation release.
 ## Download and verify
 
 Use the download commands in [Try it locally](../../README.md#try-it-locally). They
-check that this repository's release workflow published the bundle, then check its
-SHA-256 before unpacking it.
-
-To pin the exact source commit as well, add `--source-digest COMMIT` to
-`gh attestation verify`, with the commit from the release notes.
+check that this repository's release workflow built the bundle from the release's
+commit, then check its SHA-256 before unpacking it. For another version, take both
+the version and the commit from its release notes.
 
 ## Requirements
 
@@ -140,10 +138,13 @@ This section and the next two are for the local evaluation. An HTTPS deployment 
 ./synveda-compose status
 ./synveda-compose logs
 ./synveda-compose stop
-./synveda-compose restart   # gateway and worker only
-./synveda-compose down      # removes containers; keeps data and keys
+./synveda-compose restart
+./synveda-compose down
 ./synveda-compose up
 ```
+
+`restart` restarts only the gateway and worker. `down` removes the containers and keeps
+your data and keys.
 
 There is one installation per Docker host. The launcher always uses the Compose
 project `synveda-evaluation`, so another directory, port or `SYNVEDA_HOME` does not
