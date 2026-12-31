@@ -60,8 +60,9 @@ synveda policy clear --tenant TENANT_ID --name PACK
 
 `apply` replaces the whole pack, not only its policy text. Pass its redaction,
 composition and Skill scan settings again as options, or they are cleared
-(`synveda policy apply --help` lists them). It has no option for a pack's own approval
-or Skill quality settings, so it always clears those. Note what the pack uses first.
+(`synveda policy apply --help` lists them). It has no options for a pack's own approval
+matrix, Skill quality or context trace retention, so those always go back to their
+defaults. Note what the pack uses first.
 
 These commands, and the `tenant` commands [below](#keys-and-tenant-export), connect
 straight to the database. `synveda login` is not enough: set `DATABASE_URL_FILE` to a
