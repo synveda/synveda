@@ -22,8 +22,10 @@ private Node runtime under `$SYNVEDA_HOME/client/current`, and each platform's a
 ## Decision
 
 1. **Name and contents.** npm publishes `@synveda/cli` with one command, `synveda`. The package holds
-   a small launcher, the release's own `install.sh` and the release's `SHA256SUMS`. Its version is the
-   client version, and its manifest names the source commit. It has no dependencies.
+   a small launcher, `install.sh` and the release's `SHA256SUMS`. The launcher and `install.sh` come
+   from the commit the package is built at: the release tag when publishing, the checked-out branch in
+   a rehearsal. Its version is the client version, and its manifest names the source commit. It has no
+   dependencies.
 2. **First use installs.** The package has no install script, because npm users often disable them.
    With no client under `$SYNVEDA_HOME`, the launcher runs the bundled installer and then the native
    CLI. When the installed client is another version or commit, a command run in a terminal switches to
