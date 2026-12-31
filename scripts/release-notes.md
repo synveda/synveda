@@ -30,7 +30,7 @@ not measured. No database migration runs.
 
 The Docker upgrade command makes a backup before it changes anything. To go back, restore that backup with
 the v0.4.13 bundle, so keep both; anything written since is lost. We have not yet tested this upgrade with
-the published bundles, and Kubernetes upgrades are not supported yet.
+the published bundles, and Kubernetes upgrades are not yet qualified.
 
 ## Install the client
 
@@ -75,6 +75,9 @@ Images are on Docker Hub (`docker.io/{{namespace}}/product:{{version}}`) and GHC
 - Binaries are not signed or notarized for macOS or Windows.
 - The server is tested on Linux AMD64 and ARM64. macOS, Docker Desktop, WSL2 and OpenShift are not. The
   attached reports cover automated checks; Docker reference live clean-host acceptance is tracked separately.
+- Three planned trials, where an engineer new to Synveda sets it up from the guides alone, have not happened
+  yet. The first sign-in on a shared HTTPS server and agents working with live models still need acceptance
+  testing.
 
 [Production readiness](https://github.com/{{repository}}/blob/{{source}}/docs/PRODUCTION_READINESS.md) lists
 the known gaps.
