@@ -125,7 +125,7 @@ compacted and was interrupted after 58 seconds; normal-settings resume then
 completed recall. The earlier `exec resume`-only probe emitted no compact hook.
 Neither unsuccessful probe is qualification evidence.
 
-Use the existing [SDK workflow examples](../../sdks/README.md) with this
+Use the existing [SDK workflow examples](../../sdks/MAINTAINING.md#shared-workflow-example) with this
 hook-created Session, then resume Codex and require the same Session ID.
 For outage acceptance, pause only the owned test gateway with unconditional
 restoration, complete a bounded no-network native turn, and compare the pending

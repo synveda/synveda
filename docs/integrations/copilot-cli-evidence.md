@@ -121,7 +121,7 @@ rerun for this preflight; strict Clippy is not applicable to these non-Rust edit
 To repeat the public checks, use the documented Compose/demo fixture and two
 ordinary login profiles, an isolated trusted workspace and fresh task/run keys.
 Use the hook registration and Skill sync commands in the [Copilot CLI guide](copilot-cli.md), then the existing
-[SDK scenario and workflow commands](../../sdks/README.md#shared-workflow-example)
+[SDK scenario and workflow commands](../../sdks/MAINTAINING.md#shared-workflow-example)
 with the hook-created Session ID. Keep replay inputs labelled separately from
 authentic invocations. The retained result records the exact fixture hashes;
 private scratch drivers and credentials are not project state.

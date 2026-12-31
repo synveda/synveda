@@ -68,8 +68,7 @@ make check-docs check-backlog check-adr-status check-adapters check-deps
 ```
 
 Inspect the built page at 1440 px and 390 px. Check images, horizontal
-overflow, keyboard focus, skip link, mobile menu, section links and all calls
-to action. The fictional product screenshot must remain clearly labelled as
+overflow, keyboard focus, skip link, section links and all calls to action. The fictional product screenshot must remain clearly labelled as
 sample data. A passing local build does not prove that Pages deployed; check
 the workflow and live URL after publication.
 

@@ -7,7 +7,7 @@ The initial slice in `sdks/` now generates 15 operations and 52 schemas from the
 ## Scope
 
 The authorised initial slice and execution checkpoints are in
-[the SDK guide](../../sdks/README.md), under ADR-0106.
+[the SDK maintainer guide](../../sdks/MAINTAINING.md), under ADR-0106.
 It adds approved Skill retrieval and typed Knowledge proposal submission to
 the shared authenticated scenario without closing the wider release scope.
 
@@ -80,7 +80,7 @@ publishing. The owner then registered the trusted publishers and confirmed that 
 v0.4.12 API.
 
 On 2026-12-06 tag `sdk-v0.1.0-rc.1` on `54613939` published the first candidate to npm and
-PyPI; the [SDK guide](../../sdks/README.md#published-candidates) lists its versions, run and
+PyPI; the [SDK maintainer guide](../../sdks/MAINTAINING.md#published-archives) lists its versions, run and
 archive digests. The first npm attempt failed with `E404` and published nothing. After the
 owner corrected the npm publisher's settings, rerunning the failed jobs published the archives
 the build job had tested, whose digests equal the dry run's.
@@ -90,7 +90,7 @@ The [v0.4.13 preparation](OPS-12.md#v0413-release-preparation-2026-12-06) moves 
 
 On 2026-12-07, after v0.4.13 was published, tag `sdk-v0.1.0-rc.2` on its release source
 `1d21225b` published the second candidate to npm and PyPI on the first attempt of each job; the
-[SDK guide](../../sdks/README.md#published-candidates) lists its versions, run and archive
+[SDK maintainer guide](../../sdks/MAINTAINING.md#published-archives) lists its versions, run and archive
 digests.
 
 Batch 3 is next. Outside the repository, the owner still needs to:
@@ -110,7 +110,7 @@ published product release is `v0.2.0`, whose tag resolves to
 That checkout also called its API `0.2.0`; the number alone could not identify
 a compatible server. The 2026-09-20 product version preparation now targets
 API `0.3.0`, with local drift and installed-package checks recorded in the
-[SDK guide](../../sdks/README.md#compatibility-and-release-boundary).
+[SDK guide](../../sdks/MAINTAINING.md#compatibility-and-release-boundary).
 No test against the published product was run.
 
 The owner authorised Apache or MIT for the repository; ADR-0106 selects
@@ -127,7 +127,7 @@ do not infer registry access from the GitHub organization.
 | --- | --- | --- | --- |
 | First-party terms | Apache-2.0 for the repository and both SDKs, with Synveda contributor attribution. | Root `LICENSE`/`NOTICE`, inherited Cargo metadata, npm/Python manifests and generated OpenAPI agree. SDK copies come from the existing generator; third-party terms are unchanged. | Existing archive checks verify the licence metadata and exact root text in the installed npm package and Python sdist/wheel; the generator rejects drift. No public-release qualification follows. |
 | Names and ownership | Confirmed direction: Synveda manages both packages. Retain `@synveda/sdk` on npm and `synveda-sdk` on PyPI, subject to verified registry control. | GitHub confirms the `synveda` organization owns the repository. Both anonymous package metadata requests returned HTTP 404 on 2026-09-19; that establishes neither name availability nor registry ownership. On 2026-12-06 the owner configured trusted publishers in both registries and rc.1 published through them. | Verify Synveda's npm scope administrator, PyPI project owner and release maintainer access and first-publication setup through the registries without recording credentials. |
-| First candidate and server boundary | Use npm `0.1.0-rc.1` and Python `0.1.0rc1` as the same candidate, tied to one exact server source/image and checked OpenAPI digest. SDK versions remain independent of the product version. | Existing SDK version is `0.1.0`; generated API version is `0.3.0`. Current digest and tested environments are in the [SDK guide](../../sdks/README.md#compatibility-and-release-boundary). The 0.3.0 product source is prepared; a qualified server release has not been published. | Version/digest drift checks, installed-package tests and the shared authenticated workflow pass against the named candidate. Do not advertise compatibility with the old `v0.2.0` release from its version label. |
+| First candidate and server boundary | Use npm `0.1.0-rc.1` and Python `0.1.0rc1` as the same candidate, tied to one exact server source/image and checked OpenAPI digest. SDK versions remain independent of the product version. | Existing SDK version is `0.1.0`; generated API version is `0.3.0`. Current digest and tested environments are in the [SDK guide](../../sdks/MAINTAINING.md#compatibility-and-release-boundary). The 0.3.0 product source is prepared; a qualified server release has not been published. | Version/digest drift checks, installed-package tests and the shared authenticated workflow pass against the named candidate. Do not advertise compatibility with the old `v0.2.0` release from its version label. |
 | Publisher identity | One SDK-only GitHub Actions workflow in this repository, named `sdk-release.yml`, with an `sdk-release` environment and registry OIDC trusted publishers. Keep its candidate tags outside the product workflow's `v*` trigger, for example `sdk-v0.1.0-rc.1`. | Existing `release.yml` publishes product artifacts and checks their version against Cargo; it has no SDK publisher. The workflow, the `sdk-release` environment and both trusted publishers exist, and rc.1 published through them (see above). Owner must name the registry/account recovery custodian. | A credential-free dry run produces the same tested archives. Only the publish jobs receive OIDC permission. Registry attestations identify the expected repository, workflow, commit and archive digest; a fresh consumer verifies and installs the downloaded bytes. |
 | Runtime and change policy | Initially qualify the existing Node 22/Python 3.11 and Node 24/Python 3.14 CI pairs on native Linux amd64; keep the measured macOS/Linux arm64 results labelled as supplemental evidence. Claim only exact candidate/server combinations until more are tested. | Both pairs passed in CI run 47648744876 at `54613939`. Package minimum versions do not prove every newer runtime. Owner may adopt this deliberately small evaluation window. | Both native CI rows pass without skipped SDK checks; one ordinary Keycloak workflow passes per server candidate. Before 1.0, document breaking changes in a new minor candidate, keep patch releases compatible with the advertised contract, and deprecate/yank defective versions rather than silently replacing bytes. A stable release needs a separately approved support/deprecation window. |
 
@@ -215,7 +215,7 @@ It passed on pinned Docker Linux arm64 Node 22.23.2/Python 3.11.16 and macOS
 arm64 Node 24.18.0/Python 3.14.6, with identical archive hashes and no skips.
 CI now invokes the same check; that remote job and the broader CI/database
 suites were not rerun for this packaging-only batch. Current reproduction commands and the tested contract are in
-[the SDK guide](../../sdks/README.md#check-local-package-archives). Older archive
+[the SDK guide](../../sdks/MAINTAINING.md#check-local-package-archives). Older archive
 hashes belong to their historical build inputs, not the current API contract.
 
 **Compatibility increment (2026-09-19; starting at `06bcc096f7d56d5728e2522c21265c94fa07836e`)**
@@ -247,7 +247,7 @@ generated console types, docs, backlog, ADR and CI YAML checks pass. Full CI,
 fresh database, live Keycloak and Compose acceptance were
 not rerun for this metadata/header change; prior authenticated evidence remains
 dated to its original source. No Rust changed, so strict Clippy is inapplicable.
-The [SDK guide](../../sdks/README.md#compatibility-and-release-boundary) records
+The [SDK guide](../../sdks/MAINTAINING.md#compatibility-and-release-boundary) records
 the exact contract and measured matrix, separate from public support policy.
 
 **Release preparation checkpoint (2026-09-19; starting at `09ff50a`)**
@@ -276,7 +276,7 @@ standard licence metadata. Both native arm64 runtime pairs pass all nine tests
 per SDK, zero skips, and produce identical archives across clean builds and
 platforms. Synthetic file/SPDX changes are refused by the drift gate.
 Six OpenAPI tests and strict workspace Clippy pass. The
-[SDK compatibility guide](../../sdks/README.md#compatibility-and-release-boundary)
+[SDK compatibility guide](../../sdks/MAINTAINING.md#compatibility-and-release-boundary)
 records the current contract and validation limits. Licence
 selection is complete; registry publication and wider ADPT-4 scope remain open.
 

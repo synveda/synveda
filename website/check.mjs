@@ -88,11 +88,12 @@ const registry = JSON.parse(
 );
 const supportRows = [
   ...html.matchAll(
-    /data-client="([^"]+)"\s+data-level="([^"]+)"\s+data-version="([^"]+)"/g,
+    /data-client="([^"]+)"\s+data-level="([^"]+)"\s+data-version="([^"]+)"[^]*?<span>tested with ([^<]+)<\/span>/g,
   ),
 ];
 assert.equal(supportRows.length, 3, "Expected the three named client claims");
-for (const [, id, level, version] of supportRows) {
+for (const [, id, level, version, shownVersion] of supportRows) {
+  assert.equal(shownVersion, version, `Shown version drift: ${id}`);
   const client = registry.clients.find((item) => item.id === id);
   assert.equal(client?.support_level, level, `Support label drift: ${id}`);
   assert.ok(

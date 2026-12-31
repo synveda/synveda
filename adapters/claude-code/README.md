@@ -1,5 +1,9 @@
 # Claude Code adapter
 
+To use Synveda with Claude Code, read the
+[Claude Code guide](../../docs/integrations/claude-code.md). This file is the
+adapter's design and full configuration reference.
+
 A Claude Code plugin that gives a session governed memory: it composes a
 context block at session start and records the transcript as the session runs.
 Design and rationale: [ADR-0027](../../docs/adr/adr-0027-claude-code-adapter.md),
@@ -56,7 +60,6 @@ claude-code` removes exactly what it added. The lower-level
 `synveda plugin install [--scope user|project|local]` drives the same Claude
 installer without a receipt; it defaults to `user`.
 Replacement and removal pass the same scope to Claude and preserve
-persistent plugin data, other scopes and the shared marketplace. Replacement and removal pass the same scope to Claude and preserve
 persistent plugin data, other scopes and the shared marketplace. A missing
 Claude executable or unreadable native inventory is an error, not successful
 removal. This registration contract was checked with Claude Code `2.1.241`.
@@ -246,12 +249,8 @@ A budget narrows and never widens: the effective budget is
 `min(pack budget, this)` (ADR-0026 decision 7).
 
 `"disclosure": "manifest"` (or `SYNVEDA_DISCLOSURE=manifest` for one launch)
-asks for a Knowledge manifest at session start instead of full text: one short
-line per item, which the agent reads in full with the `expand` tool when the
-task needs it. It only narrows. A Configuration that already delivers a
-manifest keeps doing so, and any other value is ignored. Administrators can
-make the manifest the governed default for a scope in the console's
-Configuration page under Context, "Knowledge delivery".
+asks for a [Knowledge manifest](../../docs/REFERENCE.md#knowledge-as-a-manifest).
+It only narrows, and any other value is ignored.
 
 `workspace_id` and `project_id` are safe to set in a checked-out repository, unlike
 `gateway_url`: naming a workspace inside a tenant you are already

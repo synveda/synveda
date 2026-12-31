@@ -1,4 +1,4 @@
-"""Equivalent shared-task acceptance example; see sdks/README.md."""
+"""Equivalent shared-task acceptance example; see sdks/MAINTAINING.md."""
 import asyncio
 import json
 import os

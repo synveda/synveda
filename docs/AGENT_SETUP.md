@@ -1,24 +1,25 @@
 # Connect an AI coding agent
 
-Synveda gives Claude Code, Codex CLI and GitHub Copilot CLI a governed memory
-that your team reviews. This guide connects one of them, on your own machine,
-to a Synveda server that is already running. It takes four commands.
+This guide connects Claude Code, Codex CLI or GitHub Copilot CLI on your machine to
+a Synveda server that is already running.
 
 You need:
 
-- **The server's URL**, for example `https://synveda.example.com`, or
+- **The server's URL**, such as `https://synveda.example.com`, or
   `http://localhost:8080` if you followed [Try it locally](../README.md#try-it-locally).
-- **An account on that server.** If you can sign in to its web console, you
-  have one.
-- **The [GitHub CLI](https://cli.github.com) (`gh`)** on macOS and Linux. The
-  installer uses it to check that the release was published by this
-  repository. A current `gh` needs no GitHub account for this; older versions
-  ask you to run `gh auth login` first. On Windows the installer downloads a
-  pinned copy for the run when `gh` is missing or older.
-- **Your agent**: [Claude Code](https://docs.anthropic.com/en/docs/claude-code),
+- **An account on that server, with access to a project.** If you can sign in to its
+  console but see no project, ask whoever runs the server to invite you.
+- **The server's version**, if it is not the latest release. Ask the same person.
+- **The [GitHub CLI](https://cli.github.com) (`gh`) 2.68 or later** on macOS and Linux.
+  The installer uses it to check who published the release. The Ubuntu and Debian
+  packages are older. If `gh` asks you to sign in, run `gh auth login`. On Windows the
+  installer downloads its own copy if it needs one.
+- **On Linux, glibc 2.39 or later**, such as Ubuntu 24.04 or Debian 13. The CLI does not
+  start on Debian 12, Ubuntu 22.04 or Alpine.
+- **Your agent**, installed and signed in:
+  [Claude Code](https://docs.anthropic.com/en/docs/claude-code),
   [Codex CLI](https://github.com/openai/codex) or
-  [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli),
-  installed and signed in.
+  [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli).
 
 ## 1. Install the Synveda CLI
 
@@ -34,11 +35,10 @@ Windows (PowerShell):
 powershell -NoProfile -Command "irm https://raw.githubusercontent.com/synveda/synveda/main/scripts/install.ps1 | iex"
 ```
 
-The installer downloads the latest release for your system and checks its
-signature and checksums before running anything from it. It installs into
-`~/.synveda` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and adds the `synveda`
-command to your PATH. It does not change any agent's settings. You need no
-Node.js, Docker or compiler; the release carries its own runtime.
+The installer checks the release's signature and checksums before it runs anything.
+It installs into `~/.synveda` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and adds
+`synveda` to your PATH. It does not change any agent's settings, and you do not need
+Node.js, Docker or a compiler.
 
 Open a new terminal and check:
 
@@ -46,8 +46,8 @@ Open a new terminal and check:
 synveda --version
 ```
 
-Use the same version as your server. To install a specific version, run
-`curl ... | SYNVEDA_VERSION=0.4.13 sh`, or download `install.ps1` and run
+Use the same version as your server. To install a specific version, end the command
+above with `| SYNVEDA_VERSION=0.4.13 sh`, or download `install.ps1` and run
 `./install.ps1 -Version 0.4.13`. To leave your PATH alone, set
 `SYNVEDA_NO_MODIFY_PATH=1` (Windows: `-NoModifyEnvironment`).
 
@@ -73,11 +73,9 @@ synveda setup                                        # lists the projects you ca
 synveda setup --project PROJECT_ID --observation on
 ```
 
-`setup` writes `.synveda/config.json` in the repository. `--observation on`
-lets the agent's hooks record this repository's sessions. With `off` (the
-default) the agent still receives context, but nothing is recorded. Recorded
-sessions only become *proposed* learnings; a person reviews them before any
-later session can use them.
+This writes `.synveda/config.json` in the repository. With `--observation on`, the
+agent's hooks record this repository's sessions. With `off`, the default, the agent
+still receives context but nothing is recorded.
 
 ## 4. Connect your agent
 
@@ -85,12 +83,12 @@ Still in the repository root, run the line for your agent:
 
 | Agent | Command | What it changes |
 | --- | --- | --- |
-| Claude Code | `synveda adapter install --client claude-code` | Registers the Synveda plugin (hooks and MCP server) for this repository. |
-| Codex CLI | `synveda adapter install --client codex` | Adds the Synveda hooks to `.codex/hooks.json`, keeping your own hooks, and runs `codex mcp add synveda`. |
-| GitHub Copilot CLI | `synveda adapter install --client copilot-cli` | Writes `./.github/hooks/synveda.json` and runs `copilot mcp add synveda`. |
+| [Claude Code](integrations/claude-code.md) | `synveda adapter install --client claude-code` | Registers the Synveda plugin (hooks and MCP server) for this repository. |
+| [Codex CLI](integrations/codex.md) | `synveda adapter install --client codex` | Adds the Synveda hooks to `.codex/hooks.json`, keeping your own hooks, and runs `codex mcp add synveda`. |
+| [GitHub Copilot CLI](integrations/copilot-cli.md) | `synveda adapter install --client copilot-cli` | Writes `./.github/hooks/synveda.json` and runs `copilot mcp add synveda`. |
 
-Add `--dry-run` to see the changes first. Rerunning the command is safe.
-These commands need Synveda 0.4.7 or later.
+Add `--dry-run` to see the changes first. You can run the command again safely. It
+needs Synveda 0.4.7 or later.
 
 Then start your agent in the repository and accept its prompts:
 
@@ -101,15 +99,14 @@ Then start your agent in the repository and accept its prompts:
 - **Copilot CLI:** trust the folder when asked. `/mcp show` lists the `synveda`
   server.
 
-The hook files written for Codex and Copilot contain paths on your machine, so
-keep them out of version control.
+The Codex and Copilot hook files contain paths on your machine, so do not commit
+them.
 
 ## 5. Check that it works
 
-Start a session and ask the agent something about your project. At the start
-of each session the agent receives a Synveda context block that begins with a
-**Synveda Session ID**. With observation on, the session appears under
-**Sessions** in the web console.
+Start a session. The agent receives a Synveda context block that begins with a
+**Synveda Session ID**. With observation on, the session also appears under
+**Sessions** in the console.
 
 `synveda adapter status --client NAME` shows whether the connection is in place
 and unchanged.
@@ -120,22 +117,24 @@ and unchanged.
   `synveda adapter install --client NAME` for each connected agent.
 - **Disconnect an agent:** `synveda adapter uninstall --client NAME`. It removes
   only what Synveda added and keeps your sessions, settings and credentials.
-- **Remove the CLI:** disconnect your agents, then delete `~/.synveda`
-  (Windows: `%LOCALAPPDATA%\SynvedaClient`) and the PATH line the installer
-  added to your shell profile (Windows: your user `Path` variable).
+- **Remove the CLI:** disconnect your agents, then delete `~/.synveda/client` and
+  `~/.synveda/bin` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and the PATH line the
+  installer added to your shell profile (Windows: your user `Path` variable). Do not
+  delete the rest of `~/.synveda` on a machine that runs a Synveda server: it holds
+  that server's encryption keys and backups.
 
 ## Other MCP clients
 
-Cursor, VS Code, Claude Desktop, Zed, Windsurf and Continue connect through an
-MCP server entry rather than hooks:
+Cursor, VS Code, Claude Desktop, Zed, Windsurf and Continue connect as MCP clients,
+without hooks:
 
 ```sh
 synveda adapter install --client cursor
 ```
 
-They can recall knowledge but do not record sessions on their own. The
-[client support matrix](CLIENT_SUPPORT.md) lists every client, the versions
-that were tested and what each one can do.
+They can look up knowledge but do not record sessions. The
+[client support matrix](CLIENT_SUPPORT.md) lists what each one can do and which
+versions were tested.
 
 ## Troubleshooting
 
@@ -154,6 +153,6 @@ that were tested and what each one can do.
 
 ## Building from source
 
-Contributors who run the adapters from a source checkout follow the adapter
-guides instead: [Claude Code](../adapters/claude-code/README.md),
-[Codex CLI](integrations/codex.md) and [Copilot CLI](integrations/copilot-cli.md).
+To run an adapter from a source checkout, see its guide:
+[Claude Code](../adapters/claude-code/README.md), [Codex CLI](integrations/codex.md)
+or [Copilot CLI](integrations/copilot-cli.md).
