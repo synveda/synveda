@@ -14,6 +14,12 @@ tracks deployment and recovery gaps; the generated [client support matrix](../CL
 tracks tested agent versions. The release history and implementation diaries
 remain in Git and the linked release evidence.
 
+The [OPS-12 v0.4.14 checkpoint](OPS-12.md#v0414-release-preparation-2026-12-31)
+prepares a release. Search reads flags, quotes and dashes in a question as plain
+words (CPR-17), and the console shows runs that have gone quiet and can end them
+(CPR-11). Its upgrade from v0.4.13 runs no migration. Publication awaits
+exact-source main CI, the nonpublishing drill and the owner's approval of the
+release environment.
 v0.4.13 was published on 2026-12-07. No `upgrade` message says that a
 migration ran or that the installed release cannot serve the database (OPS-6),
 and Knowledge expansion in another person's Session serves only items that

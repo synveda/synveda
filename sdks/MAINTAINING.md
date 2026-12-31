@@ -68,9 +68,9 @@ generated types, operation bindings, contract metadata and `py.typed`.
 
 ## Compatibility and release boundary
 
-SDK version **0.1.0-rc.2** on npm, spelled **0.1.0rc2** for Python, targets API version
-**0.4.13** and checked OpenAPI SHA-256
-`f9b7dec0c3f5e90ab4bc0f8a9372fba17f762714e0909596a11b944eacd48e5e`, v0.4.13's OpenAPI document.
+SDK version **0.1.0-rc.3** on npm, spelled **0.1.0rc3** for Python, targets API version
+**0.4.14** and checked OpenAPI SHA-256
+`7d5b95ee8aea2d1abc87ea56bb3597d8538a72a616cbb4503c89aba18e99e295`, v0.4.14's OpenAPI document.
 That digest covers the whole API document; the SDK exposes only the 17 selected
 operations and 81 reachable schemas. Another server version or contract has no
 compatibility claim from these checks. Regenerate after reviewed contract or
@@ -215,11 +215,11 @@ tested ones. Run by hand, from the Actions tab or with
 
 To release:
 
-1. Set the release in `sdks/typescript/package.json` (for example `0.1.0-rc.2`),
-   `sdks/python/pyproject.toml` (`0.1.0rc2`) and the LangGraph adapter's `synveda-sdk` pin, run
+1. Set the release in `sdks/typescript/package.json` (for example `0.1.0-rc.3`),
+   `sdks/python/pyproject.toml` (`0.1.0rc3`) and the LangGraph adapter's `synveda-sdk` pin, run
    `node scripts/generate-sdk-contract.mjs`, and merge.
 2. Wait for full CI on that commit of `main` to pass.
-3. Tag it with the npm version, for example `sdk-v0.1.0-rc.2`:
+3. Tag it with the npm version, for example `sdk-v0.1.0-rc.3`:
    `git tag sdk-v<npm version> <commit> && git push origin sdk-v<npm version>`.
 
 The build job refuses a tag that does not name the npm version, a commit without passing full

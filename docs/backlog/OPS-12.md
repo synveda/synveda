@@ -3741,3 +3741,51 @@ Next steps:
    release tag that contains it. The steps are in
    [Publish the CLI to npm](../RELEASING.md#publish-the-cli-to-npm).
 2. Build the Linux client against an older glibc.
+
+### v0.4.14 release preparation (2026-12-31)
+
+At the owner's request on 2026-12-31, this preparation carries everything
+merged after v0.4.13 (`1d21225b`) through PR #224 (`a8762d35`), and PRs #225
+(guides) and #226 (npm):
+- search that reads flags, quotes and dashes in a question as plain words (CPR-17);
+- quiet runs in the console, which a person who may write to them can end (CPR-11);
+- generated Compose secrets flushed to stable storage before and after publication;
+- a KEK rewrap that no longer stops the next start: tenant convergence follows
+  recorded rewraps
+  ([ADR-0064 amendment 4](../adr/adr-0064-per-tenant-envelope-keys.md), PR #214);
+- a 15-minute health start period for realm convergence, and a teardown that can
+  take over a definite-failure lock (OPS-5, OPS-6, PR #209);
+- `serde_json` upgraded for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (FND-4);
+- scheduled PITR backups, custody generations, the sealed KEK replacement
+  ceremony and repository moves (OPS-5), which stay source-only: no release ships the `pitr` image;
+- the shorter README, site and user guides;
+- the CLI's npm package, published by its own workflow after the release;
+- the v0.4.13 publication records (PR #203).
+
+The coordinated version moves to 0.4.14 across the workspace crates, the
+adapters and console packages, the client version, the Helm chart and image
+tag, the installation markers (now unreleased) and the consumer bundle text.
+The guides still name v0.4.13, the published release. OpenAPI, the console
+client and both SDK contracts carry the new version and OpenAPI SHA-256,
+`7d5b95ee8aea2d1abc87ea56bb3597d8538a72a616cbb4503c89aba18e99e295`; the
+document is otherwise unchanged from v0.4.13. Both SDK packages and the
+LangGraph adapter's pin move to `0.1.0-rc.3` (Python `0.1.0rc3`), because
+their contract names the API version. Schema epoch 3 and the required head
+`0021` are unchanged, so v0.4.13 → v0.4.14 runs no migration. Keycloak stays
+26.7.2, and its image inputs are unchanged from v0.4.10.
+
+The release notes are rewritten to under half their length. They state
+the upgrade as a maintenance interruption of up to 30 minutes from v0.4.13
+only. The upgrade guide's table adds v0.4.13 → v0.4.14 with no drill.
+
+Next steps:
+1. Exact-source main-push CI.
+2. The nonpublishing `workflow_dispatch` release drill.
+3. The owner's go-ahead to tag `v0.4.14`, then approval of the protected
+   `release` environment.
+4. Once v0.4.14 is public, run the [npm workflow](../RELEASING.md#publish-the-cli-to-npm)
+   at the tag, then tag `sdk-v0.1.0-rc.3` on the same commit.
+5. After publication: flip the installation markers, name v0.4.14 in the
+   guides, add the npm install, list rc.3 in the SDK guide and write the
+   retained evidence record.
+6. Drill v0.4.13 → v0.4.14 with the published launchers.
