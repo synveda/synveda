@@ -145,8 +145,9 @@ safe reason yourself, as the example does, or run
   new key for each piece of work and reuse it only to retry. A retry returns the first
   result, or a `409` if that result no longer applies.
 - After a `401`, the SDK refreshes the token and retries once, but only for `GET` requests and
-  calls that need an idempotency key. Knowledge search and expand are not retried. Everything
-  else is up to you, including rate limits.
+  calls that need an idempotency key, and only if your function returns a different token.
+  Otherwise you get the `401` as an `ApiError`. Knowledge search and expand are not retried.
+  Everything else is up to you, including rate limits.
 - Appending events uses your `client_event_id` values and is never retried for you.
 - Pagination is explicit: pass the returned `after` or cursor value to the next call.
 

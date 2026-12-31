@@ -78,9 +78,10 @@ other administrator must approve each change.
 ./synveda-compose credential author
 ```
 
-The last command prints a password. Open <http://localhost:8080/console/> on the same
-machine, sign in as `synveda-demo-admin` with it, and look under **New Learnings**. A retry
-finding is waiting for review. The
+`up` prints the console's address, <http://localhost:8080/console/> unless you changed
+the port. Open it on the same machine and sign in as `synveda-demo-admin` with the
+password that the last command prints. Under **New Learnings**, a finding about
+retries is waiting for review. The
 [walkthrough](deploy/compose/PREBUILT.md#review-the-sample) shows how to approve it
 and see it arrive in a session's context.
 
@@ -110,7 +111,7 @@ synveda setup --project PROJECT_ID --observation on
 synveda adapter install --client claude-code
 ```
 
-For the local setup, the server is `http://localhost:8080`. The first `setup` lists
+For the local setup, the server is `http://localhost:8080`, or the port you chose. The first `setup` lists
 your projects; the second picks one and, with `--observation on`, records this
 repository's sessions. The other clients are `codex` and `copilot-cli`.
 

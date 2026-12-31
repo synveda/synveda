@@ -27,11 +27,12 @@ Claude Code.
 | --- | --- |
 | `SessionStart` | Opens or resumes the Synveda Session and returns the context you may read, starting with the **Synveda Session ID**. After compaction it composes the context again. It also syncs approved Skills in the background. |
 | `Stop`, `PreCompact` | Save the turn to a file on your machine. They make no network call. |
-| `SessionEnd` | Sends the saved events. A later start sends anything left over. |
+| `SessionEnd` | Sends the saved events. A later start of the same conversation sends anything left over. |
 
 The hooks never block Claude Code. If the server is down or your sign-in has
-expired, the session starts without Synveda context, and events already saved are
-sent later.
+expired, the session starts without Synveda context and its events stay on your
+machine. To send them, resume the same conversation once the server or your sign-in
+works again.
 
 - **Recall.** `recall` returns summaries and `expand` returns the full text. Both
   need the Synveda Session ID from the context block.
@@ -71,5 +72,6 @@ synveda session flush
 synveda session spool purge --acknowledged
 ```
 
-`status` shows what is held and since when, `flush` sends it now, and `purge` deletes
-what the server already has.
+`status` shows what is held and since when. `flush` sends it now, except for a
+conversation that never reached the server; resume that one instead. `purge` deletes
+events the server has answered, including any it refused.
