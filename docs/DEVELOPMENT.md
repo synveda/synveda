@@ -16,7 +16,7 @@ static checks. Install the other tools only for the area you are changing:
 | pnpm | **11.13.1** in [package.json](../package.json) | Frozen frontend workspace installation |
 | C compiler, linker, pkg-config, OpenSSL development libraries | Native TLS dependencies in [Cargo.toml](../Cargo.toml) | Rust source builds; Debian/Ubuntu packages: `build-essential pkg-config libssl-dev` |
 | Docker / Compose / Buildx | Engine **28+**, Compose **2.33.1+**, local Unix socket; embedded `default` builder for source images | Database tests and full source deployment |
-| Python | **3.11+**, locked development requirements | SDK work and `make ci`; see [SDK setup](../sdks/README.md#install-locally-and-check) |
+| Python | **3.11+**, locked development requirements | SDK work and `make ci`; see [SDK setup](../sdks/MAINTAINING.md#install-locally-and-check) |
 | Helm | **4.2.3** in CI | Chart/deployment checks; no cluster for rendering |
 
 Linux on GitHub-hosted runners is the CI reference. Source development also
@@ -134,7 +134,7 @@ outside `synveda-store`; new authoritative product SQL belongs in the store.
 | Claude hooks | `pnpm --filter @synveda/claude-code-adapter test` |
 | Codex / Copilot hooks | `pnpm --filter @synveda/claude-code-adapter build`, then `pnpm --filter @synveda/codex-adapter test` or `pnpm --filter @synveda/copilot-cli-adapter test` |
 | Public website / brand | `pnpm --filter @synveda/website check` ([preview and asset workflow](../website/README.md)) |
-| SDKs | `make sdk-check sdk-package-check` after [SDK prerequisites](../sdks/README.md#check-local-package-archives) |
+| SDKs | `make sdk-check sdk-package-check` after [SDK prerequisites](../sdks/MAINTAINING.md#check-local-package-archives) |
 | Deployment / packaging | `make check-deploy chart-lint` (Docker Compose and Helm installed; no live application implied) |
 | CI / release automation | `make check-ci`; `actionlint -shellcheck=` with actionlint 1.7.7; then the affected packaging checks in the [CI/release guide](CI.md) |
 
@@ -254,7 +254,7 @@ node scripts/generate-api-types.mjs
 ```
 
 Handler and schema descriptions are part of the emitted OpenAPI document.
-For the SDK slice, follow [its generator/check workflow](../sdks/README.md),
+For the SDK slice, follow [its generator/check workflow](../sdks/MAINTAINING.md#install-locally-and-check),
 including its whole-document digest after a description-only change.
 For changed SQL, install the SQLx CLI matching the workspace's SQLx 0.8 series,
 then regenerate against the wrapper's fresh current database:

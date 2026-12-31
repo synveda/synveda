@@ -1,99 +1,71 @@
 # Contributing to Synveda
 
-Synveda welcomes code, tests, documentation, accessibility improvements and
-reproducible bug reports. You do not need an AI assistant, a cloud account or
-paid model access to contribute. To try the product first, use the
-[Docker installation](deploy/compose/PREBUILT.md); to change its source, follow
-[the developer guide](docs/DEVELOPMENT.md).
+Bug reports, questions, documentation fixes, tests and code are all welcome. You do
+not need an AI assistant, a cloud account or paid model access.
 
-<a id="local-deployment"></a>
+## Your first change
 
-## First contribution
-
-1. Find a small change in the [code map](docs/DEVELOPMENT.md#code-map) or browse
-   [open issues](https://github.com/synveda/synveda/issues). A typo, test or
-   focused fix can go straight to a pull request. For a larger design or public
-   contract change, start a conversation in an issue before implementation;
-   GitHub Discussions is not enabled.
-2. Fork the repository on GitHub, clone your fork and create a working branch:
+1. Pick something small from the [open issues](https://github.com/synveda/synveda/issues)
+   or the [code map](docs/DEVELOPMENT.md#code-map). For a typo, a test or a
+   focused fix, open a pull request directly. For a larger design or an API change,
+   open an issue first.
+2. Fork the repository and create a branch:
 
    ```sh
    git clone https://github.com/YOUR-USERNAME/synveda.git
    cd synveda
    git switch -c fix/describe-your-change
+   make check-fast
    ```
 
-3. Follow [source setup and the fast check](docs/DEVELOPMENT.md#source-setup).
-   Make one focused change and run the checks for that area. Explain any check
-   you could not run and its missing prerequisite.
-4. Push your branch to your fork and open a PR against `synveda/synveda:main`.
-   Explain the problem, resulting behavior and validation. Screenshots help
-   for UI changes; use fictional data and exclude credentials or tenant content.
-   Documentation-only changes are welcome through the same short PR template.
+   `make check-fast` needs only Git, Make and Node. The
+   [developer guide](docs/DEVELOPMENT.md#source-setup) covers the other tools.
+3. Make one focused change and run the checks for that area.
+4. Open a pull request against `main`. Say what was wrong, what happens now, and what
+   you ran. If you could not run a check, say which and why. Add a screenshot for
+   console changes, using fictional data.
 
-Start the PR and commit subject with the feature's ID from the
-[feature inventory](docs/backlog/STATUS.md), for example
-`<ID>: clarify contributor setup`. Use IDs only there: code, comments and
-documentation name the feature in words. A small
-correction does not need a new feature, planning brief or ADR. A new feature
-needs an inventory entry and a brief while it is open. Record a new or changed
-architectural choice using the [ADR template](docs/adr/adr-0000-template.md).
-Delivered work retains its contract in tests, accepted decisions and operator
-docs; remove the completed brief. Git retains implementation history.
+Start the commit and PR subject with a feature ID from the
+[feature inventory](docs/backlog/STATUS.md), as in `FEATURE-ID: end silent runs from the
+console`. If you are not sure which one fits, ask in the PR. Use IDs only there; in
+code and documentation, name the feature in words.
 
-## Checks and coding expectations
+## Rules for code
 
-[The developer guide](docs/DEVELOPMENT.md#validation) owns the exact commands
-and prerequisites. Start with `make check-fast`, then focused tests. Rust
-changes require formatting and strict Clippy for the affected crates. Run the
-fresh database fixture for persistence or authorization changes; ordinary
-workspace tests can skip database cases when no database is supplied. Report
-those skips honestly. Hosted CI runs additional integration jobs.
+- Every read and write goes through Cedar policy. PostgreSQL row-level security is a
+  second check that keeps tenants apart. No setting or test may bypass either. The
+  [product principles](docs/SYNVEDA_SEED.md#2-product-principles-non-negotiable) explain
+  this.
+- Rust code must pass rustfmt and Clippy with no warnings. Avoid `unwrap` and panics in
+  production code, put limits on input and work, and do not leak secrets in errors.
+- Product SQL is static, checked by SQLx and kept in `synveda-store`.
+- Test the behaviour you change, including the cases that should be refused. Database
+  tests are skipped when there is no database, so run the
+  [database checks](docs/DEVELOPMENT.md#validation) for storage or access changes.
+- Do not edit generated files by hand. [Regenerate them](docs/DEVELOPMENT.md#generated-contracts).
+- Do not add compatibility code for older pre-1.0 versions.
 
-Preserve the [product invariants](docs/SYNVEDA_SEED.md#2-product-principles-non-negotiable):
-Cedar decides reads and writes, forced PostgreSQL RLS backstops tenant isolation,
-and governed changes use VedaFlow with content-free audit evidence. Tests use
-ordinary tenant transactions and test policy packs. Configuration cannot bypass
-these boundaries. Read the relevant [current ADRs](docs/adr/README.md) when
-working on them.
+A new feature needs an entry in the inventory and a short brief while it is open. A new
+architectural choice needs a [decision record](docs/adr/adr-0000-template.md). A small
+fix needs neither.
 
-Keep dependency direction, explicit control flow and bounded input/work intact.
-Prefer private items and preserve causal errors without leaking secrets or
-resource existence. Avoid unjustified panics and unchecked unwraps in production.
-Keep product SQL static, SQLx checked and in `synveda-store`. Do not introduce
-pre-1.0 compatibility paths or unrelated dependency upgrades. Add tests that
-prove changed behavior and relevant refusal cases; a prose-only correction
-usually needs the documentation checks, not a new test.
+## Writing documentation
 
-Generated OpenAPI, console types, SDK contracts and SQLx metadata must be
-regenerated from their sources. Use [the documented commands](docs/DEVELOPMENT.md#generated-contracts),
-review the diff, and avoid unrelated generated changes. Preserve the repository's
-[Apache-2.0 licence](LICENSE), [notices](NOTICE) and third-party attribution;
-do not copy code or assets without checking their terms.
+Write for someone using Synveda for the first time. Use short sentences and everyday
+words, say what to do before why, and keep each command in one place and link to it.
+Say plainly what does not work yet. Test evidence and history belong in the working
+records, not in the guides.
 
-## Documentation and review
+## Review
 
-Keep setup commands in their canonical guide and link to them elsewhere.
-Distinguish implemented behavior, deterministic replay, live verification and
-open work. Documentation links and site assets have local checks; external
-network availability is not a routine PR requirement. Keep credentials, logs,
-local inventories and session handoffs out of the change.
+Maintainers decide what is merged. Support is best effort, with no promised response
+time. You are responsible for understanding everything you submit, whatever tools you
+used to write it; please do not send bulk generated code or text you have not reviewed.
+Be respectful, and do not share other people's private information.
 
-Maintainers decide scope and merge readiness in the PR. Reviewers should be
-able to understand the change without reading an earlier agent conversation.
-Explain compatibility, security, resource bounds and rollout effects when they
-change; ordinary corrections need no large checklist. Keep unrelated cleanup
-out of a behavior change. Support and review are best effort; no response time
-or supported-version window is promised. Be respectful, discuss the work, and
-do not harass people or disclose their private information.
+Contributions are licensed under [Apache-2.0](LICENSE). Check the licence before you
+copy code or assets, and keep existing [notices](NOTICE).
 
-AI assistance is optional. Contributors remain responsible for understanding
-the diff, checking correctness and licensing, and reporting tests accurately.
-The same review standards apply to all changes. Do not submit bulk generated
-code or documentation that you have not reviewed.
+## Security
 
-## Security reports
-
-Use [private vulnerability reporting](SECURITY.md), not public issues, for
-suspected security problems. Ordinary bug reports should use minimal synthetic
-reproductions and redacted diagnostics.
+Report suspected vulnerabilities [privately](SECURITY.md), never in a public issue.

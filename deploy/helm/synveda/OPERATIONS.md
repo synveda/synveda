@@ -29,7 +29,8 @@ The gateway also waits for its first successful stored policy-pack load for
 the current authority generation. A recovered database generation requires a
 new load before requests resume, even if the process still holds an older
 compiled pack. An unavailable or invalid stored pack keeps the gateway
-unready; inspect the policy refresh logs rather than routing around the gate.
+unready; inspect the policy refresh logs rather than routing around the gate,
+and [repair the named pack](../../../docs/REFERENCE.md#a-409-about-tenant-policy).
 After startup, a complete successful sweep renews a provisional 30-second
 freshness lease. An incomplete, failed or five-second timed-out sweep cannot
 renew it; expiry withdraws readiness and cancels governed HTTP work. The

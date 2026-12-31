@@ -23,8 +23,6 @@ export const publicFiles = [
   ["website/styles.css", "styles.css"],
   ["assets/product/review-learning.png", "assets/review-learning.png"],
   ["assets/brand/synveda-lockup.svg", "assets/synveda-lockup.svg"],
-  ["assets/brand/synveda-lockup-dark.svg", "assets/synveda-lockup-dark.svg"],
-  ["assets/brand/synveda-mark.svg", "assets/synveda-mark.svg"],
   ["assets/brand/favicon.svg", "assets/favicon.svg"],
   ["assets/brand/favicon-32.png", "assets/favicon-32.png"],
   ["assets/brand/social-preview.png", "assets/social-preview.png"],

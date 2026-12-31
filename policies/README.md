@@ -10,5 +10,5 @@ apply|clear` commands use tenant-scoped storage and record explicit break-glass
 audit evidence; they are not a public-API or VedaFlow mutation path. Product
 configuration can select a successfully compiled custom entry, but cannot
 bypass Cedar, forced RLS or audit. See
-[the installation contract](../docs/INSTALL.md#governed-runtime-configuration)
+[the installation contract](../docs/INSTALL.md#settings)
 and [ADR-0089](../docs/adr/adr-0089-governed-runtime-configuration.md).

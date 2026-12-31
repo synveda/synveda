@@ -69,13 +69,13 @@ const social = svg(
   640,
   `<path fill="#F5F7F8" d="M0 0h1280v640H0z"/><path fill="${navy}" d="M896 0h384v640H896z"/>
   <g transform="translate(76 60) scale(.64)">${lockup().match(/<title[^>]*>.*?<\/title>([\s\S]*)<\/svg>/)[1]}</g>
-  ${textPath("Context for", 76, 282, 76, 600, navy, -2)}
-  ${textPath("capable agents.", 76, 370, 76, 600, navy, -2)}
-  ${textPath("Governed memory, knowledge, skills and tools.", 80, 437, 24, 400)}
+  ${textPath("Shared project memory", 76, 282, 68, 600, navy, -2)}
+  ${textPath("for coding agents", 76, 364, 68, 600, navy, -2)}
+  ${textPath("People review what agents learn before it is reused.", 80, 437, 24, 400)}
   <path stroke="#CDD5DF" d="M80 517h735"/>
-  ${textPath("Postgres-first. Self-hosted. Apache-2.0.", 80, 564, 21, 450)}
+  ${textPath("Self-hosted on PostgreSQL. Apache-2.0.", 80, 564, 21, 450)}
   <g transform="translate(952 180) scale(1.08)">${darkMark}</g>`,
-  "Synveda — Context for capable agents",
+  "Synveda: shared project memory for coding agents",
 );
 
 const outputs = new Map([
