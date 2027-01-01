@@ -25,6 +25,37 @@ anonymous download. Its upload-only failure was recovered from the original
 workflow artifacts; that workflow remains failed while its installation jobs
 and recovered release are verified. v0.3.0 also remains immutable.
 
+## Controlled evaluation v0.4.14
+
+The [controlled evaluation v0.4.14 release](https://github.com/synveda/synveda/releases/tag/v0.4.14)
+uses exact source `cfe16b420b63e93db12173b4cad815d96c79a950`. Its
+[full main-push CI](https://github.com/synveda/synveda/actions/runs/52989578966),
+[nonpublishing Release drill](https://github.com/synveda/synveda/actions/runs/52997996134) and owner-approved
+[tagged publication](https://github.com/synveda/synveda/actions/runs/53015948521)
+each passed on their first attempt, and no recovery was needed.
+
+On 2027-01-01 all 55 public files were downloaded anonymously. They matched
+GitHub's asset digests and the run's `verified-release-assets` artifact, and
+all 53 payloads matched the signed inventory. The inventory's attestation
+verified for the exact tag and source and the release workflow on a
+GitHub-hosted runner. The tag's own `scripts/check-release-assets.mjs` passed
+the assets as qualified without changing the signed checksum bytes. The chart
+is byte-identical to the drill's. As before, the console and plugin archives
+differ from the drill's only by entry timestamps, and the reference bundle only
+in its image digest pins.
+
+This is the first release with the CLI on npm. The
+[npm workflow](https://github.com/synveda/synveda/actions/runs/53080040041) ran at the tag and
+published `@synveda/cli` 0.4.14. The published archive is the one that the run
+tested on four native runners.
+
+No Extended Tests run used this commit. The
+[retained record](../demos/evidence/ops12-0414-controlled-release.json) binds
+source, run IDs and attempts, inventory and report hashes, published chart
+bytes and the npm package. The same limits as v0.4.13 apply, and the three
+guide-only trials remain pending. The v0.4.13 → v0.4.14 upgrade, which runs no
+migration, was not drilled before publication.
+
 ## Controlled evaluation v0.4.13
 
 The [controlled evaluation v0.4.13 release](https://github.com/synveda/synveda/releases/tag/v0.4.13)
@@ -568,21 +599,18 @@ gh workflow run cli-npm-release.yml --ref "v$VERSION"
 
 The workflow checks the release's attestation, installs and runs the package on macOS and Linux, then
 waits for approval of the `release` environment and publishes. To rehearse without publishing, run it
-from `main` and name a published release: `--ref main -f version=0.4.13`. A rehearsal tests the
+from `main` and name a published release: `--ref main -f version=0.4.14`. A rehearsal tests the
 current launcher and installer with that release's client.
 
 If it fails before publishing, fix the cause and run it again. npm never accepts the same version
 twice. Deprecate a defective version with `npm deprecate`; do not unpublish it.
 
-Before the first publication, the `@synveda` scope owner does this once:
+npm may take a few minutes to show a new version after the workflow succeeds.
 
-1. npm can trust a workflow only for a package that already exists, so publish a placeholder by hand,
-   version `0.0.0-bootstrap.0`, and deprecate it.
-2. In the package's settings on npm, add a trusted publisher: repository `synveda/synveda`, workflow
-   `cli-npm-release.yml`, environment `release`. Under **Allowed actions**, tick `npm publish`. npm
-   drops a trusted publisher that has not published within two days, so do this just before the release.
-3. After the first release is published, add `npm install -g @synveda/cli` to the
-   [agent setup guide](AGENT_SETUP.md) and README.
+The package trusts one publisher: repository `synveda/synveda`, workflow `cli-npm-release.yml`,
+environment `release`, allowed to run `npm publish`. To change it, the `@synveda` scope owner deletes it
+in the package's settings on npm and adds a new one. npm does not check the values until the next
+publication, and drops a new publisher that has not published within two days.
 
 ## Docker Hub token setup
 

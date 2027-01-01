@@ -4,8 +4,8 @@ This guide runs the released Docker bundle on one machine: a local evaluation on
 `localhost`, or an HTTPS deployment that can use your own PostgreSQL and identity
 provider.
 
-<!-- installation-version: 0.4.14; publication: unreleased -->
-The current release is v0.4.13, an evaluation release.
+<!-- installation-version: 0.4.14; publication: published -->
+The current release is v0.4.14, an evaluation release.
 
 ## Download and verify
 

@@ -1,0 +1,655 @@
+{
+  "schema_version": 1,
+  "feature_ids": [
+    "CPR-11",
+    "CPR-17",
+    "OPS-5",
+    "OPS-6",
+    "OPS-11",
+    "OPS-12"
+  ],
+  "qualification": "controlled evaluation release; production readiness unchanged",
+  "recorded_at": "2027-01-01T03:13:50Z",
+  "version": "0.4.14",
+  "tag": "v0.4.14",
+  "source_sha": "cfe16b420b63e93db12173b4cad815d96c79a950",
+  "release": {
+    "url": "https://github.com/synveda/synveda/releases/tag/v0.4.14",
+    "id": 505901596,
+    "published_at": "2026-12-31T22:39:32Z",
+    "draft": false,
+    "assets": 55
+  },
+  "exact_source_runs": [
+    {
+      "role": "full main-push CI",
+      "id": 52989578966,
+      "url": "https://github.com/synveda/synveda/actions/runs/52989578966",
+      "source": "cfe16b420b63e93db12173b4cad815d96c79a950",
+      "conclusion": "success",
+      "successful_jobs": 29,
+      "skipped_jobs": [],
+      "attempts": 1
+    },
+    {
+      "role": "nonpublishing Release",
+      "id": 52997996134,
+      "url": "https://github.com/synveda/synveda/actions/runs/52997996134",
+      "source": "cfe16b420b63e93db12173b4cad815d96c79a950",
+      "conclusion": "success",
+      "successful_jobs": 15,
+      "skipped_jobs": [
+        "Publish verified release"
+      ],
+      "attempts": 1
+    },
+    {
+      "role": "tagged qualification and publication",
+      "id": 53015948521,
+      "url": "https://github.com/synveda/synveda/actions/runs/53015948521",
+      "source": "cfe16b420b63e93db12173b4cad815d96c79a950",
+      "conclusion": "success",
+      "successful_jobs": 16,
+      "skipped_jobs": [],
+      "attempts": 1,
+      "release_environment_approvals": 3
+    }
+  ],
+  "other_runs_on_source": [
+    {
+      "workflow": "CLI npm release",
+      "event": "workflow_dispatch",
+      "ref": "main",
+      "id": 52998000033,
+      "url": "https://github.com/synveda/synveda/actions/runs/52998000033",
+      "conclusion": "success",
+      "successful_jobs": 5,
+      "skipped_jobs": [
+        "Publish to npm"
+      ],
+      "attempts": 1,
+      "rehearsed_release": "0.4.13",
+      "release_gate": false
+    },
+    {
+      "workflow": "CLI npm release",
+      "event": "workflow_dispatch",
+      "ref": "v0.4.14",
+      "id": 53080040041,
+      "url": "https://github.com/synveda/synveda/actions/runs/53080040041",
+      "conclusion": "success",
+      "successful_jobs": 6,
+      "skipped_jobs": [],
+      "attempts": 1,
+      "release_environment_approvals": 1,
+      "release_gate": false
+    }
+  ],
+  "npm_package": {
+    "name": "@synveda/cli",
+    "version": "0.4.14",
+    "dist_tag": "latest",
+    "published_at": "2027-01-01T03:10:12.743Z",
+    "tarball_sha256": "71c02cfbdb6f8ce7b91c82500febbb727fdefaab475ef0fc9327e0121869f3e0",
+    "integrity": "sha512-qq4AISPlm9MbRw5MBR++MA0hIBuoq0e519gbplDGDhOyxApHB5Zqeasb8DI3y7VSHgUmurYQBG9o+9L9Bsm2ZA==",
+    "files": 7,
+    "matches_the_tested_archive": true,
+    "registry_signature_and_provenance": "npm audit signatures passed",
+    "installed_from_the_registry": [
+      "macOS arm64",
+      "Debian 13 arm64 container (node:22-trixie)"
+    ]
+  },
+  "publisher_verification": {
+    "result": "passed",
+    "verified_on": "2027-01-01",
+    "verifier": "gh 2.100.0 attestation verify --bundle",
+    "repo": "synveda/synveda",
+    "signer_workflow": "synveda/synveda/.github/workflows/release.yml",
+    "source_ref": "refs/tags/v0.4.14",
+    "source_digest": "cfe16b420b63e93db12173b4cad815d96c79a950",
+    "cert_oidc_issuer": "https://token.actions.githubusercontent.com",
+    "predicate_type": "https://slsa.dev/provenance/v1",
+    "deny_self_hosted_runners": true,
+    "signing_run": "https://github.com/synveda/synveda/actions/runs/53015948521/attempts/1",
+    "checksum_inventory_sha256": "b7c1298892061d527466c778903172d602a3e0f9f28103f6801efcaff7ba8d4f",
+    "attestation_bundle_sha256": "ceef5c4e812f550a1175b73843aa296cee0f21eb2e3159cd12cb98b1c09971d8"
+  },
+  "inventory": {
+    "payloads": 53,
+    "public_files": 55,
+    "github_asset_digests_matched": 55,
+    "unique_payload_checksums_verified": 53,
+    "public_files_match_verified_release_assets_artifact": true,
+    "canonical_validation": "scripts/check-release-assets.mjs from the v0.4.14 tag: true qualified; 53 assets passed, signed checksum bytes unchanged",
+    "native_rust_spdx_and_inventory_sidecars": 20,
+    "chart_sha256": "85b43f11646dd8224af4887b095ee241865e672388670865218e806e01072b6f",
+    "chart_matches_same_source_dry_run": true,
+    "console_and_plugin_archives_vs_dry_run": "file contents identical; archive bytes differ by entry timestamps",
+    "reference_bundle_vs_dry_run": "differs only in 80 image digest lines; the dry run pins its own candidate images",
+    "oci_chart_byte_comparison": "both native tagged public-verification jobs passed",
+    "postgresql_images": "bundled PG_VERSION 17.11-1.pgdg12+2; CloudNativePG tag 17.11-synveda-0.4.14"
+  },
+  "native_clients": [
+    {
+      "target": "darwin-arm64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "3433ae8849f9dc01edc3204c88bf6f73a781d97869609e7a026ff300b551a439",
+      "report": "synveda-client-report-darwin-arm64.json",
+      "report_sha256": "2c42f21ee8918e505ba53f067423246aa650a8edb7cf69fa2818df2613d1ddff",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "codex-extracted-lifecycle-replay",
+        "copilot-cli-extracted-lifecycle-replay"
+      ]
+    },
+    {
+      "target": "darwin-x86_64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "58959b63132f14e7619806a96d0d92982496bbe2b953b7f9241538e0a093b258",
+      "report": "synveda-client-report-darwin-x86_64.json",
+      "report_sha256": "71637bb52af9d5b683a44308a265b6537051bdb591a63a914e067103db2c5914",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "codex-extracted-lifecycle-replay",
+        "copilot-cli-extracted-lifecycle-replay"
+      ]
+    },
+    {
+      "target": "linux-arm64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "c478e48aa249e85fb2ec00d7eccfb87d7b7dae2fe24feec49304c4804bb0af3f",
+      "report": "synveda-client-report-linux-arm64.json",
+      "report_sha256": "b2b1d654c98a52c4da108c27e2010e502d2802644398c3af9447fc0698f0349d",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "codex-extracted-lifecycle-replay",
+        "copilot-cli-extracted-lifecycle-replay"
+      ]
+    },
+    {
+      "target": "linux-x86_64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "14d7a357a66e0f7e1cf713860ee1984dff4dbfd750c74ef58f91b1b90db6319b",
+      "report": "synveda-client-report-linux-x86_64.json",
+      "report_sha256": "cf14c3d0bfa95d958205c20d73fda4ef311efdfd6b56a439dfa066711de78740",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "codex-extracted-lifecycle-replay",
+        "copilot-cli-extracted-lifecycle-replay"
+      ]
+    },
+    {
+      "target": "windows-arm64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "e3d5f16db1c9eb35457ade66fd255d01d92b7632c8e81aeefa10ef8f14f9b74d",
+      "report": "synveda-client-report-windows-arm64.json",
+      "report_sha256": "1257fe36f1ac1c4af6144f657cec9d5433f3e1fc89a9dec734373407529dfa7f",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "native-windows-private-storage-interoperability",
+        "bounded-download-sharing-lock-cleanup",
+        "publisher-policy-and-pre-execution-refusal",
+        "duplicate-checksum-launcher-drift-and-interrupted-lock-refusal",
+        "unsafe-zip-and-overlapping-install-root-refusal"
+      ]
+    },
+    {
+      "target": "windows-x86_64",
+      "cli_version": "synveda 0.4.14",
+      "archive_sha256": "6160496b8a450ea5f205edecc6c8573cab7fa87c8d7eeaae283a13a8f2b6a25f",
+      "report": "synveda-client-report-windows-x86_64.json",
+      "report_sha256": "2782ed9927f6655fafdb8adedb8a7b2d0bb6f0fa4fe989173e9829d7db335ed1",
+      "checks": [
+        "pinned-node-dependency-and-notice-inventory",
+        "licence-and-notice-carriage",
+        "native-identity-and-client-only-inventory",
+        "restricted-path-install-cli-and-three-hook-launches",
+        "private-install-without-harness-or-credential-mutation",
+        "repeat-install-preserves-deployment-state",
+        "packaged-authentication-lifecycle",
+        "native-windows-private-storage-interoperability",
+        "bounded-download-sharing-lock-cleanup",
+        "publisher-policy-and-pre-execution-refusal",
+        "duplicate-checksum-launcher-drift-and-interrupted-lock-refusal",
+        "unsafe-zip-and-overlapping-install-root-refusal"
+      ]
+    }
+  ],
+  "native_image_and_deployment_reports": [
+    {
+      "platform": "linux/amd64",
+      "same_tagged_run_reports": {
+        "candidate": {
+          "file": "release-candidate-amd64.json",
+          "sha256": "321a944e40f157501cd0149b344f98bc57b801405cf06a3698acf3366b23c532"
+        },
+        "local-images": {
+          "file": "release-local-images-amd64.json",
+          "sha256": "e16cb8b9feecdc5ecc781b2fb6dd4ea7445c20fe0fd12f885af7a815bb61abb4"
+        },
+        "docker": {
+          "file": "release-docker-amd64.json",
+          "sha256": "7bb30d12427d9bfddde1332a22d999307fd65c1c27301ca11f8165f0d288bd6c",
+          "passed_checks": 7,
+          "passed_fault_checks": 5
+        },
+        "consumer": {
+          "file": "release-consumer-amd64.json",
+          "sha256": "b738527f782ac7256b3439b55e98636b2b919893a36599eb4803110e97e84bd0",
+          "passed_checks": 20
+        },
+        "kubernetes": {
+          "file": "release-kubernetes-amd64.json",
+          "sha256": "aa6705d6bbb03be4617e96fc333acb2bda80ad166b5359f26263e578ba7666f1",
+          "ownership_modes": [
+            "bundled-external",
+            "bundled-packaged",
+            "external-external",
+            "external-packaged"
+          ],
+          "day_two_scope_flags_false": [
+            "backup.encryptedOffHostCopy",
+            "gatewayShutdown.inFlightHttpDrainTested",
+            "interruptedJob.exactlyOnceProviderEffects"
+          ]
+        },
+        "images": {
+          "file": "release-images-amd64.json",
+          "sha256": "f2131be5b90b6278373ee801507ee5ead8eec7e1f64bc1d703f473fd293a4b5b"
+        }
+      },
+      "anonymous_registries": [
+        "dockerhub",
+        "ghcr"
+      ]
+    },
+    {
+      "platform": "linux/arm64",
+      "same_tagged_run_reports": {
+        "candidate": {
+          "file": "release-candidate-arm64.json",
+          "sha256": "cfa9d514e99038b9ab1ef5174921e7c8a3655bf22ea351188bd91bbc9d0eeef4"
+        },
+        "local-images": {
+          "file": "release-local-images-arm64.json",
+          "sha256": "2e010f26b804fd89367dea900acb4ae627e8ea72a2b9e6da33e142125fc0d61a"
+        },
+        "docker": {
+          "file": "release-docker-arm64.json",
+          "sha256": "7f226514c1664c61ceacda472f221e89311d9155a7644e8c82161409fab49c6c",
+          "passed_checks": 7,
+          "passed_fault_checks": 5
+        },
+        "consumer": {
+          "file": "release-consumer-arm64.json",
+          "sha256": "07dbebd517d043a0fad40b36210d7aa68945d2b2a7c6757cce2b148a8047fe1d",
+          "passed_checks": 20
+        },
+        "kubernetes": {
+          "file": "release-kubernetes-arm64.json",
+          "sha256": "8c52b1e8f23d0bd6cd4af3e7715003ea315ac885f174df41fb1850e417085279",
+          "ownership_modes": [
+            "bundled-external",
+            "bundled-packaged",
+            "external-external",
+            "external-packaged"
+          ],
+          "day_two_scope_flags_false": [
+            "backup.encryptedOffHostCopy",
+            "gatewayShutdown.inFlightHttpDrainTested",
+            "interruptedJob.exactlyOnceProviderEffects"
+          ]
+        },
+        "images": {
+          "file": "release-images-arm64.json",
+          "sha256": "9a87f006a8363a24eb5b2fef172947cd29a76db677763545149f3fae165c5dbb"
+        }
+      },
+      "anonymous_registries": [
+        "dockerhub",
+        "ghcr"
+      ]
+    }
+  ],
+  "public_assets": [
+    {
+      "name": "SHA256SUMS",
+      "bytes": 5574,
+      "sha256": "b7c1298892061d527466c778903172d602a3e0f9f28103f6801efcaff7ba8d4f"
+    },
+    {
+      "name": "SHA256SUMS.sigstore.json",
+      "bytes": 10688,
+      "sha256": "ceef5c4e812f550a1175b73843aa296cee0f21eb2e3159cd12cb98b1c09971d8"
+    },
+    {
+      "name": "release-candidate-amd64.json",
+      "bytes": 73784,
+      "sha256": "321a944e40f157501cd0149b344f98bc57b801405cf06a3698acf3366b23c532"
+    },
+    {
+      "name": "release-candidate-arm64.json",
+      "bytes": 73788,
+      "sha256": "cfa9d514e99038b9ab1ef5174921e7c8a3655bf22ea351188bd91bbc9d0eeef4"
+    },
+    {
+      "name": "release-consumer-amd64.json",
+      "bytes": 2695,
+      "sha256": "b738527f782ac7256b3439b55e98636b2b919893a36599eb4803110e97e84bd0"
+    },
+    {
+      "name": "release-consumer-arm64.json",
+      "bytes": 2698,
+      "sha256": "07dbebd517d043a0fad40b36210d7aa68945d2b2a7c6757cce2b148a8047fe1d"
+    },
+    {
+      "name": "release-docker-amd64.json",
+      "bytes": 2382,
+      "sha256": "7bb30d12427d9bfddde1332a22d999307fd65c1c27301ca11f8165f0d288bd6c"
+    },
+    {
+      "name": "release-docker-arm64.json",
+      "bytes": 2385,
+      "sha256": "7f226514c1664c61ceacda472f221e89311d9155a7644e8c82161409fab49c6c"
+    },
+    {
+      "name": "release-images-amd64.json",
+      "bytes": 254838,
+      "sha256": "f2131be5b90b6278373ee801507ee5ead8eec7e1f64bc1d703f473fd293a4b5b"
+    },
+    {
+      "name": "release-images-arm64.json",
+      "bytes": 254847,
+      "sha256": "9a87f006a8363a24eb5b2fef172947cd29a76db677763545149f3fae165c5dbb"
+    },
+    {
+      "name": "release-kubernetes-amd64.json",
+      "bytes": 23399,
+      "sha256": "aa6705d6bbb03be4617e96fc333acb2bda80ad166b5359f26263e578ba7666f1"
+    },
+    {
+      "name": "release-kubernetes-arm64.json",
+      "bytes": 23400,
+      "sha256": "8c52b1e8f23d0bd6cd4af3e7715003ea315ac885f174df41fb1850e417085279"
+    },
+    {
+      "name": "release-local-images-amd64.json",
+      "bytes": 151503,
+      "sha256": "e16cb8b9feecdc5ecc781b2fb6dd4ea7445c20fe0fd12f885af7a815bb61abb4"
+    },
+    {
+      "name": "release-local-images-arm64.json",
+      "bytes": 151510,
+      "sha256": "2e010f26b804fd89367dea900acb4ae627e8ea72a2b9e6da33e142125fc0d61a"
+    },
+    {
+      "name": "synveda-0.4.14-darwin-arm64-synveda-gateway.spdx.json",
+      "bytes": 785353,
+      "sha256": "12859a3e0968b8d21972710f46c8345ed322fb19bd414a489956c723cec79ec1"
+    },
+    {
+      "name": "synveda-0.4.14-darwin-arm64-synveda-worker.spdx.json",
+      "bytes": 784293,
+      "sha256": "719cb2a98237160421ddc84815e566bb539ecfba311407570ecef03a0fb5b050"
+    },
+    {
+      "name": "synveda-0.4.14-darwin-arm64-synveda.spdx.json",
+      "bytes": 691082,
+      "sha256": "d40e8873e455eaf56c6cbf3640c0943cc9516563a77939b86228f0e6e5594c67"
+    },
+    {
+      "name": "synveda-0.4.14-darwin-arm64.rust-sbom.json",
+      "bytes": 3197,
+      "sha256": "6134e7a6e8bd954374815556eb352e9d8b31a467083bc9a4782ecd793e56b5e3"
+    },
+    {
+      "name": "synveda-0.4.14-darwin-arm64.tar.gz",
+      "bytes": 42999330,
+      "sha256": "fb24195902dc46c9073990a1f67f1331e67800eef4e63ddc753175b6adeeceff"
+    },
+    {
+      "name": "synveda-0.4.14-linux-x86_64-synveda-gateway.spdx.json",
+      "bytes": 788261,
+      "sha256": "cb67ef6f88514c32e2135d97d8c7b25b6d5a77167c61e06f22b8b31658c5d990"
+    },
+    {
+      "name": "synveda-0.4.14-linux-x86_64-synveda-worker.spdx.json",
+      "bytes": 787198,
+      "sha256": "25b79f1b45d0582b1c563362886f97094743a16b0ed74b99055329759a90faf1"
+    },
+    {
+      "name": "synveda-0.4.14-linux-x86_64-synveda.spdx.json",
+      "bytes": 692560,
+      "sha256": "8bfcb6cac27523538145846105d65c7cf4debed41a800e8470651cade4ddb921"
+    },
+    {
+      "name": "synveda-0.4.14-linux-x86_64.rust-sbom.json",
+      "bytes": 3196,
+      "sha256": "f8b95a86682335a22e292fc5c6b7d0ad4ab365be162c0f77ebe936d1a37fdabd"
+    },
+    {
+      "name": "synveda-0.4.14-linux-x86_64.tar.gz",
+      "bytes": 49628617,
+      "sha256": "105f9cb639ccb88270aff21aa8235c09597f5d9c4edde710b3eb77c8ba2e0be9"
+    },
+    {
+      "name": "synveda-0.4.14.tgz",
+      "bytes": 164190,
+      "sha256": "85b43f11646dd8224af4887b095ee241865e672388670865218e806e01072b6f"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-arm64.rust-sbom.json",
+      "bytes": 1495,
+      "sha256": "320954c18918d7c1b33c1bf7a1c15cc710e156f35ced6cba93c8275c9bec96d5"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-arm64.spdx.json",
+      "bytes": 691082,
+      "sha256": "82975ee80f0c8580821c7b62cee1b35b6e3cde450d58188ad80080d8e603b734"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-arm64.tar.gz",
+      "bytes": 49303831,
+      "sha256": "3433ae8849f9dc01edc3204c88bf6f73a781d97869609e7a026ff300b551a439"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-x86_64.rust-sbom.json",
+      "bytes": 1498,
+      "sha256": "166a4cdf3c99ab8adde29ef84f899e99cb56d968d52436a15102d21a3184c998"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-x86_64.spdx.json",
+      "bytes": 695149,
+      "sha256": "5fbba7fc62561a8e8226482803b6a5742b91fa44cc4468c82e11bde3ba46a612"
+    },
+    {
+      "name": "synveda-client-0.4.14-darwin-x86_64.tar.gz",
+      "bytes": 51131240,
+      "sha256": "58959b63132f14e7619806a96d0d92982496bbe2b953b7f9241538e0a093b258"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-arm64.rust-sbom.json",
+      "bytes": 1491,
+      "sha256": "632f3a81103e7f34709cc8a21cd9acda21a590115fa12ed7d0356b5658c36c6e"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-arm64.spdx.json",
+      "bytes": 688493,
+      "sha256": "0f0879d06c2410ccdf9144bb548a3970a81bea49a0475d83f0302b88657e88a6"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-arm64.tar.gz",
+      "bytes": 54876768,
+      "sha256": "c478e48aa249e85fb2ec00d7eccfb87d7b7dae2fe24feec49304c4804bb0af3f"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-x86_64.rust-sbom.json",
+      "bytes": 1494,
+      "sha256": "205e83bc42d8d6c456104dbd242a6fa922b7003f2c94816e83a912107fa6cc31"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-x86_64.spdx.json",
+      "bytes": 692560,
+      "sha256": "4aabc9d707559ea3d74c2fdede4c7794da1c62105101d4c4f650078c199b9049"
+    },
+    {
+      "name": "synveda-client-0.4.14-linux-x86_64.tar.gz",
+      "bytes": 55877710,
+      "sha256": "14d7a357a66e0f7e1cf713860ee1984dff4dbfd750c74ef58f91b1b90db6319b"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-arm64.rust-sbom.json",
+      "bytes": 1500,
+      "sha256": "323f6517d3350da8f65e15e24df93882067294d1dfb3b2a4e0e809ba2119a938"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-arm64.spdx.json",
+      "bytes": 717732,
+      "sha256": "59d04b814b440fbd4c1484a9e9e6f3c43bb31cbffad848941a35f0ac75ad0e82"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-arm64.zip",
+      "bytes": 40281246,
+      "sha256": "e3d5f16db1c9eb35457ade66fd255d01d92b7632c8e81aeefa10ef8f14f9b74d"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-x86_64.rust-sbom.json",
+      "bytes": 1503,
+      "sha256": "b90979f2dc10aa66000dd53f6103f1dbb76d5f5d93a41890b9b4bf5f26ee8206"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-x86_64.spdx.json",
+      "bytes": 722805,
+      "sha256": "8eb5d88393fb0efddb08ad99d2a6ba461b73b38aaa838002467f3ad9125b8d6b"
+    },
+    {
+      "name": "synveda-client-0.4.14-windows-x86_64.zip",
+      "bytes": 45023336,
+      "sha256": "6160496b8a450ea5f205edecc6c8573cab7fa87c8d7eeaae283a13a8f2b6a25f"
+    },
+    {
+      "name": "synveda-client-report-darwin-arm64.json",
+      "bytes": 3646,
+      "sha256": "2c42f21ee8918e505ba53f067423246aa650a8edb7cf69fa2818df2613d1ddff"
+    },
+    {
+      "name": "synveda-client-report-darwin-x86_64.json",
+      "bytes": 3647,
+      "sha256": "71637bb52af9d5b683a44308a265b6537051bdb591a63a914e067103db2c5914"
+    },
+    {
+      "name": "synveda-client-report-linux-arm64.json",
+      "bytes": 3643,
+      "sha256": "b2b1d654c98a52c4da108c27e2010e502d2802644398c3af9447fc0698f0349d"
+    },
+    {
+      "name": "synveda-client-report-linux-x86_64.json",
+      "bytes": 3643,
+      "sha256": "cf14c3d0bfa95d958205c20d73fda4ef311efdfd6b56a439dfa066711de78740"
+    },
+    {
+      "name": "synveda-client-report-windows-arm64.json",
+      "bytes": 3811,
+      "sha256": "1257fe36f1ac1c4af6144f657cec9d5433f3e1fc89a9dec734373407529dfa7f"
+    },
+    {
+      "name": "synveda-client-report-windows-x86_64.json",
+      "bytes": 3809,
+      "sha256": "2782ed9927f6655fafdb8adedb8a7b2d0bb6f0fa4fe989173e9829d7db335ed1"
+    },
+    {
+      "name": "synveda-cnpg-image-0.4.14.yaml",
+      "bytes": 222,
+      "sha256": "0fae642c900174adefbd77e23eb88979cf95c53ab85242cdc857258cd1bb78fd"
+    },
+    {
+      "name": "synveda-console-0.4.14.tar.gz",
+      "bytes": 549484,
+      "sha256": "1d28752d62457a5c12a0ad1d3e3dd971f8a50ca705c3989cd0300144c28a6bde"
+    },
+    {
+      "name": "synveda-images-0.4.14.yaml",
+      "bytes": 535,
+      "sha256": "efc8d4f12d718f84f3357c12501ccbbe1a12a832ef9d0c6dc5940699e89ab052"
+    },
+    {
+      "name": "synveda-plugin-0.4.14.tar.gz",
+      "bytes": 117051,
+      "sha256": "7901a52ca6b38fc2e49c9dfbd3bb7fc2ca4668410484aeecda1519f8d55be58c"
+    },
+    {
+      "name": "synveda-reference-0.4.14.tar.gz",
+      "bytes": 137913,
+      "sha256": "651e1df942144ff5142be8506fd8bd5f4298a02afb2ead978853c30a0e425ee5"
+    },
+    {
+      "name": "synveda-registry-images-0.4.14.json",
+      "bytes": 21475,
+      "sha256": "3e3551080ef546687ab5967a0059ef63746d3c04b3a2a47c0d8472f0af3926c1"
+    }
+  ],
+  "guide_download_blocks": {
+    "readme": "run unchanged in a new empty directory: publisher, checksum and extraction passed; the Docker guide points to this block",
+    "helm_guide": "run unchanged in a new empty directory: publisher, the three checksums and chart extraction passed"
+  },
+  "limits": {
+    "unfamiliar_engineer_guide_only_trials": [
+      "not run",
+      "not run",
+      "not run"
+    ],
+    "setup_time_claim": false,
+    "additional_platform_support_claim": false,
+    "production_readiness": "Not ready",
+    "shared_first_human_https_admission": "pending",
+    "real_issuer_and_native_vendor_model_use_from_client_archives": "pending",
+    "OS_code_signatures_and_notarisation": "absent",
+    "complete_third_party_inventory_and_notice_provenance": "open",
+    "published_artifacts_postgresql_majors_tested": [
+      "17"
+    ],
+    "exact_source_postgresql_14_to_18_acceptance": "hosted CI on the exact source only",
+    "published_N_minus_1_upgrade": "v0.4.13 → v0.4.14 not drilled before publication; it runs no migration; source tests only",
+    "open_transition_exercised_by_a_published_pair": true,
+    "read_only_check_and_launcher_message_drilled_from_published_bundles": false,
+    "maintenance_window_maximum": "not set",
+    "published_sample_on_standard_root_with_four_demo_accounts": "run on v0.4.8; not rerun on v0.4.9 to v0.4.14",
+    "native_windows_installer_and_browser_sign_in": "not run on a Windows host",
+    "native_codex_and_copilot_adapter_install_from_published_archives": "run on v0.4.8; not rerun on v0.4.9 to v0.4.14",
+    "tenant_erasure": "interim fixture rules; not production-qualified",
+    "compose_proxy_forwarded_address_live_acceptance": "not run",
+    "manifest_delivery_quality_claim": "none; the 10-question LongMemEval comparison does not show that manifest delivery answers better"
+  },
+  "local_orbstack_evidence": "Existing OPS-11 source probes retain their original image/CLI/source identities; they are not substituted for tagged artifact qualification."
+}

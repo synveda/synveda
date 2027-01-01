@@ -43,7 +43,7 @@ decisions. The Docker setup below calls no model, embedding or analytics service
 <a id="run-with-prebuilt-docker-images"></a>
 ## Try it locally
 
-<!-- installation-version: 0.4.14; publication: unreleased -->
+<!-- installation-version: 0.4.14; publication: published -->
 You need a Linux machine (AMD64 or ARM64) with a browser, Docker Engine 28+,
 Compose 2.33.1+ and about 6 GiB of memory for Docker. To verify the download you
 need the [GitHub CLI](https://cli.github.com/) 2.68 or later; the Ubuntu and Debian
@@ -53,8 +53,8 @@ spaces. macOS, Docker Desktop and WSL2 are not supported yet.
 Download the bundle, check who published it, and unpack it:
 
 ```sh
-V=0.4.13
-SOURCE_SHA=1d21225ba8d3a287b2a4730b56a55566c5fbb024
+V=0.4.14
+SOURCE_SHA=cfe16b420b63e93db12173b4cad815d96c79a950
 mkdir "synveda-$V" && cd "synveda-$V" &&
 curl -fL --remote-name-all "https://github.com/synveda/synveda/releases/download/v$V/{SHA256SUMS,SHA256SUMS.sigstore.json,synveda-reference-$V.tar.gz}" &&
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
@@ -91,14 +91,20 @@ and see it arrive in a session's context.
 
 Do this on the machine where you use your agent. The
 [agent setup guide](docs/AGENT_SETUP.md) explains each step, how to check it worked
-and how to undo it. Install the CLI:
+and how to undo it. On macOS or Linux with Node 22 or later, install the CLI from npm:
+
+```sh
+npm install -g @synveda/cli
+```
+
+Without Node, use the installer. It needs the GitHub CLI 2.68 or later to verify the
+release:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/synveda/synveda/main/scripts/install.sh | sh
 ```
 
-It needs the GitHub CLI 2.68 or later to verify the release, and on Linux glibc 2.39
-or later, such as Ubuntu 24.04 or Debian 13. On Windows, run
+On Linux, both need glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13. On Windows, run
 `powershell -NoProfile -Command "irm https://raw.githubusercontent.com/synveda/synveda/main/scripts/install.ps1 | iex"`
 instead.
 
@@ -151,7 +157,7 @@ setup steps and capabilities. This list comes from the
 
 ## Project status
 
-v0.4.13 is an evaluation release. Use it to try Synveda, not to run something you
+v0.4.14 is an evaluation release. Use it to try Synveda, not to run something you
 depend on:
 
 - It runs one gateway and one worker. There is no high availability.
