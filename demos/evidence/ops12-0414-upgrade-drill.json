@@ -1,0 +1,913 @@
+{
+  "schema_version": 1,
+  "feature_ids": [
+    "OPS-6",
+    "OPS-12"
+  ],
+  "recorded_at": "2027-01-01",
+  "decision": "docs/adr/adr-0156-quiesced-release-upgrade-and-restore-rollback.md",
+  "qualification": "Published v0.4.13 -> v0.4.14 Docker evaluation upgrade with both releases' published bundles, images and launchers, on one Linux arm64 Docker engine, from a fresh v0.4.13 installation (portable lineage 0011-0021). Both releases require head 0021, so the pair runs no migration: no transition opens and the writer drain does not run. It is the first published drill of the launcher messages that state only the recovery direction (ADR-0156 amendment 3), which both launchers carry. Logical backup on the same host. Not the published lineage, not off-host recovery, not Kubernetes, and not the v0.4.12 -> v0.4.13 pair.",
+  "outcome": {
+    "clean_upgrade": "passed: 283 s receipt, 281 s readiness gap, inside the owner's 30-minute maximum; 0021 -> 0021 in 0.3 s; apart from the stamp's updated_at, every row, the ledger, the catalogue and the audit prefix were unchanged",
+    "no_pending_migration_with_writers_connected": "passed: v0.4.14 migrate reported 0021 -> 0021 in 0.3 s and refreshed only the stamp's updated_at",
+    "installed_release_against_upgraded_database": "observed: v0.4.13's gateway and worker, run in v0.4.14's prepared graph, accepted the upgraded database's authority and reported healthy; v0.4.13's read-only check passed, and its migrate changed only updated_at",
+    "interrupted_stamp": "passed: over a hand-set 0019..0021 marker and the 0021 ledger, v0.4.14's gateway and worker refused at their epoch stage and its read-only check exited 1; v0.4.14 migrate returned the marker to 0021 and changed nothing else but updated_at",
+    "upgrade_with_injections": "passed: a held migration boundary lock, the same lock over a hand-set open transition, the new gateway stopped after migrate completed, and a changed evaluation.json on a resume each refused with exit 78; the same command then completed",
+    "rollback_by_restore": "passed once with the v0.4.13 bundle: the pristine pre-upgrade set, matching apart from updated_at and the known flattened constraint text",
+    "launcher_messages": "passed: the completion message, the message after a failure in migrated and the message after a preparation failure on a resume from migrated give only the rerun and restore direction; none says that a migration ran or that the installed release cannot serve the database",
+    "predeclared": "every expected result held"
+  },
+  "predeclared": {
+    "method": "written to the evidence directory before any upgrade ran; item 8 was added while v0.4.13 was installing",
+    "expected": [
+      "Clean upgrade: exit 0; ledger, catalogue and every table row unchanged; head 0021; created_by_version 0.4.13 unchanged; only schema_metadata.updated_at moves; no writer drain; readiness gap under the owner's 30 minutes.",
+      "A v0.4.14 migrate with nothing pending and writers connected: exit 0, only updated_at moves.",
+      "v0.4.13's gateway, worker, read-only check and migrate accept the upgraded database.",
+      "Hand-set marker 0019..0021: v0.4.14's gateway, worker and check refuse; its migrate repairs only the marker.",
+      "Restore of the pre-upgrade set with the v0.4.13 bundle: equal to the pre-upgrade state apart from updated_at and the known flattened capture_batches_retry_check text.",
+      "Injected run: boundary lock -> exit 78, check passes, message says no migration open and to rerun; hand-set marker plus lock -> exit 78, check refuses, message keeps the restore alternative; gateway stopped after migrated -> exit 78, message says after migrate completed, to rerun or restore, and makes no claim about the installed release; the same command then completes.",
+      "The completion message gives the restore direction and makes no claim that the installed release cannot serve.",
+      "(Added while v0.4.13 was installing, before any upgrade ran.) Resumed from migrated with a changed evaluation.json: exit 78 in preparation, and the message gives the rerun and restore direction, not a restart of the installed release. Nothing in the database changes."
+    ]
+  },
+  "artifacts": {
+    "starting": {
+      "release": "v0.4.13",
+      "source": "1d21225ba8d3a287b2a4730b56a55566c5fbb024",
+      "sha256sums": "ac298e54be1054013f8501f58bfa2851b7c1d4316e1c794ea0a8ae7d31300493",
+      "reference_bundle": {
+        "file": "synveda-reference-0.4.13.tar.gz",
+        "sha256": "556ea66177ceb7d6cebbea03fc3724811fd4d632cc4048d7d98dca0d7189bd0b"
+      },
+      "launcher_sha256": {
+        "deploy/compose/scripts/evaluation.sh": "b880df8b2142f2f1fd3f1be0c2c5524f84340f058f81c951b3f88985a5119af7",
+        "synveda-compose": "e6ab2952539e81eb3e7a5f4de68bc37ea52187cbc1965f6e82c99b6c562f85be"
+      },
+      "images": {
+        "product": "docker.io/synveda/product@sha256:d7d5ed6f728d3580ef8db204a1e7235e0df24881a899e1a7c88976f3a1bb8d54",
+        "postgres": "docker.io/synveda/postgres@sha256:bd7ec27313e1f48f71520f594f41de7b540e97647e748e28ae052d65a1183996",
+        "keycloak": "docker.io/synveda/keycloak@sha256:5ffcd34c80e176ad8a810a0c11554a3bdd241b736ae8a2f58e8dbb04b952e382",
+        "proxy": "docker.io/synveda/proxy@sha256:bd09c20ce4d9648580ee7e60ce61d56817b349f31c34feb039b57c7d139168b5",
+        "browser_acceptance": "docker.io/synveda/browser-acceptance@sha256:10460c14ae732e77fe2ee2d7a2b0c146216499450fd67eb8e5ce8564e0eda4d8"
+      },
+      "launcher_note": "the SHA256SUMS and reference bundle digests equal those in the v0.4.13 publication record"
+    },
+    "target": {
+      "release": "v0.4.14",
+      "source": "cfe16b420b63e93db12173b4cad815d96c79a950",
+      "sha256sums": "b7c1298892061d527466c778903172d602a3e0f9f28103f6801efcaff7ba8d4f",
+      "reference_bundle": {
+        "file": "synveda-reference-0.4.14.tar.gz",
+        "sha256": "651e1df942144ff5142be8506fd8bd5f4298a02afb2ead978853c30a0e425ee5"
+      },
+      "launcher_sha256": {
+        "deploy/compose/scripts/evaluation.sh": "b880df8b2142f2f1fd3f1be0c2c5524f84340f058f81c951b3f88985a5119af7",
+        "synveda-compose": "60ff8f80812405e61b4c285569af4b38383f6a99d6eacc70cdfb20e646a0fb2f"
+      },
+      "images": {
+        "product": "docker.io/synveda/product@sha256:c8cf68ba9f81e370748c4d056b55dc501ec6447a9bd69738cb0fefc182d41c22",
+        "postgres": "docker.io/synveda/postgres@sha256:9aaed29a8fd3f7e1bd60d9c17e775bd8f0cf0f37b65a2b5d42be8ab7b0c902ba",
+        "keycloak": "docker.io/synveda/keycloak@sha256:a58e62e142f5a8b2c5ba42378d9aa32697d78c26548bb226d9c2995bfc3db996",
+        "proxy": "docker.io/synveda/proxy@sha256:66f0f1c0a845396cd4fdfdc2936df0de930242dd5289eab45bda71a60c069d34",
+        "browser_acceptance": "docker.io/synveda/browser-acceptance@sha256:d0a73a3f87cfb77aa90b6041d948ba92a4da67a68951d887cd3afb72450122b2"
+      },
+      "launcher_note": "evaluation.sh is byte-identical to v0.4.13's; synveda-compose differs; the SHA256SUMS and reference bundle digests equal those in the v0.4.14 publication record"
+    },
+    "migration": "none: both releases require head 0021 on schema epoch 3",
+    "evaluation_json": "identical in both bundles, so the guide's copy step changed nothing",
+    "image_pulls": "every image was pulled by its published digest into the empty drill engine: the v0.4.13 images during the installation and its fixtures, and the five v0.4.14 bundle images before the clean upgrade, so its timings exclude image download. All five references differ from v0.4.13's; the OpenTelemetry collector (1f2c54a3...) is the same in both. Both PostgreSQL images ran server 17.11 (Debian 17.11-1.pgdg12+2) with pgvector 0.8.7"
+  },
+  "publisher_verification": {
+    "result": "passed for both releases (gh exit 0)",
+    "command": "gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json --repo synveda/synveda --signer-workflow synveda/synveda/.github/workflows/release.yml --source-ref refs/tags/vX --source-digest <source> --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners",
+    "gh": "2.100.0",
+    "download": "each release's SHA256SUMS, its Sigstore bundle and its reference tarball, downloaded anonymously and byte-identical to the copies that gh attestation verify checked",
+    "reference_checksum": "the reference tarball of each release matched its SHA256SUMS line on the host and again inside the drill engine's guest before extraction"
+  },
+  "host": {
+    "machine": "macOS arm64",
+    "drill_engine": "synveda-0414-upgrade: a new microsandbox 0.8.7 microVM (8 CPUs, 14 GiB, 80 GiB disk), Ubuntu 24.04.5, Linux 6.12.118, Docker 29.10.2 linux/arm64, Compose v5.8.1. The earlier drills used a docker:29-dind container on OrbStack",
+    "runner": "inside the guest as user drill (uid 2000) in the docker group, with HOME on the guest disk; psql from the bundled PostgreSQL container, Python 3.12.3",
+    "isolation": "the engine was empty before the installation (no containers, no volumes), and the launchers never ran against the host's engine",
+    "load": "other work shared the host: its one-minute load average was 5.0 to 18.9 during the clean upgrade. The guest's was 2.02 before it and 1.64 after it"
+  },
+  "installation": {
+    "command": "./synveda-compose up (v0.4.13 bundle)",
+    "window": {
+      "utc": "2027-01-01T18:10:44Z - 2027-01-01T18:17:20Z",
+      "seconds": 395
+    },
+    "note": "includes pulling the v0.4.13 images",
+    "lineage": "portable: a fresh v0.4.13 ledger holds 0011-0021, marker 0021 created by 0.4.13",
+    "keycloak": "realm convergence passed at 18:16:57 with no failure logged"
+  },
+  "dataset": {
+    "route": [
+      "browser-acceptance product-demo.mjs seed (public API), exit 0",
+      "./synveda-compose sample, exit 0: fictional Northstar sample verified, no review approved",
+      "browser-acceptance verify, exit 0"
+    ],
+    "rows": {
+      "_sqlx_migrations": 11,
+      "audit_chain_heads": 1,
+      "audit_log": 348,
+      "capture_batch_events": 1,
+      "capture_batches": 1,
+      "capture_candidate_decisions": 1,
+      "capture_candidate_events": 1,
+      "capture_candidates": 1,
+      "configuration_artifacts": 1,
+      "configuration_bindings": 1,
+      "configuration_changes": 2,
+      "configuration_versions": 1,
+      "context_candidates": 2,
+      "context_run_delivery_dependencies": 1,
+      "context_selections": 2,
+      "deployment_keys": 1,
+      "idempotency_records": 17,
+      "identities": 4,
+      "knowledge_change_headers": 2,
+      "knowledge_changes": 2,
+      "knowledge_items": 2,
+      "knowledge_revision_embeddings": 2,
+      "knowledge_revision_headers": 2,
+      "knowledge_revision_source_headers": 2,
+      "knowledge_revision_sources": 2,
+      "knowledge_revisions": 2,
+      "knowledge_sources": 2,
+      "project_repositories": 1,
+      "projects": 1,
+      "schema_metadata": 1,
+      "scope_closure": 14,
+      "scope_grants": 11,
+      "scopes": 7,
+      "session_context_runs": 1,
+      "session_events": 1,
+      "sessions": 2,
+      "skill_bindings": 1,
+      "skill_changes": 2,
+      "skill_version_files": 1,
+      "skill_versions": 1,
+      "skills": 1,
+      "source_dependencies": 6,
+      "source_event_addresses": 1,
+      "tenant_administrator_bootstraps": 1,
+      "tenant_keys": 1,
+      "tenant_usage": 2,
+      "tenants": 1,
+      "vedaflow_commits": 7,
+      "vedaflow_objects": 8,
+      "vedaflow_proposal_approvals": 5,
+      "vedaflow_proposals": 6,
+      "vedaflow_refs": 1,
+      "vedaflow_tree_entries": 7,
+      "vedaflow_trees": 7,
+      "workspaces": 1
+    },
+    "limit": "small production-shaped dataset; no measured time here is a size envelope"
+  },
+  "digest_method": "snapshot.py: one REPEATABLE READ, READ ONLY transaction as the bundled superuser over the local socket, hashing every row of every table (with the pre-upgrade column list, so added columns leave existing rows' digests unchanged), the SQLx ledger, schema_metadata, public views, extensions, each tenant's audit chain and audit prefix, and the catalogue: every public constraint and index definition, column definition, trigger, row-level security policy, function (definition digest, owner, SECURITY DEFINER, settings and ACL) and relation (kind, owner, ACL and row-level security flags). expected.py checks a comparison's catalogue change against the object names each migration creates or replaces, listed by hand from its SQL; it checks names, not definitions. A comparison block leaves out tables_added when none were added, catalogue when it is identical, and catalogue_expected when no migration was expected",
+  "pre_upgrade": {
+    "schema_head": "0021",
+    "created_by_version": "0.4.13",
+    "ledger_versions": [
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "tables": 128,
+    "nonempty_tables": 55,
+    "catalogue_counts": {
+      "columns": 1355,
+      "constraints": 1195,
+      "functions": 309,
+      "indexes": 407,
+      "policies": 133,
+      "relations": 128,
+      "triggers": 185
+    },
+    "audit": {
+      "tenant": "019b53c0-7c00-7000-8000-000000000045",
+      "events": 348
+    },
+    "idle_check": {
+      "from": "pre-0413-a",
+      "to": "pre-0413",
+      "tables_compared": 128,
+      "tables_identical": 128,
+      "tables_changed": [],
+      "schema_metadata_fields_changed": [],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        348,
+        348
+      ],
+      "audit_prefix": {
+        "bound_seq": null,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "two snapshots 30 s apart"
+    },
+    "target_check": "v0.4.14 migration-check against the v0.4.13 database, run in v0.4.13's prepared graph: 'candidate database compatibility verified without writes', exit 0",
+    "target_check_comparison": {
+      "from": "pre-0413",
+      "to": "pre-clean",
+      "tables_compared": 128,
+      "tables_identical": 128,
+      "tables_changed": [],
+      "schema_metadata_fields_changed": [],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        348,
+        348
+      ],
+      "audit_prefix": {
+        "bound_seq": null,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "bracketing the v0.4.14 read-only check"
+    }
+  },
+  "clean_upgrade": {
+    "backup_id": "before-0-4-14",
+    "command": "SYNVEDA_UPGRADE_FROM=<v0.4.13 bundle> SYNVEDA_CONFIRM_UPGRADE=upgrade:synveda-evaluation:before-0-4-14 ./synveda-compose upgrade before-0-4-14, from the v0.4.14 bundle",
+    "phase": "complete",
+    "phase_timestamps_utc": {
+      "started": "2027-01-01T18:19:29Z",
+      "writers_stopped": "2027-01-01T18:19:42Z",
+      "backed_up": "2027-01-01T18:19:44Z",
+      "prepared": "2027-01-01T18:19:44Z",
+      "migrating": "2027-01-01T18:19:55Z",
+      "migrated": "2027-01-01T18:19:56Z",
+      "complete": "2027-01-01T18:24:12Z"
+    },
+    "durations_s": {
+      "writer_stop": 13,
+      "backup": 2,
+      "prepare": 0,
+      "postgres_swap_bootstrap_preflight_check": 11,
+      "migrate": 1,
+      "final_start_to_all_healthy": 256,
+      "total": 283
+    },
+    "migrator": "schema head 0021 -> 0021; boundary lock wait 0.0s, writer drain 0.0s, schema change 0.0s, total 0.3s",
+    "launcher_message": "'Upgrade complete. Keep <v0.4.13 bundle> and backup before-0-4-14 until this release is accepted; to go back, restore that backup with <v0.4.13 bundle>/synveda-compose restore into an empty installation.'",
+    "readiness_gap_s": 281,
+    "readiness": {
+      "method": "public /readyz through the bundled proxy and the product logins' sessions, sampled every 2 s inside the drill engine",
+      "last_200_utc": "18:19:27",
+      "first_non_200_utc": "18:19:29",
+      "200_again_utc": "18:24:08",
+      "changes": [
+        "18:19:09 200, sessions synveda_gateway=8 synveda_worker=8",
+        "18:19:29 503, sessions synveda_gateway=8",
+        "18:19:40 000, sessions none",
+        "18:19:45 502, PostgreSQL being replaced",
+        "18:19:47 502, sessions none",
+        "18:19:59 000, sessions none",
+        "18:23:56 502, sessions none",
+        "18:24:08 200, sessions synveda_gateway=2 synveda_worker=7"
+      ]
+    },
+    "keycloak": "the realm convergence container started at 18:20:42 and passed at 18:23:54, with no failure logged",
+    "comparison": {
+      "from": "pre-clean",
+      "to": "upgraded-0414",
+      "tables_compared": 128,
+      "tables_identical": 127,
+      "tables_changed": [
+        "schema_metadata"
+      ],
+      "schema_metadata_fields_changed": [
+        "updated_at"
+      ],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        348,
+        348
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "taken after the command returned, before verify traffic"
+    },
+    "verify": "published v0.4.14 browser fixture verify passed",
+    "running": "gateway and worker on product c8cf68ba..., PostgreSQL 9aaed29a..., Keycloak a58e62e1..., proxy 66f0f1c0...; the command's final start waited for every health check"
+  },
+  "no_pending_migration_with_writers_connected": {
+    "command": "the v0.4.14 migrate service run once with the gateway and worker running (2 gateway and 7 worker sessions)",
+    "window": {
+      "utc": "2027-01-01T18:24:23.415Z - 2027-01-01T18:24:24.708Z",
+      "seconds": 1
+    },
+    "migrator": "schema head 0021 -> 0021; boundary lock wait 0.0s, writer drain 0.0s, schema change 0.0s, total 0.3s",
+    "comparison": {
+      "from": "upgraded-0414",
+      "to": "after-noop-migrate",
+      "tables_compared": 128,
+      "tables_identical": 127,
+      "tables_changed": [
+        "schema_metadata"
+      ],
+      "schema_metadata_fields_changed": [
+        "updated_at"
+      ],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        348,
+        348
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "the stamp is rewritten even when no migration is pending"
+    }
+  },
+  "installed_release_against_upgraded_database": {
+    "method": "the v0.4.14 gateway and worker were stopped; v0.4.13's product image ran detached in v0.4.14's prepared graph as the gateway and then the worker, with Keycloak running, each until healthy or exited (90 s at most), then v0.4.13's migration-check and migrate as one-off containers",
+    "v0.4.13": {
+      "gateway": "healthy after 8 s: 'database authority accepted process=\"synveda-gateway\" schema.epoch=3 schema.baseline_revision=3', then 'stored policy packs converged for gateway admission'",
+      "worker": "healthy after 8 s: 'database authority accepted process=\"synveda-worker\" schema.epoch=3 schema.baseline_revision=3', then 'core worker running'",
+      "read_only_check": "'candidate database compatibility verified without writes', exit 0",
+      "migrator": "'schema head 0021 -> 0021; boundary lock wait 0.0s, writer drain 0.0s, schema change 0.0s, total 0.3s', exit 0"
+    },
+    "comparison": {
+      "from": "probe-stamped-0414-before",
+      "to": "probe-stamped-0414-after",
+      "tables_compared": 128,
+      "tables_identical": 127,
+      "tables_changed": [
+        "schema_metadata"
+      ],
+      "schema_metadata_fields_changed": [
+        "updated_at"
+      ],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        419,
+        419
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "bracketing all four probes; the only change is updated_at, which v0.4.13's migrate rewrites"
+    },
+    "observation": "this adds no route back: the upgrade guide's direction after migrating stays roll forward or restore. The launcher makes no claim about the installed release"
+  },
+  "interrupted_stamp": {
+    "setup": "with the gateway and worker stopped, the marker was set by hand to 0019..0021 over the committed 0021 ledger: the state a migrator leaves when its final stamp fails",
+    "method": "as in installed_release_against_upgraded_database, with v0.4.14's product image; v0.4.14's migrate was the repair, not a probe",
+    "v0.4.14": {
+      "gateway": "exited 1 after 4 s at the epoch stage: 'a schema migration began and has not been stamped; rerun the upgrade to finish it or restore the pre-upgrade recovery set; preserve the data'",
+      "worker": "exited 1 after 4 s at the epoch stage: 'a schema migration began and has not been stamped; rerun the upgrade to finish it or restore the pre-upgrade recovery set; preserve the data'",
+      "read_only_check": "exit 1: 'an interrupted migration from head 0019 to 0021 left this database unserved; finish it with this image's migrate after stopping every writer, or restore the pre-upgrade recovery set; the database was not changed'"
+    },
+    "probe_comparison": {
+      "from": "probe-handset-0414-before",
+      "to": "probe-handset-0414-after",
+      "tables_compared": 128,
+      "tables_identical": 128,
+      "tables_changed": [],
+      "schema_metadata_fields_changed": [],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0019..0021",
+        "0019..0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        419,
+        419
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      }
+    },
+    "repair": "v0.4.14 migrate: 'schema head 0019 -> 0021; boundary lock wait 0.0s, writer drain 0.0s, schema change 0.0s, total 0.3s', exit 0",
+    "comparison": {
+      "from": "stamp-before",
+      "to": "stamp-repaired",
+      "tables_compared": 128,
+      "tables_identical": 127,
+      "tables_changed": [
+        "schema_metadata"
+      ],
+      "schema_metadata_fields_changed": [
+        "updated_at"
+      ],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        419,
+        419
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "note": "stamp-before was taken before the hand-set marker, so the repair returned the stamp to 0021 with only updated_at changed"
+    },
+    "after": "v0.4.14 up exit 0 in 11 s; published v0.4.14 browser fixture verify passed"
+  },
+  "rollback_by_restore": [
+    {
+      "after": "clean upgrade and the probes",
+      "restored_set": "before-0-4-14 (pristine)",
+      "post_upgrade_backup": {
+        "utc": "2027-01-01T18:25:20.291Z - 2027-01-01T18:29:21.906Z",
+        "seconds": 242,
+        "id": "after-0-4-14-clean",
+        "note": "v0.4.14 backup, including the restart it ends with; retained, not restored"
+      },
+      "reset": {
+        "utc": "2027-01-01T18:29:21.906Z - 2027-01-01T18:29:40.170Z",
+        "seconds": 18,
+        "command": "v0.4.14 reset with SYNVEDA_CONFIRM_RESET=delete:synveda-evaluation:postgres-data; only synveda-evaluation_postgres-data removed"
+      },
+      "restore": {
+        "utc": "2027-01-01T18:29:40.170Z - 2027-01-01T18:34:00.874Z",
+        "seconds": 261,
+        "command": "v0.4.13 restore before-0-4-14 with SYNVEDA_CONFIRM_RESTORE=restore:synveda-evaluation:before-0-4-14",
+        "result": "348 audit events, tenant key opened; no operation lock left"
+      },
+      "running": "gateway, worker, PostgreSQL, Keycloak and proxy on the v0.4.13 digests",
+      "comparison": {
+        "from": "pre-0413",
+        "to": "restored-0413-clean",
+        "tables_compared": 128,
+        "tables_identical": 127,
+        "tables_changed": [
+          "schema_metadata"
+        ],
+        "schema_metadata_fields_changed": [
+          "updated_at"
+        ],
+        "ledger": [
+          21,
+          21
+        ],
+        "ledger_identical": true,
+        "marker": [
+          "0021",
+          "0021"
+        ],
+        "created_by": [
+          "0.4.13",
+          "0.4.13"
+        ],
+        "audit_events": [
+          348,
+          348
+        ],
+        "audit_prefix": {
+          "bound_seq": 348,
+          "identical": true,
+          "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+        },
+        "catalogue": {
+          "constraints": {
+            "changed": 1
+          }
+        },
+        "catalogue_expected": {
+          "migrations": [],
+          "matches": false,
+          "only_other_change": [
+            "capture_batches.capture_batches_retry_check"
+          ]
+        },
+        "note": "the v0.4.13 start after the restore refreshed the stamp's updated_at"
+      },
+      "constraint_text": {
+        "constraint": "capture_batches.capture_batches_retry_check",
+        "before": "CHECK ((((manual_retries >= 0) AND (manual_retries <= 2)) AND ((manual_retries = 0) = (manual_retried_at IS NULL)) AND ((manual_retried_at IS NULL) OR (manual_retried_at >= created_at)) AND ((next_attempt_at IS NULL) OR (state = 'pending'::text)) AND ((terminal_reason IS NULL) OR ((state = 'failed'::text) AND (terminal_reason = ANY (ARRAY['permanent'::text, 'attempts_exhausted'::text, 'retry_age_exhausted'::text]))))))",
+        "after": "CHECK (((manual_retries >= 0) AND (manual_retries <= 2) AND ((manual_retries = 0) = (manual_retried_at IS NULL)) AND ((manual_retried_at IS NULL) OR (manual_retried_at >= created_at)) AND ((next_attempt_at IS NULL) OR (state = 'pending'::text)) AND ((terminal_reason IS NULL) OR ((state = 'failed'::text) AND (terminal_reason = ANY (ARRAY['permanent'::text, 'attempts_exhausted'::text, 'retry_age_exhausted'::text]))))))",
+        "note": "the logical dump and restore flattened a nested AND chain; the before and after text is byte-identical to the pair the v0.4.11 -> v0.4.12 drill recorded, and expected.py reports it (exit 1) because it accepts no unlisted change"
+      },
+      "verify": "published v0.4.13 browser fixture verify passed"
+    }
+  ],
+  "upgrade_with_injections": {
+    "backup_id": "before-0-4-14-inj",
+    "started_from": "the v0.4.13 bundle's restore of the pristine before-0-4-14 set, after its verify",
+    "starting_state": {
+      "from": "pre-0413",
+      "to": "pre-inj",
+      "tables_compared": 128,
+      "tables_identical": 125,
+      "tables_changed": [
+        "audit_chain_heads",
+        "audit_log",
+        "schema_metadata"
+      ],
+      "schema_metadata_fields_changed": [
+        "updated_at"
+      ],
+      "ledger": [
+        21,
+        21
+      ],
+      "ledger_identical": true,
+      "marker": [
+        "0021",
+        "0021"
+      ],
+      "created_by": [
+        "0.4.13",
+        "0.4.13"
+      ],
+      "audit_events": [
+        348,
+        413
+      ],
+      "audit_prefix": {
+        "bound_seq": 348,
+        "identical": true,
+        "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+      },
+      "catalogue": {
+        "constraints": {
+          "changed": 1
+        }
+      },
+      "catalogue_expected": {
+        "migrations": [],
+        "matches": false,
+        "only_other_change": [
+          "capture_batches.capture_batches_retry_check"
+        ]
+      },
+      "note": "the restored installation after verify traffic; attempts 1, 3 and 5 compare against pre-inj"
+    },
+    "phase": "complete",
+    "phase_timestamps_utc": {
+      "started": "2027-01-01T18:34:07Z",
+      "writers_stopped": "2027-01-01T18:34:20Z",
+      "backed_up": "2027-01-01T18:34:22Z",
+      "prepared": "2027-01-01T18:34:24Z",
+      "migrating": "2027-01-01T18:34:37Z",
+      "migrated": "2027-01-01T18:36:53Z",
+      "complete": "2027-01-01T18:40:49Z"
+    },
+    "attempts": [
+      {
+        "attempt": 1,
+        "injection": "SQLx's advisory migration boundary lock, key 1958314915170681802 (sqlx-postgres 0.8.6 generate_lock_id(\"synveda\")), held by a psql session as synveda_owner for up to 100 s, taken at 18:34:32.720Z once the receipt said prepared and the target PostgreSQL (started 18:34:26.890Z) was healthy",
+        "window": {
+          "utc": "2027-01-01T18:34:07.655Z - 2027-01-01T18:35:39.551Z",
+          "seconds": 92
+        },
+        "exit": 78,
+        "lock_log": "from 18:34:39 to 18:35:38 synveda_migrator waited for ExclusiveLock on that advisory key, with the ledger at 0021 and the marker at 0021",
+        "migrator": "'migration phase boundary-lock: another migration held the deployment migration boundary for more than 60 seconds (SQLSTATE 55P03); let it finish, then rerun; the database was not changed'",
+        "read_only_check": "the launcher's follow-up check: 'candidate database compatibility verified without writes'",
+        "launcher_message": "'upgrade stopped with no migration open, as the read-only check above shows: fix the cause and rerun this command to resume.'",
+        "state": "ledger 0021, marker 0021; receipt migrating; PostgreSQL not restarted",
+        "comparison": {
+          "from": "pre-inj",
+          "to": "after-boundary",
+          "tables_compared": 128,
+          "tables_identical": 128,
+          "tables_changed": [],
+          "schema_metadata_fields_changed": [],
+          "ledger": [
+            21,
+            21
+          ],
+          "ledger_identical": true,
+          "marker": [
+            "0021",
+            "0021"
+          ],
+          "created_by": [
+            "0.4.13",
+            "0.4.13"
+          ],
+          "audit_events": [
+            413,
+            413
+          ],
+          "audit_prefix": {
+            "bound_seq": 348,
+            "identical": true,
+            "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+          },
+          "note": "not even the stamp's updated_at changed"
+        }
+      },
+      {
+        "attempt": 2,
+        "injection": "with the receipt at migrating, the marker set by hand to 0019..0021 over the 0021 ledger; then the same lock, taken at 18:35:40.697Z, 3 s before the command",
+        "window": {
+          "utc": "2027-01-01T18:35:43.660Z - 2027-01-01T18:36:48.519Z",
+          "seconds": 65
+        },
+        "exit": 78,
+        "lock_log": "from 18:35:47 to 18:36:47 synveda_migrator waited for the same key, with the ledger at 0021 and the marker at 0019..0021",
+        "migrator": "'migration phase boundary-lock: another migration held the deployment migration boundary for more than 60 seconds (SQLSTATE 55P03); let it finish, then rerun; the database was not changed'",
+        "read_only_check": "the launcher's follow-up check refused: 'an interrupted migration from head 0019 to 0021 left this database unserved; finish it with this image's migrate after stopping every writer, or restore the pre-upgrade recovery set; the database was not changed'",
+        "launcher_message": "'upgrade stopped during the schema change without a passing read-only check. A migration may be open, which the installed release refuses: fix the cause and rerun this command to resume, or restore backup before-0-4-14-inj with <v0.4.13 bundle>/synveda-compose restore into an empty installation.'",
+        "state": "ledger 0021, marker 0019..0021; PostgreSQL not restarted",
+        "comparison": {
+          "from": "handset-inj",
+          "to": "after-handset",
+          "tables_compared": 128,
+          "tables_identical": 128,
+          "tables_changed": [],
+          "schema_metadata_fields_changed": [],
+          "ledger": [
+            21,
+            21
+          ],
+          "ledger_identical": true,
+          "marker": [
+            "0019..0021",
+            "0019..0021"
+          ],
+          "created_by": [
+            "0.4.13",
+            "0.4.13"
+          ],
+          "audit_events": [
+            413,
+            413
+          ],
+          "audit_prefix": {
+            "bound_seq": 348,
+            "identical": true,
+            "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+          }
+        }
+      },
+      {
+        "attempt": 3,
+        "injection": "once the receipt said migrated, the v0.4.14 gateway container was stopped as soon as it ran (18:40:37), standing in for a new process that fails to start",
+        "window": {
+          "utc": "2027-01-01T18:36:49.392Z - 2027-01-01T18:40:38.948Z",
+          "seconds": 230
+        },
+        "exit": 78,
+        "migrator": "schema head 0019 -> 0021; boundary lock wait 0.0s, writer drain 0.0s, schema change 0.0s, total 0.3s",
+        "compose": "'container synveda-evaluation-gateway-1 exited (143)'",
+        "launcher_message": "'upgrade stopped after migrate completed, before this release was ready: fix the cause and rerun this command to resume, or restore backup before-0-4-14-inj with <v0.4.13 bundle>/synveda-compose restore into an empty installation.'",
+        "state": "ledger 0021, marker 0021; receipt migrated; gateway exited, v0.4.14 worker, Keycloak, proxy and PostgreSQL running",
+        "comparison": {
+          "from": "pre-inj",
+          "to": "after-migrated-failure",
+          "tables_compared": 128,
+          "tables_identical": 127,
+          "tables_changed": [
+            "schema_metadata"
+          ],
+          "schema_metadata_fields_changed": [
+            "updated_at"
+          ],
+          "ledger": [
+            21,
+            21
+          ],
+          "ledger_identical": true,
+          "marker": [
+            "0021",
+            "0021"
+          ],
+          "created_by": [
+            "0.4.13",
+            "0.4.13"
+          ],
+          "audit_events": [
+            413,
+            413
+          ],
+          "audit_prefix": {
+            "bound_seq": 348,
+            "identical": true,
+            "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+          },
+          "note": "the hand-set marker was repaired; only updated_at changed"
+        },
+        "scope": "the first drill that prints the v0.4.13-and-later message after a failure in migrated"
+      },
+      {
+        "attempt": 4,
+        "injection": "the v0.4.14 bundle's evaluation.json port changed from 8080 to 8081, then put back after the attempt",
+        "window": {
+          "utc": "2027-01-01T18:40:39.161Z - 2027-01-01T18:40:39.687Z",
+          "seconds": 1
+        },
+        "exit": 78,
+        "preparation": "'prepare: persisted identity/configuration differs; restore matching state or choose a new deployment'",
+        "launcher_message": "'upgrade stopped while preparing this release: fix the cause and rerun this command to resume, or restore backup before-0-4-14-inj with <v0.4.13 bundle>/synveda-compose restore into an empty installation.'",
+        "state": "receipt still migrated; nothing started or stopped",
+        "comparison": {
+          "from": "after-migrated-failure",
+          "to": "after-prepare-failure",
+          "tables_compared": 128,
+          "tables_identical": 128,
+          "tables_changed": [],
+          "schema_metadata_fields_changed": [],
+          "ledger": [
+            21,
+            21
+          ],
+          "ledger_identical": true,
+          "marker": [
+            "0021",
+            "0021"
+          ],
+          "created_by": [
+            "0.4.13",
+            "0.4.13"
+          ],
+          "audit_events": [
+            413,
+            413
+          ],
+          "audit_prefix": {
+            "bound_seq": 348,
+            "identical": true,
+            "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+          }
+        },
+        "scope": "the first drill of a preparation failure on a resume; through v0.4.12 the launcher told the operator to restart the installed release here"
+      },
+      {
+        "attempt": 5,
+        "injection": "none",
+        "window": {
+          "utc": "2027-01-01T18:40:39.873Z - 2027-01-01T18:40:49.520Z",
+          "seconds": 10
+        },
+        "exit": 0,
+        "launcher_message": "'Upgrade complete. Keep <v0.4.13 bundle> and backup before-0-4-14-inj until this release is accepted; to go back, restore that backup with <v0.4.13 bundle>/synveda-compose restore into an empty installation.'",
+        "readiness": {
+          "200_again_utc": "18:40:46",
+          "note": "sampling began with this attempt; the outage began during attempt 1, so no gap is given"
+        },
+        "comparison": {
+          "from": "pre-inj",
+          "to": "upgraded-inj",
+          "tables_compared": 128,
+          "tables_identical": 127,
+          "tables_changed": [
+            "schema_metadata"
+          ],
+          "schema_metadata_fields_changed": [
+            "updated_at"
+          ],
+          "ledger": [
+            21,
+            21
+          ],
+          "ledger_identical": true,
+          "marker": [
+            "0021",
+            "0021"
+          ],
+          "created_by": [
+            "0.4.13",
+            "0.4.13"
+          ],
+          "audit_events": [
+            413,
+            413
+          ],
+          "audit_prefix": {
+            "bound_seq": 348,
+            "identical": true,
+            "sha256": "52c26267584ee1b4732a9d28901eb8e9ee4e231bede3a0a3796315696d1d5919"
+          },
+          "note": "only updated_at changed across the whole injected upgrade"
+        },
+        "verify": "published v0.4.14 browser fixture verify passed"
+      }
+    ],
+    "resume_path": "a resume at migrating reruns up postgres and both bootstraps, then migrate; a resume at migrated prepares the target state, then starts the target and waits for every health check"
+  },
+  "deviations": [
+    "The engine ran in a microsandbox microVM rather than the earlier drills' docker:29-dind container, so timings are not directly comparable with theirs.",
+    "The trailing stamp in interrupted_stamp and the open transition in attempt 2 were set by hand (UPDATE public.schema_metadata SET migration_head = '0019..0021'), because this pair never opens a transition.",
+    "v0.4.13 was probed in v0.4.14's prepared graph with its own product image, not under its own up, and no request was sent through its gateway.",
+    "The gateway failure in attempt 3 was a docker stop of the started container, not a process that failed by itself.",
+    "The snapshots after attempts 3 and 4 were taken with the v0.4.14 worker running.",
+    "expected.py exited 1 for the restore of the pristine set, on the flattened capture_batches_retry_check alone.",
+    "The guest kernel has no swap accounting, so Docker warned that memory limits applied without a swap limit.",
+    "The phase logs were filtered to drop Compose container and image-pull progress and any line naming a password or secret; after phase a the filter also dropped that swap-limit warning."
+  ],
+  "not_performed": [
+    "the published v0.4.12 -> v0.4.13 pair",
+    "the published lineage (a v0.4.13 upgraded from earlier releases)",
+    "a writer-drain refusal: this pair runs no migration, so the drain never runs",
+    "the read-only check against an open transition over the 0019 ledger: only an interrupted v0.4.10 -> v0.4.11 upgrade leaves it, and this pair starts from a stamped 0021",
+    "PostgreSQL failing to start in migrating, the launcher's other may-be-open path",
+    "a preparation failure on a resume from migrating; attempt 4 resumed from migrated, which takes the same launcher branch",
+    "v0.4.13's own up, and requests through its gateway, against the upgraded database",
+    "a restore of the v0.4.14 backup after-0-4-14-clean",
+    "a killed migrator and a PostgreSQL restart during migrate",
+    "realm convergence injection; convergence passed with no failure logged on every start whose log was captured"
+  ],
+  "not_established": [
+    "behaviour with an owner-sized dataset",
+    "off-host recovery",
+    "Kubernetes upgrade to v0.4.14",
+    "a supported route back to the installed release without a restore"
+  ],
+  "retained": "microVM synveda-0414-upgrade, stopped after an ordinary v0.4.14 down (exit 0 at 18:41:55Z), with its engine data and volumes; recovery sets before-0-4-14, before-0-4-14-inj and after-0-4-14-clean; upgrade receipts; predeclared results; snapshots, comparisons, readiness samples, lock logs and phase logs"
+}

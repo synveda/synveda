@@ -17,7 +17,7 @@ remain in Git and the linked release evidence.
 v0.4.14 was published on 2026-12-31, and its CLI on npm as `@synveda/cli` on
 2027-01-01. Search reads flags, quotes and dashes in a question as plain
 words (CPR-17), and the console shows runs that have gone quiet and can end them
-(CPR-11). Its upgrade from v0.4.13 runs no migration and has not been drilled. The
+(CPR-11). Its upgrade from v0.4.13 runs no migration. The
 [OPS-12 v0.4.14 checkpoint](OPS-12.md#v0414-publication-2026-12-31) records its
 runs and its [retained record](../../demos/evidence/ops12-0414-controlled-release.json).
 v0.4.13 was published on 2026-12-07. No `upgrade` message says that a
@@ -72,7 +72,11 @@ upgrade, the first whose migrator opens a transition, was
 2026-11-25 with refusals before and inside the transition. The published
 v0.4.11 → v0.4.12 upgrade, which runs no migration, was
 [drilled](OPS-12.md#published-v0411-to-v0412-upgrade-drill-2026-11-26) on
-2026-11-26 with the migration boundary lock held; it cannot close the
+2026-11-26 with the migration boundary lock held. The published
+v0.4.13 → v0.4.14 upgrade, which also runs no migration, was
+[drilled](OPS-12.md#published-v0413-to-v0414-upgrade-drill-2027-01-01) on
+2027-01-01 with the same lock held, the new gateway stopped after `migrate`
+and a changed configuration on the resume. Neither can close the
 published-drill gate.
 
 The nightly semantic retrieval gate failures are
@@ -714,7 +718,11 @@ the launcher says it cannot serve it. A clean run took 250 seconds, with a
 248-second readiness gap. In v0.4.13, the launcher's completion and
 `migrated` messages, and a preparation failure on a resume from `migrating`
 or `migrated`, state only the direction. The
-[latest OPS-6 checkpoint](OPS-6.md#the-launcher-states-only-the-direction-2026-11-27)
+[published v0.4.13 → v0.4.14 drill](../../demos/evidence/ops12-0414-upgrade-drill.json)
+(2027-01-01) printed those messages from published bundles, the preparation
+failure only on a resume from `migrated`. A clean run took 283 seconds, with a
+281-second readiness gap. The
+[latest OPS-6 upgrade checkpoint](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01)
 lists the remaining gates:
 
 - a published drill, on a pair that runs a migration, of the launcher's
@@ -726,6 +734,7 @@ lists the remaining gates:
   order, found by the
   [published chart pair drill](OPS-6.md#published-v048-to-v049-chart-pair-on-kubernetes-2026-11-19),
   and a Kubernetes rollout against an open transition;
+- the published lineage;
 - the off-host recovery set;
 - an owner-sized dataset;
 - an upgrade that stays within the owner's 30-minute maximum outage

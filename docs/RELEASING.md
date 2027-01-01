@@ -56,7 +56,9 @@ on this commit passed all four jobs on 2027-01-01. The
 source, run IDs and attempts, inventory and report hashes, published chart
 bytes and the npm package, and lists the release's limits. The three guide-only
 trials remain pending. The v0.4.13 → v0.4.14 upgrade, which runs no migration,
-was not drilled before publication.
+was not drilled before publication. The
+[published-pair drill](../demos/evidence/ops12-0414-upgrade-drill.json) later
+ran it from a fresh v0.4.13 installation.
 
 ## Controlled evaluation v0.4.13
 
