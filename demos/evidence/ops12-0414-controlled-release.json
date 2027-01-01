@@ -9,7 +9,7 @@
     "OPS-12"
   ],
   "qualification": "controlled evaluation release; production readiness unchanged",
-  "recorded_at": "2027-01-01T03:13:50Z",
+  "recorded_at": "2027-01-01T12:58:36Z",
   "version": "0.4.14",
   "tag": "v0.4.14",
   "source_sha": "cfe16b420b63e93db12173b4cad815d96c79a950",
@@ -83,6 +83,16 @@
       "attempts": 1,
       "release_environment_approvals": 1,
       "release_gate": false
+    },
+    {
+      "workflow": "Extended Tests",
+      "event": "schedule",
+      "id": 53127866371,
+      "url": "https://github.com/synveda/synveda/actions/runs/53127866371",
+      "conclusion": "success",
+      "successful_jobs": 4,
+      "attempts": 1,
+      "release_gate": false
     }
   ],
   "npm_package": {
@@ -126,7 +136,7 @@
     "chart_sha256": "85b43f11646dd8224af4887b095ee241865e672388670865218e806e01072b6f",
     "chart_matches_same_source_dry_run": true,
     "console_and_plugin_archives_vs_dry_run": "file contents identical; archive bytes differ by entry timestamps",
-    "reference_bundle_vs_dry_run": "differs only in 80 image digest lines; the dry run pins its own candidate images",
+    "reference_bundle_vs_dry_run": "differs only in 40 image digest pins; the dry run pins its own candidate images",
     "oci_chart_byte_comparison": "both native tagged public-verification jobs passed",
     "postgresql_images": "bundled PG_VERSION 17.11-1.pgdg12+2; CloudNativePG tag 17.11-synveda-0.4.14"
   },
@@ -643,7 +653,7 @@
     "published_N_minus_1_upgrade": "v0.4.13 → v0.4.14 not drilled before publication; it runs no migration; source tests only",
     "open_transition_exercised_by_a_published_pair": true,
     "read_only_check_and_launcher_message_drilled_from_published_bundles": false,
-    "maintenance_window_maximum": "not set",
+    "maintenance_window_maximum": "30 minutes (owner decision, 2026-12-20); not measured on this pair",
     "published_sample_on_standard_root_with_four_demo_accounts": "run on v0.4.8; not rerun on v0.4.9 to v0.4.14",
     "native_windows_installer_and_browser_sign_in": "not run on a Windows host",
     "native_codex_and_copilot_adapter_install_from_published_archives": "run on v0.4.8; not rerun on v0.4.9 to v0.4.14",

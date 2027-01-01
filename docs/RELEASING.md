@@ -49,12 +49,14 @@ This is the first release with the CLI on npm. The
 published `@synveda/cli` 0.4.14. The published archive is the one that the run
 tested on four native runners.
 
-No Extended Tests run used this commit. The
+A scheduled
+[Extended Tests run](https://github.com/synveda/synveda/actions/runs/53127866371)
+on this commit passed all four jobs on 2027-01-01. The
 [retained record](../demos/evidence/ops12-0414-controlled-release.json) binds
 source, run IDs and attempts, inventory and report hashes, published chart
-bytes and the npm package. The same limits as v0.4.13 apply, and the three
-guide-only trials remain pending. The v0.4.13 → v0.4.14 upgrade, which runs no
-migration, was not drilled before publication.
+bytes and the npm package, and lists the release's limits. The three guide-only
+trials remain pending. The v0.4.13 → v0.4.14 upgrade, which runs no migration,
+was not drilled before publication.
 
 ## Controlled evaluation v0.4.13
 
@@ -524,8 +526,10 @@ third-party notice completeness or vulnerability/incident policy.
    push the new tag. The existing
    `v*` workflow is the only publisher. Confirm the protected
    environment approvals, both native image reports, Docker and all four Kind
-   ownership-mode reports, and final attestation verification. Only then update
-   the publication manifest, README, site and UI to name the new release.
+   ownership-mode reports, and final attestation verification. Then
+   [publish the CLI to npm](#publish-the-cli-to-npm), because the guides install
+   it from there. Only then update the publication manifest, README, site and UI
+   to name the new release.
 
 To protect new release tags without allowing a publisher to move an existing
 one, use two active tag rulesets targeting `v*`. The creation ruleset restricts

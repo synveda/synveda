@@ -21,6 +21,9 @@ You need:
 
 ## 1. Install the Synveda CLI
 
+If your server is not on the latest release, install its version instead, as shown at the
+end of this step.
+
 macOS or Linux, with Node 22 or later:
 
 ```sh
@@ -62,12 +65,14 @@ synveda --version
 
 Use the same version as your server. To install a specific version:
 
-- **npm:** `npm install -g @synveda/cli@0.4.14`. npm has v0.4.14 and later.
+- **npm:** `npm install -g @synveda/cli@0.4.14`. npm has v0.4.14 and later; for an older
+  server, use the installer.
 - **Installer:** replace the final `sh` in the command above with
-  `SYNVEDA_VERSION=0.4.14 sh`. To leave your PATH alone, add `SYNVEDA_NO_MODIFY_PATH=1`
-  before it.
-- **Windows:** download `install.ps1` and run `./install.ps1 -Version 0.4.14`. To leave
-  your PATH alone, add `-NoModifyEnvironment`.
+  `SYNVEDA_VERSION=0.4.14 sh`.
+- **Windows:** download `install.ps1` and run `./install.ps1 -Version 0.4.14`.
+
+To keep an installer from changing your PATH, put `SYNVEDA_NO_MODIFY_PATH=1` before the
+final `sh`, or add `-NoModifyEnvironment` to `./install.ps1`.
 
 On Windows, if PowerShell says running scripts is disabled, allow local scripts
 once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
@@ -132,11 +137,11 @@ and unchanged.
 
 ## Update or disconnect
 
-- **Update:** run the install command from step 1 again, and `synveda --version` in a
-  terminal. Then rerun `synveda adapter install --client NAME` for each connected agent.
-- **Switch from the installer to npm:** after `npm install`, run
-  `"$(npm prefix -g)/bin/synveda" --version` once in a terminal. Do the same after each
-  update, because `synveda` may still start the installer's copy.
+- **Update:** run the install command from step 1 again. With npm, then run
+  `"$(npm prefix -g)/bin/synveda" --version` in a terminal, which installs the new client.
+  Last, rerun `synveda adapter install --client NAME` for each connected agent.
+- **Switch from the installer to npm:** follow the npm update above. Plain `synveda` may
+  still start the installer's copy, which does not update itself from npm.
 - **Disconnect an agent:** `synveda adapter uninstall --client NAME`. It removes
   only what Synveda added and keeps your sessions, settings and credentials.
 - **Remove the CLI:** disconnect your agents. If you used npm, run

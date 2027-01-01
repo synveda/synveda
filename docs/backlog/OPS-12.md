@@ -3812,8 +3812,8 @@ Runs on the exact source, each on attempt 1:
   at the tag: all six jobs passed, with one approval. npm made `@synveda/cli`
   0.4.14 available at 03:10:12 UTC on 2027-01-01, about two minutes after
   accepting it.
-
-No Extended Tests run used this commit.
+- Scheduled [Extended Tests](https://github.com/synveda/synveda/actions/runs/53127866371)
+  on 2027-01-01: all four jobs passed.
 
 Evidence (2027-01-01, macOS arm64, gh 2.100.0):
 - All 55 public files were downloaded anonymously. They matched GitHub's asset
@@ -3826,7 +3826,7 @@ Evidence (2027-01-01, macOS arm64, gh 2.100.0):
 - The chart is byte-identical to the drill's `release-assets` artifact. The
   console and plugin archives have identical file contents; only their entry
   timestamps differ. The reference bundle differs from the drill's only in its
-  80 image digest pins.
+  40 image digest pins.
 - All six client reports name the exact source with a clean tree and list the
   same checks as v0.4.13's, and their archive hashes match the inventory.
 - Both architectures' reports passed: Docker (7 checks and 5 fault checks),
@@ -3858,3 +3858,5 @@ Next steps:
 3. Run the Windows installer and browser sign-in on a Windows host.
 4. Rerun the published sample and the native Codex and Copilot adapter
    install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
+5. Build the Linux client against an older glibc, so that it starts on
+   Debian 12, Ubuntu 22.04 and RHEL 9.
