@@ -3961,3 +3961,34 @@ Next steps:
    with tests for a project's curators and for a stricter profile on a workspace.
 2. The next steps of the
    [Linux client change](#linux-client-for-glibc-234-2027-01-01).
+
+### Published v0.4.14 client with native Codex and Copilot (2027-01-01)
+
+The published v0.4.14 client was installed from npm and connected to native Codex
+CLI 0.152.0 and GitHub Copilot CLI 1.0.107 with `synveda adapter install`, against
+the sample above. Only macOS arm64 was run. The
+[run record](../../demos/evidence/ops12-0414-agent-install.json) and the
+[Codex](../integrations/codex-evidence.md#published-v0414-client-2027-01-01) and
+[Copilot](../integrations/copilot-cli-evidence.md#published-v0414-client-2027-01-01)
+records give the results.
+
+- **Codex install.** It works in a repository without `.codex/hooks.json` and after
+  an uninstall. Both failed in v0.4.8.
+- **Codex live.** Context, `recall`, resume, manual compaction and delivery passed. Codex
+  still writes its MCP calls as `custom_tool_call` with `gpt-5.6-luna`, which the
+  reader skips, so they are not recorded.
+- **Copilot live.** Context, an approved `recall`, tool recording and delivery
+  passed.
+- **Spend.** Four Codex turns and one compaction on a ChatGPT plan, and 0.27 Copilot
+  AI credits under a 30-credit cap.
+
+That closes the macOS rerun listed under the
+[Linux client change](#linux-client-for-glibc-234-2027-01-01).
+
+Next steps:
+1. Finish the review-list fix from the
+   [sample rerun](#published-v0414-sample-rerun-2027-01-01).
+2. Translate Codex `custom_tool_call` records, or hold them with a diagnostic.
+3. Repeat the native Codex and Copilot run on Linux and Windows, and run the
+   three unfamiliar engineers' guide-only trials.
+4. Steps 1, 2, 3 and 5 of the Linux client change.

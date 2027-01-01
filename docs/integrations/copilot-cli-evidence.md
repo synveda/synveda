@@ -310,6 +310,25 @@ Copilot downloaded version 1.0.107 during the run; it was not applied. Not run:
 resume, compaction, outage recovery, Capture and explicit end from the
 published client, and any Linux or Windows host.
 
+### Published v0.4.14 client (2027-01-01)
+
+The published v0.4.14 client was installed from npm with the
+[agent setup guide](../AGENT_SETUP.md) and connected to the sample project on the
+published v0.4.14 Docker evaluation bundle, from macOS arm64. This run used Copilot
+CLI 1.0.107, a separate `COPILOT_HOME` and a 30-credit cap. The
+[run record](../../demos/evidence/ops12-0414-agent-install.json) has the details.
+
+- **Registration.** Install, status, repeat, uninstall and reinstall all passed.
+- **Turns.** Copilot Fusion chose GPT-6 Luna. The model echoed the Synveda Session ID
+  and the approved retry rule. `recall`, approved once, returned the
+  sample's two approved items.
+- **Delivery.** `sessionEnd` delivered all six events, including the tool call and its
+  result. 0.27 AI credits.
+
+Not run: resume, compaction, outage recovery, Capture and explicit end from the
+published client, and any Linux or Windows host. The full lifecycle was last
+qualified on Copilot CLI 1.0.83.
+
 ## Release archive validation
 
 On 2026-09-19, starting at `571a6c6a185fe73efd4d04fccc4d38a3df3d7a91`, the Copilot

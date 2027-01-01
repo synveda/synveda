@@ -125,7 +125,10 @@ retained restart with the four demo accounts
 that the organisation-wide review list can show an unreviewed change as
 approved, although applying it is still refused
 ([record](../../demos/evidence/ops12-0414-sample-rerun.json)). Both were agent-run,
-not guide-only trials.
+not guide-only trials. The
+[published v0.4.14 client](OPS-12.md#published-v0414-client-with-native-codex-and-copilot-2027-01-01)
+then ran with native Codex and Copilot on macOS arm64; Codex's MCP calls are still
+not recorded with `gpt-5.6-luna`.
 
 ## Phase 0 — Foundation
 

@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "feature_ids": [
+    "OPS-12"
+  ],
+  "recorded_at": "2027-01-01",
+  "decision": "docs/adr/adr-0155-one-step-client-installation.md",
+  "qualification": "The published v0.4.14 client installed from npm as the agent guide describes, signed in, bound to a project and connected to native Codex CLI 0.152.0 and GitHub Copilot CLI 1.0.107 through `synveda adapter install`, then driven through their normal interactive prompts against a published v0.4.14 Docker evaluation server. macOS arm64 only; Linux and Windows were not run.",
+  "outcome": {
+    "client_install": "passed: npm package and first run in 2 s, isolated install root",
+    "codex_registration": "passed on a repository without .codex/hooks.json, and on a reinstall after uninstall; both failed in v0.4.8",
+    "copilot_registration": "passed: install, status, repeat, uninstall and reinstall",
+    "codex_live": "passed for context, MCP recall, resume, manual compaction and delivery; tool calls were not recorded with gpt-5.6-luna",
+    "copilot_live": "passed for context, MCP recall, tool recording and delivery"
+  },
+  "host": {
+    "machine": "macOS 27.3.1 arm64, Node 24.18.0",
+    "server": "published v0.4.14 reference bundle: the installation of demos/evidence/ops12-0414-sample-rerun.json started again in its Ubuntu 24.04 arm64 virtual machine, with its approved retry Knowledge and the Ingestion API project. A TCP relay in the machine and a loopback port mapping made its proxy answer at http://localhost:8080 on the host; the bundle was not changed.",
+    "account": "synveda-demo-admin, with the password read from the bundle's private password file; the demo accounts are synthetic",
+    "repository": "a throwaway one-commit Git repository outside the product checkout"
+  },
+  "client_install": {
+    "command": "npm install -g @synveda/cli@0.4.14, with an isolated npm prefix and SYNVEDA_HOME",
+    "npm_integrity": "sha512-qq4AISPlm9MbRw5MBR++MA0hIBuoq0e519gbplDGDhOyxApHB5Zqeasb8DI3y7VSHgUmurYQBG9o+9L9Bsm2ZA==",
+    "version": "synveda 0.4.14"
+  },
+  "sign_in": {
+    "route": "synveda login --gateway http://localhost:8080 --no-browser: the gateway's PKCE flow against the bundled Keycloak, with a scripted HTTP user agent standing in for the browser"
+  },
+  "setup": {
+    "list": "synveda setup listed one project: Ingestion API",
+    "bind": "synveda setup --project <Ingestion API> --observation on wrote .synveda/config.json with observe and managed_observation true"
+  },
+  "codex": {
+    "client": "Codex CLI 0.152.0 (it offered an update; skipped)",
+    "registration": {
+      "dry_run": "printed the hook file and the `mcp add` command; wrote nothing",
+      "fresh_repository": "wrote the four hooks (SessionStart, PreCompact, Stop 12 s; SessionEnd 3 s) with absolute paths to the installed client, and registered the MCP server; status 'configured (receipt matches)'",
+      "repeat": "MCP server already registered",
+      "uninstall": "removed the hook file and the MCP entry",
+      "reinstall_after_uninstall": "passed; status matched the receipt"
+    },
+    "trust": "under /hooks, Synveda's four hooks were trusted one by one; six hooks from already enabled vendor plugins were left untrusted",
+    "model": "gpt-5.6-luna, low effort",
+    "environment": "XDG_CONFIG_HOME and XDG_STATE_HOME were isolated, so the run passed them to the MCP server with a temporary env_vars setting. The Codex guide describes this for XDG_CONFIG_HOME.",
+    "turns": [
+      {
+        "turn": 1,
+        "result": "SessionStart context began 'Synveda Session ID: 01a2d3a1-da37-7631-97ed-469ffd5c9d94'; the answer echoed that ID and the approved retry rule"
+      },
+      {
+        "turn": 2,
+        "result": "synveda.recall with that ID and 'ingestion retry' returned 'Retry behaviour for ingestion requests' first. Codex's automatic approval reviewer, which the operator has enabled, allowed the call, so nothing was asked"
+      },
+      {
+        "turn": 3,
+        "result": "after exit, codex resume of the same conversation: SessionStart source resume returned the same Synveda Session ID, and the answer matched the context without a tool call"
+      },
+      {
+        "turn": 4,
+        "result": "after /compact, SessionStart source compact returned fresh context with the same Synveda Session ID, which the answer echoed"
+      }
+    ],
+    "hook_log": {
+      "session_start": "startup: context.ok, 2 entries, 500 tokens, 66 ms; resume: 2 entries, 500 tokens, 58 ms; compact: 3 entries, 829 tokens, 43 ms. The resume and compact results were marked degraded (embedder).",
+      "session_end": "first exit: deliver.batch 5 events ok in 38 ms, pending 0; second exit: 2 events ok in 29 ms, pending 0",
+      "pre_compact": "recorded 1; the compact SessionStart delivered the 3 pending events in 39 ms"
+    },
+    "server": "GET /v1/sessions/01a2d3a1-da37-7631-97ed-469ffd5c9d94: client_name codex, client_version 0.4.14, model_name gpt-5.6-luna, status active. Its timeline holds four message.user, five message.assistant, one session.compaction_boundary and one session.checkpoint event, and three context runs. The hooks delivered ten of these; the server added the checkpoint.",
+    "tool_recording": "Codex wrote two custom_tool_call items named exec, a tool search and the recall; the v0.4.14 transcript reader still skips that shape, so no tool event was recorded",
+    "usage": "first run (turns 1-2): total 17,391 tokens (+48,591 cached), 250 output; resumed run (turns 3-4 and the compaction): total 6,323 (+28,393 cached), 85 output. The compaction is not in Codex's counter; the automatic reviewer used another 7,518 tokens.",
+    "operator_configuration": "restored byte for byte after uninstall; the trust entries and codex's own reformatting were the only differences"
+  },
+  "copilot": {
+    "client": "GitHub Copilot CLI 1.0.107, with a separate COPILOT_HOME",
+    "registration": {
+      "dry_run": "printed .github/hooks/synveda.json and the `mcp add` command",
+      "install": "hook file version 1 with sessionStart, agentStop and sessionEnd; MCP server in that Copilot home",
+      "repeat": "MCP server already registered",
+      "uninstall_and_reinstall": "uninstall removed the hook file and the MCP entry; reinstall passed and status matched the receipt"
+    },
+    "trust": "the folder trust prompt, answered for this session only",
+    "cap": "--max-ai-credits 30, the CLI's minimum",
+    "turns": [
+      {
+        "turn": 1,
+        "result": "Copilot Fusion chose GPT-6 Luna; the answer echoed Synveda Session ID 01a2d3a3-785a-7010-aa0e-9792faa978e9 and the approved retry rule"
+      },
+      {
+        "turn": 2,
+        "result": "Copilot asked approval for Synveda's 'Query governed Knowledge'; approved once, it returned both approved items"
+      }
+    ],
+    "hook_log": {
+      "session_start": "session.opened and context.ok: 2 entries, 500 tokens, nothing degraded, 40 ms",
+      "agent_stop": "turn.done recorded 1, then 4",
+      "session_end": "recorded 1 more; deliver.batch 6 events ok in 33 ms, pending 0"
+    },
+    "server": "GET /v1/sessions/01a2d3a3-785a-7010-aa0e-9792faa978e9: client_name copilot-cli, client_version 0.4.14, status active. Its timeline holds two message.user, two message.assistant, one tool.invoked and one tool.result event, and one context run.",
+    "usage": "0.27 AI credits"
+  },
+  "not_run": [
+    "Linux and Windows hosts",
+    "outage recovery, automatic compaction, Capture and explicit end",
+    "Copilot resume and compaction",
+    "an expired sign-in",
+    "the three guide-only trials by unfamiliar engineers"
+  ]
+}
