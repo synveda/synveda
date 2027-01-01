@@ -3789,3 +3789,74 @@ Next steps:
    guides, add the npm install, list rc.3 in the SDK guide and write the
    retained evidence record.
 6. Drill v0.4.13 → v0.4.14 with the published launchers.
+
+### v0.4.14 publication (2026-12-31)
+
+[v0.4.14](https://github.com/synveda/synveda/releases/tag/v0.4.14) was published
+on 2026-12-31 at 22:39:32 UTC from exact source `cfe16b420b63e93db12173b4cad815d96c79a950`,
+the merge of the [release preparation](#v0414-release-preparation-2026-12-31).
+The tag followed once main CI and the drill had passed, and the owner authorised
+the protected `release` environment's approvals.
+
+Runs on the exact source, each on attempt 1:
+- [Full main-push CI](https://github.com/synveda/synveda/actions/runs/52989578966):
+  29 jobs passed, none skipped, including every PostgreSQL 14–18 job and the
+  SDK gateway acceptance.
+- [Nonpublishing drill](https://github.com/synveda/synveda/actions/runs/52997996134):
+  15 jobs passed and only the publisher was skipped.
+- [Tagged publication](https://github.com/synveda/synveda/actions/runs/53015948521):
+  all 16 jobs passed, with three approvals. No recovery was needed.
+- [npm rehearsal](https://github.com/synveda/synveda/actions/runs/52998000033)
+  from `main` with v0.4.13: five jobs passed and only the publisher was skipped.
+- [npm publication](https://github.com/synveda/synveda/actions/runs/53080040041)
+  at the tag: all six jobs passed, with one approval. npm made `@synveda/cli`
+  0.4.14 available at 03:10:12 UTC on 2027-01-01, about two minutes after
+  accepting it.
+- Scheduled [Extended Tests](https://github.com/synveda/synveda/actions/runs/53127866371)
+  on 2027-01-01: all four jobs passed.
+
+Evidence (2027-01-01, macOS arm64, gh 2.100.0):
+- All 55 public files were downloaded anonymously. They matched GitHub's asset
+  digests and were byte-identical to the run's `verified-release-assets`
+  artifact. All 53 payloads matched `SHA256SUMS`.
+- `gh attestation verify` passed with the same policy as the earlier records.
+  The signing run is the tagged run's attempt 1, on a GitHub-hosted runner.
+- The tag's own `scripts/check-release-assets.mjs` passed the 53 assets as
+  qualified. The signed `SHA256SUMS` bytes were unchanged afterwards.
+- The chart is byte-identical to the drill's `release-assets` artifact. The
+  console and plugin archives have identical file contents; only their entry
+  timestamps differ. The reference bundle differs from the drill's only in its
+  40 image digest pins.
+- All six client reports name the exact source with a clean tree and list the
+  same checks as v0.4.13's, and their archive hashes match the inventory.
+- Both architectures' reports passed: Docker (7 checks and 5 fault checks),
+  consumer (20 checks) and the four Kubernetes ownership modes. Docker Hub and
+  GHCR serve the product image anonymously under one digest. The bundled
+  PostgreSQL image reports `PG_VERSION` `17.11-1.pgdg12+2`, as in v0.4.13.
+- The shell installer, pinned to the tag and commit, installed the client on
+  macOS arm64. It reported `synveda 0.4.14`.
+- `npm install -g @synveda/cli` installed the published package on macOS arm64
+  and in a Debian 13 arm64 container. The first command downloaded the client
+  and reported `synveda 0.4.14`. The npm archive is byte-identical to the one
+  the run tested, and `npm audit signatures` verified its registry signature
+  and provenance.
+- The README and Helm download blocks, run unchanged in new empty directories,
+  verified the publisher and checksums and extracted the bundle and chart.
+
+The [retained record](../../demos/evidence/ops12-0414-controlled-release.json)
+follows the v0.4.13 record's shape and adds the npm package.
+
+`docs/installation.json` and the four `installation-version` markers now say
+published, and the guides name v0.4.14 with source `cfe16b42`. README and the
+agent setup guide install the CLI from npm first, and with the installer where
+there is no Node. The deployment contract gives v0.4.14 its own published tier,
+and the upgrade table pins its source.
+
+Next steps:
+1. Tag `sdk-v0.1.0-rc.3` on the same commit, then list it in the SDK guide.
+2. Drill v0.4.13 → v0.4.14 with the published launchers.
+3. Run the Windows installer and browser sign-in on a Windows host.
+4. Rerun the published sample and the native Codex and Copilot adapter
+   install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
+5. Build the Linux client against an older glibc, so that it starts on
+   Debian 12, Ubuntu 22.04 and RHEL 9.

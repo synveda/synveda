@@ -10,10 +10,8 @@ You need:
 - **An account on that server, with access to a project.** If you can sign in to its
   console but see no project, ask whoever runs the server to invite you.
 - **The server's version**, if it is not the latest release. Ask the same person.
-- **The [GitHub CLI](https://cli.github.com) (`gh`) 2.68 or later** on macOS and Linux.
-  The installer uses it to check who published the release. The Ubuntu and Debian
-  packages are older. If `gh` asks you to sign in, run `gh auth login`. On Windows the
-  installer downloads its own copy if it needs one.
+- **On macOS and Linux, Node 22 or later**, or the
+  [GitHub CLI](https://cli.github.com) (`gh`) 2.68 or later. Step 1 explains which.
 - **On Linux, glibc 2.39 or later**, such as Ubuntu 24.04 or Debian 13. The CLI does not
   start on Debian 12, Ubuntu 22.04 or Alpine.
 - **Your agent**, installed and signed in:
@@ -23,11 +21,27 @@ You need:
 
 ## 1. Install the Synveda CLI
 
-macOS or Linux:
+If your server is not on the latest release, install its version instead, as shown at the
+end of this step.
+
+macOS or Linux, with Node 22 or later:
+
+```sh
+npm install -g @synveda/cli
+```
+
+The first `synveda` command downloads the client, about 50 MB, and checks it against the
+checksums in the package.
+
+macOS or Linux, without Node:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/synveda/synveda/main/scripts/install.sh | sh
 ```
+
+This installer uses the GitHub CLI to check who published the release. The Ubuntu and
+Debian packages of `gh` are older than 2.68. If `gh` asks you to sign in, run
+`gh auth login`.
 
 Windows (PowerShell):
 
@@ -35,10 +49,13 @@ Windows (PowerShell):
 powershell -NoProfile -Command "irm https://raw.githubusercontent.com/synveda/synveda/main/scripts/install.ps1 | iex"
 ```
 
-The installer checks the release's signature and checksums before it runs anything.
-It installs into `~/.synveda` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and adds
-`synveda` to your PATH. It does not change any agent's settings, and you do not need
-Node.js, Docker or a compiler.
+The Windows installer downloads its own copy of `gh` if it needs one. Both installers
+check the release's signature and checksums before they run anything, and add `synveda`
+to your PATH.
+
+Every route installs the client into `~/.synveda` (Windows:
+`%LOCALAPPDATA%\SynvedaClient`). None changes any agent's settings or needs Docker or a
+compiler.
 
 Open a new terminal and check:
 
@@ -46,10 +63,17 @@ Open a new terminal and check:
 synveda --version
 ```
 
-Use the same version as your server. To install a specific version, replace the final
-`sh` in the command above with `SYNVEDA_VERSION=0.4.13 sh`. On Windows, download
-`install.ps1` and run `./install.ps1 -Version 0.4.13`. To leave your PATH alone, set
-`SYNVEDA_NO_MODIFY_PATH=1` (Windows: `-NoModifyEnvironment`).
+Use the same version as your server. To install a specific version:
+
+- **npm:** `npm install -g @synveda/cli@0.4.14`. npm has v0.4.14 and later. For an
+  older server, use the installer. If you have the npm package, first run
+  `npm uninstall -g @synveda/cli`, or `synveda` may switch back to the package's version.
+- **Installer:** replace the final `sh` in the command above with
+  `SYNVEDA_VERSION=0.4.14 sh`.
+- **Windows:** download `install.ps1` and run `./install.ps1 -Version 0.4.14`.
+
+To keep an installer from changing your PATH, put `SYNVEDA_NO_MODIFY_PATH=1` before the
+final `sh`, or add `-NoModifyEnvironment` to `./install.ps1`.
 
 On Windows, if PowerShell says running scripts is disabled, allow local scripts
 once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
@@ -114,12 +138,16 @@ and unchanged.
 
 ## Update or disconnect
 
-- **Update:** run the install command from step 1 again, then rerun
-  `synveda adapter install --client NAME` for each connected agent.
+- **Update:** run the install command from step 1 again. With npm, then run
+  `"$(npm prefix -g)/bin/synveda" --version` in a terminal, which installs the new client.
+  Last, rerun `synveda adapter install --client NAME` for each connected agent.
+- **Switch from the installer to npm:** follow the npm update above. Plain `synveda` may
+  still start the installer's copy, which does not update itself from npm.
 - **Disconnect an agent:** `synveda adapter uninstall --client NAME`. It removes
   only what Synveda added and keeps your sessions, settings and credentials.
-- **Remove the CLI:** disconnect your agents, then delete `~/.synveda/client` and
-  `~/.synveda/bin` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and the PATH line the
+- **Remove the CLI:** disconnect your agents. If you used npm, run
+  `npm uninstall -g @synveda/cli`. Then delete `~/.synveda/client` and
+  `~/.synveda/bin` (Windows: `%LOCALAPPDATA%\SynvedaClient`) and the PATH line an
   installer added to your shell profile (Windows: your user `Path` variable). Do not
   delete the rest of `~/.synveda` on a machine that runs a Synveda server: it holds
   that server's encryption keys and backups.
@@ -141,7 +169,7 @@ versions were tested.
 
 | Message or symptom | What to do |
 | --- | --- |
-| `synveda: command not found` | Open a new terminal. If it persists, add `~/.synveda/bin` (Windows: `%LOCALAPPDATA%\SynvedaClient\bin`) to PATH. |
+| `synveda: command not found` | Open a new terminal. If it persists, add `~/.synveda/bin` (npm: `$(npm prefix -g)/bin`; Windows: `%LOCALAPPDATA%\SynvedaClient\bin`) to PATH. |
 | `the GitHub CLI (gh) is required` | Install `gh` from <https://cli.github.com> and rerun the installer. On Windows this means the pinned GitHub CLI could not be downloaded: allow access to the GitHub CLI release, copy its ZIP beside your mirror's release files, or set `$env:SYNVEDA_GH` to the full path of an existing `gh.exe`. |
 | Windows: `... lets <account> write, delete or change entries` or `... grants <account> access` | Another account can change a folder above the install location, and Synveda never changes permissions. Create `$env:USERPROFILE\Synveda`, set `$env:SYNVEDA_HOME = "$env:USERPROFILE\Synveda\Client"` and rerun. If the folder named is your profile itself, ask IT to remove that grant. See [managed Windows machines](CONSUMER_CLI.md#managed-windows-machines). |
 | `run synveda setup --project ID ... first` | Run step 3 in the same repository. |

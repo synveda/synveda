@@ -132,6 +132,19 @@ Follow [RELEASING](RELEASING.md) for reviewed recovery and immutable-tag rules.
 An `sdk-v*` tag releases the SDKs instead; see
 [Release a candidate](../sdks/MAINTAINING.md#release-a-candidate).
 
+## Controlled evaluation v0.4.14
+
+The [controlled evaluation v0.4.14 release](https://github.com/synveda/synveda/releases/tag/v0.4.14)
+uses exact source `cfe16b420b63e93db12173b4cad815d96c79a950`. Its
+[full main-push CI](https://github.com/synveda/synveda/actions/runs/52989578966),
+[nonpublishing Release drill](https://github.com/synveda/synveda/actions/runs/52997996134),
+owner-approved [tagged publication](https://github.com/synveda/synveda/actions/runs/53015948521)
+and [npm publication](https://github.com/synveda/synveda/actions/runs/53080040041)
+each passed on their first attempt. [RELEASING](RELEASING.md#controlled-evaluation-v0414)
+records the assets and verification. The
+[v0.4.14 record](../demos/evidence/ops12-0414-controlled-release.json) retains
+its run IDs and attempts, hashes and chart bytes.
+
 ## Controlled evaluation v0.4.13
 
 The [controlled evaluation v0.4.13 release](https://github.com/synveda/synveda/releases/tag/v0.4.13)

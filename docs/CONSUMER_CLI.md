@@ -28,9 +28,17 @@ entry. Missing or failed proof stops installation
 ([ADR-0132](adr/adr-0132-verify-publisher-before-installing-release-code.md),
 [ADR-0155](adr/adr-0155-one-step-client-installation.md)).
 
+On macOS and Linux with Node 22 or later, `npm install -g @synveda/cli` installs the same
+archive, checked against the checksums in the
+[package](https://www.npmjs.com/package/@synveda/cli)
+([ADR-0167](adr/adr-0167-npm-package-installs-the-released-client.md)). It installs the
+package's own version, so choose one with `@synveda/cli@VERSION`, not `SYNVEDA_VERSION`.
+
+These settings apply to the installers:
+
 | Setting | Shell (`install.sh`) | PowerShell (`install.ps1`) |
 | --- | --- | --- |
-| Release | `SYNVEDA_VERSION=0.4.13` (default: latest) | `-Version 0.4.13` |
+| Release | `SYNVEDA_VERSION=0.4.14` (default: latest) | `-Version 0.4.14` |
 | Also pin the release commit | `SYNVEDA_SOURCE_SHA=<40-hex commit>` | `-SourceSha <40-hex commit>` |
 | Install root | `SYNVEDA_HOME` (default `~/.synveda`) | `-InstallRoot` (default `%LOCALAPPDATA%\SynvedaClient`) |
 | Launcher directory | `SYNVEDA_BIN` (default `$SYNVEDA_HOME/bin`) | `-BinDirectory` (default `<root>\bin`) |
@@ -110,8 +118,8 @@ remain open. See [production readiness](PRODUCTION_READINESS.md) for those limit
 `synveda-client-VERSION-TARGET.tar.gz` (Unix) or `.zip` (Windows) contains the CLI, Claude marketplace,
 Codex/Copilot hooks and private Node 24.21.0. It contains no gateway, worker,
 console or Compose bundle. Build targets are `darwin-arm64`,
-`darwin-x86_64`, `linux-arm64`, `linux-x86_64` (glibc), `windows-arm64` and
-`windows-x86_64`. The v0.4.13 release includes all six archives. See the
+`darwin-x86_64`, `linux-arm64`, `linux-x86_64` (glibc 2.39 or later), `windows-arm64` and
+`windows-x86_64`. The v0.4.14 release includes all six archives. See the
 [readiness assessment](PRODUCTION_READINESS.md) for platform limits.
 On Windows, credentials, receipts, hook spools and hook diagnostic logs use
 private local storage, through the CLI's native ACL backend. These commands
@@ -195,7 +203,7 @@ For **locally built** candidate assets and their `SHA256SUMS` in an absolute
 directory:
 
 ```sh
-SYNVEDA_VERSION=0.4.13 \
+SYNVEDA_VERSION=0.4.14 \
   SYNVEDA_BASE_URL=file:///absolute/path/to/candidate-assets \
   sh scripts/install.sh
 ```
@@ -219,7 +227,7 @@ On native Windows x64 or arm64, use the source PowerShell installer with
 existing PowerShell policy permits it; the installer never changes that policy:
 
 ```powershell
-& ./scripts/install.ps1 -Version 0.4.13 -BaseUrl 'file:///C:/candidate-assets'
+& ./scripts/install.ps1 -Version 0.4.14 -BaseUrl 'file:///C:/candidate-assets'
 ```
 
 PowerShell 5.1+ and a private local fixed-drive parent are required. The default
