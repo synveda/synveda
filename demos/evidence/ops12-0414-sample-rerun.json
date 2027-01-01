@@ -28,7 +28,7 @@
   "downloads": {
     "archive": "synveda-reference-0.4.14.tar.gz",
     "sha256": "651e1df942144ff5142be8506fd8bd5f4298a02afb2ead978853c30a0e425ee5",
-    "publisher_and_checksum": "passed with the README download command; the hash matches demos/evidence/ops12-0414-controlled-release.json"
+    "publisher_and_checksum": "Passed on the host with the README's attestation arguments and the published SHA256SUMS. The same bytes were then copied into the virtual machine, so the guide's download block was not run there. The hash matches demos/evidence/ops12-0414-controlled-release.json."
   },
   "host": {
     "virtual_machine": "microsandbox on macOS ARM64",
@@ -60,7 +60,8 @@
       "keycloak-realm-convergence": "docker.io/synveda/keycloak@sha256:a58e62e142f5a8b2c5ba42378d9aa32697d78c26548bb226d9c2995bfc3db996",
       "keycloak": "docker.io/synveda/keycloak@sha256:a58e62e142f5a8b2c5ba42378d9aa32697d78c26548bb226d9c2995bfc3db996",
       "postgres": "docker.io/synveda/postgres@sha256:9aaed29a8fd3f7e1bd60d9c17e775bd8f0cf0f37b65a2b5d42be8ab7b0c902ba",
-      "otel-collector": "otel/opentelemetry-collector-contrib:0.159.0@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc"
+      "otel-collector": "otel/opentelemetry-collector-contrib:0.159.0@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc",
+      "browser-acceptance": "docker.io/synveda/browser-acceptance@sha256:d0a73a3f87cfb77aa90b6041d948ba92a4da67a68951d887cd3afb72450122b2"
     },
     "images_match_bundle": true,
     "long_running_services_healthy": 7
@@ -276,7 +277,7 @@
       }
     },
     "cause": "The list resolves each change's requirement with the scope chain of the listing, which is empty for the whole organisation, so neither the curators nor a review profile set below the organisation is counted. This run showed the curators; the profile part was read in the code. Every route that applies or publishes a change resolves it at the change's own scope.",
-    "affected": "Same code in v0.4.8 and v0.4.13."
+    "affected": "The same code is in v0.4.8 and v0.4.13; neither was run for this."
   },
   "restart": {
     "down": {
@@ -346,5 +347,5 @@
       "elapsed_seconds": 23
     }
   },
-  "limits": "Agent-run; not an unfamiliar engineer's guide-only trial. ./synveda-compose credential was not run, because it needs an interactive terminal. No native client, harness, model or provider use. Lexical-only retrieval as shipped. One viewer sign-in timed out while four browsers shared the browser container's 1 GB limit; on its own it succeeded."
+  "limits": "Agent-run; not an unfamiliar engineer's guide-only trial. ./synveda-compose credential was not run, because it needs an interactive terminal. No native client, harness, model or provider use. Lexical-only retrieval as shipped. The fourth browser's sign-in, the viewer's, timed out once while the other three were open in the same container; the cause was not established. Alone it succeeded."
 }

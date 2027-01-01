@@ -3925,9 +3925,9 @@ The guide's sample ran to the end on a fresh installation of the published
 v0.4.14 bundle, using its `./synveda-compose` launcher, which the
 [v0.4.8 rerun](#published-v048-sample-rerun-2026-11-04) could not. It ran in an
 empty Ubuntu 24.04 arm64 virtual machine with Docker Engine 29.10.2 and Compose
-5.8.1. The guide's command verified the bundle's publisher and checksum. An ad
-hoc Playwright script, not retained, drove the console inside the release's
-browser image and clicked the controls that the guide names.
+5.8.1. The bundle's publisher and checksum were verified on the host, and the same
+file was copied in. An ad hoc Playwright script, not retained, drove the console
+inside the release's browser image and clicked the controls that the guide names.
 
 Results ([record](../../demos/evidence/ops12-0414-sample-rerun.json)):
 - `up` took 317 seconds, including the image downloads. `sample` chose Team
@@ -3944,7 +3944,7 @@ Results ([record](../../demos/evidence/ops12-0414-sample-rerun.json)):
   changes, Skill and context were unchanged, and the audit chain verified at 231
   events.
 
-It found one defect, present since at least v0.4.8. **Advanced → Reviews** showed
+It found one defect; the same code is in v0.4.8. **Advanced → Reviews** showed
 the sample's learning as *approved*, with *nothing* outstanding, before anyone had
 reviewed it. The organisation-wide list works out each change's approvals without
 the curators set on the change's own project. From the code, it also misses a
