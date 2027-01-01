@@ -1208,3 +1208,73 @@ Limits:
   unchanged.
 - The 2026-12-22 PITR drill ran with this budget, but its convergence fitted
   inside the old one, so no live run has yet needed it.
+
+### Published v0.4.13 to v0.4.14 pair (2027-01-01)
+
+v0.4.13 published the
+[messages that state only the direction](#the-launcher-states-only-the-direction-2026-11-27),
+and v0.4.14 ships the same `evaluation.sh`. Both releases require `0021`, so
+the pair runs no migration: no transition opens and the writer drain does not
+run. The drill used both releases' published bundles, images and launchers on a
+new empty Linux arm64 engine (Docker 29.10.2 in a microVM), as uid 2000. Its
+expected results were written down before the first upgrade, and each held.
+
+- **Artifacts.** Both `SHA256SUMS` files passed `gh attestation verify` for
+  their exact tag and source, and each reference tarball matched its line.
+  Every image was pulled by its published digest, and all five bundle images
+  are new in v0.4.14.
+- **Installation.** The v0.4.13 `up` made a fresh installation on the portable
+  lineage (`0011`–`0021`). Its seed, sample and verify fixtures produced 348
+  audit events. All 128 tables stayed identical across 30 idle seconds.
+
+Runs of `upgrade` from the v0.4.14 bundle, and probes:
+
+1. **Clean.** 283 seconds by the receipt, 256 of them after `migrated` while
+   Keycloak restarted and its realm converged. The public readiness gap was
+   281 seconds. That is inside the owner's 30-minute maximum, but on a small
+   dataset, so it does not close that gate. Before verify, only the stamp's
+   `updated_at` had changed. A v0.4.14 `migrate` with nothing pending, run with
+   the gateway and worker connected, again changed only `updated_at`.
+2. **Installed release.** v0.4.13's gateway and worker, run in v0.4.14's
+   prepared graph, accepted the upgraded database's authority and reported
+   healthy within 8 seconds. v0.4.13's check passed, and its `migrate` changed
+   only `updated_at`. No request was sent through them, and running them is
+   not a supported route back: after `migrating`, rollback is still the restore.
+3. **Hand-set stamp.** With the marker set to `0019..0021` over the `0021`
+   ledger, v0.4.14's gateway and worker refused at their epoch stage, and its
+   check exited 1. The v0.4.14 migrator then changed only the stamp.
+4. **Injected.** From the restored v0.4.13, one backup id, five attempts of
+   the same command:
+   - with SQLx's migration boundary lock held, `migrate` refused after 60
+     seconds (`55P03`), the check passed, and the launcher said to rerun;
+   - with the same lock held over a marker set by hand to `0019..0021`, the
+     check refused, and the launcher kept the restore alternative;
+   - with the new gateway stopped once `migrate` had completed, the launcher
+     failed in `migrated` and gave the rerun and restore direction;
+   - with the target's `evaluation.json` changed, preparation refused the
+     resume, and the launcher gave the same direction, not a restart of the
+     installed release;
+   - with that file put back, the command completed.
+
+   Across all five, only the stamp's `updated_at` changed.
+
+The v0.4.13 bundle restored the pristine `before-0-4-14` set in 261 seconds.
+It matched apart from `updated_at` and the flattened
+`capture_batches_retry_check` text the earlier drills saw, and the v0.4.13
+verify passed. The [record](../../demos/evidence/ops12-0414-upgrade-drill.json)
+lists the deviations and what was not performed.
+
+This is the first published run of the three messages amendment 3 changed, the
+preparation failure only on a resume from `migrated`. None claims that a
+migration ran or that the installed release cannot serve the database. The
+refusing branch was reached only on a state set by hand, so the published-drill
+gate stays open. The published v0.4.12 → v0.4.13 pair was never drilled; its
+target is no longer the current release. Remaining gates:
+- a published drill, on a pair that runs a migration, of the launcher's
+  refusing branch, a refused writer drain and the check over a transition
+  left open on the old ledger;
+- a launcher route back to the installed release without a restore when
+  nothing committed, which would amend ADR-0156 decision 5;
+- an upgrade of an owner-sized dataset within the owner's 30-minute maximum;
+- the published lineage, Kubernetes (including a rollout against an open
+  transition) and the off-host recovery set.

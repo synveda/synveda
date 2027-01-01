@@ -24,7 +24,7 @@ after a schema change means restoring the recovery set made before it.
 | v0.4.10 (`1887deb6`), upgraded from v0.4.9 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0019`, or portable `0011`–`0019` | v0.4.11 (`90e89eb6`) | `0020`–`0021` on the same lineage, stamp `0021` | Same | Before the `migrating` phase: restart v0.4.10, or resume. After it: roll forward with v0.4.11, or restore the pre-upgrade set with the v0.4.10 bundle into an empty installation. | Source tests advance both lineages from `0019` to `0021`. This is the first pair whose migrator opens a transition, `0019..0021`. Published bundles, images and launchers upgraded a fresh v0.4.10 installation (portable) on one Linux arm64 Docker engine, with the writer drain and lock bounds refusing before and inside the transition. A v0.4.10 upgraded from v0.4.9 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
 | v0.4.11 (`90e89eb6`), upgraded from v0.4.10 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.12 (`9223f597`) | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.11, or resume. After it: roll forward with v0.4.12, or restore the pre-upgrade set with the v0.4.11 bundle into an empty installation. | No migration runs, so no transition opens. Published bundles, images and launchers upgraded a fresh v0.4.11 installation (portable) on one Linux arm64 Docker engine, with boundary-lock refusals, one of them over a transition set by hand. A v0.4.11 upgraded from v0.4.10 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
 | v0.4.12 (`9223f597`), upgraded from v0.4.11 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.13 (`1d21225b`) | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.12, or resume. After it: roll forward with v0.4.13, or restore the pre-upgrade set with the v0.4.12 bundle into an empty installation. | No migration runs, so no transition opens. The published pair has not been drilled. Kubernetes is not yet qualified. |
-| v0.4.13 (`1d21225b`), upgraded from v0.4.12 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.14 (`cfe16b42`) | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.13, or resume. After it: roll forward with v0.4.14, or restore the pre-upgrade set with the v0.4.13 bundle into an empty installation. | No migration runs, so no transition opens. The published pair has not been drilled. Kubernetes is not yet qualified. |
+| v0.4.13 (`1d21225b`), upgraded from v0.4.12 or installed fresh | PostgreSQL 17 on the published lineage; 14–18 on the portable lineage. pgvector 0.8.7, or a dated legacy profile. | Published `0001`–`0021`, or portable `0011`–`0021` | v0.4.14 (`cfe16b42`) | `0021`, unchanged: no migration | Same | Before the `migrating` phase: restart v0.4.13, or resume. After it: roll forward with v0.4.14, or restore the pre-upgrade set with the v0.4.13 bundle into an empty installation. | No migration runs, so no transition opens. Published bundles, images and launchers upgraded a fresh v0.4.13 installation (portable) on one Linux arm64 Docker engine, with injected failures: two boundary-lock refusals, one over a transition set by hand; the new gateway stopped after `migrate`; and a changed configuration on the resume. A v0.4.13 upgraded from v0.4.12 (published lineage) has not been drilled. See [evidence](#evidence). Kubernetes is not yet qualified. |
 | v0.4.3 to v0.4.5 (`0001`–`0009` heads) | PostgreSQL 17 | Published prefixes | v0.4.7 | `0012` | Same | Same | None qualified. The v0.4.7 migrator advances each exact prefix in source tests, but no published pair from these releases has been drilled, including through v0.4.6. |
 | v0.4.0 | PostgreSQL 17 | Different `0001` checksum | None | — | — | Refused before any write. Keep the installation. | Source tests |
 | Before schema epoch 3 (v0.2.0 and earlier) | — | No marker | None | — | — | Refused with reset guidance only. There is no data migrator. | Source tests |
@@ -107,7 +107,8 @@ completion.
 The v0.4.11 → v0.4.12 drill held SQLx's advisory boundary lock from another
 session. `migrate` refused after 60 seconds with `55P03` and changed nothing,
 and the read-only check still passed. That pair runs no migration, so the
-writer drain did not run.
+writer drain did not run. The v0.4.13 → v0.4.14 drill, also without a
+migration, held the same lock with the same result.
 
 ## Installed host (Docker evaluation bundle)
 
@@ -130,9 +131,9 @@ v0.4.8 is the first release that ships the command, so v0.4.7 → v0.4.8 is
 the first pair that can use it. The published pair was drilled on both
 lineages: from a fresh v0.4.7 installation (portable), and from a v0.4.7 that
 was itself upgraded from v0.4.6 (published). Every later pair through
-v0.4.13 → v0.4.14 uses the same command. Each pair through v0.4.11 → v0.4.12
-was drilled from a fresh installation of its earlier release (portable) with
-the published bundles; v0.4.12 → v0.4.13 and v0.4.13 → v0.4.14 have not been.
+v0.4.13 → v0.4.14 uses the same command. Each of them except
+v0.4.12 → v0.4.13 was drilled from a fresh installation of its earlier release
+(portable) with the published bundles.
 The command runs these phases, each recorded with a timestamp in
 `state/upgrades/<backup-id>`:
 
@@ -271,12 +272,14 @@ passes its own verification.
   upgraded database; after the v0.4.11 → v0.4.12 upgrade, v0.4.11 accepted it
   (see [evidence](#evidence)). That is no route back: after `migrating`,
   restore. From v0.4.13, neither message makes that claim
-  ([ADR-0156 amendment 3](adr/adr-0156-quiesced-release-upgrade-and-restore-rollback.md#amendment-3-2026-11-27-the-launcher-states-only-the-direction)).
+  ([ADR-0156 amendment 3](adr/adr-0156-quiesced-release-upgrade-and-restore-rollback.md#amendment-3-2026-11-27-the-launcher-states-only-the-direction));
+  the v0.4.13 → v0.4.14 drill printed both.
 - **Through v0.4.12, a preparation failure when `upgrade` resumes in
   `migrating` or `migrated` gives the wrong direction.** It says the upgrade
   stopped before any schema change and to restart the installed release.
   Rerun the command, or restore the pre-upgrade set, instead. From v0.4.13,
-  it gives that direction.
+  it gives that direction, as the v0.4.13 → v0.4.14 drill showed on a resume
+  from `migrated`.
 - **In v0.4.11, the read-only check's exit status differs between open
   transitions.** `synveda db migrate --check`, the bundle's `migration-check`,
   exits 0 for an open transition over the old ledger, and 1 once a migration
@@ -332,7 +335,7 @@ before it, upgrading N-1 directly to N, in a planned maintenance window stated
 in each release's notes
 ([owner decisions](PRODUCTION_ROADMAP.md#owner-decisions-2026-11-01)). On
 2026-12-20 the owner set the window's maximum length at 30 minutes, in place
-of a 15-minute proposal for the bundled single-host route. Six clean runs
+of a 15-minute proposal for the bundled single-host route. Seven clean runs
 have been measured, each on a small dataset:
 
 - **v0.4.6 → v0.4.7**, on a linux/amd64 Docker Desktop VM. Writers were down
@@ -352,17 +355,21 @@ have been measured, each on a small dataset:
 - **v0.4.11 → v0.4.12**, on a linux/arm64 engine whose host also ran other
   work, with no migration. The readiness gap was 248 seconds, sampled every 2
   seconds, and the total was 250 seconds.
+- **v0.4.13 → v0.4.14**, on a linux/arm64 engine in a microVM whose host also
+  ran other work, with no migration. The readiness gap was 281 seconds, sampled
+  every 2 seconds, and the total was 283 seconds.
 
-| Step | v0.4.6 → v0.4.7, seconds | v0.4.7 → v0.4.8, seconds | v0.4.8 → v0.4.9, seconds | v0.4.9 → v0.4.10, seconds | v0.4.10 → v0.4.11, seconds | v0.4.11 → v0.4.12, seconds |
-| --- | --- | --- | --- | --- | --- | --- |
-| Stop writers and Keycloak | 13 | 13 | 12 | 13 | 13 | 13 |
-| Logical backup | 2 | 1 | 1 | 1 | 1 | 2 |
-| Prepare the target | 1 | 0 | 0 | 0 | 0 | 0 |
-| Recreate PostgreSQL, bootstrap, preflight, read-only check | 14 | 9 | 9 | 10 | 9 | 11 |
-| `migrate` | 1 (`0011` 6.3 ms, `0012` 3.6 ms of DDL) | 1 (`0013`–`0018`, 0.3 s in the migrator) | 1 (`0019`, 0.3 s in the migrator) | 1 (nothing pending, 0.3 s in the migrator) | 0 (`0020`–`0021`, 0.3 s in the migrator) | 2 (nothing pending, 0.5 s in the migrator) |
-| Start Keycloak, converge the realm, start the gateway and worker | 353 | 206 | 280 | 315 | 212 | 222 |
+| Step | v0.4.6 → v0.4.7, seconds | v0.4.7 → v0.4.8, seconds | v0.4.8 → v0.4.9, seconds | v0.4.9 → v0.4.10, seconds | v0.4.10 → v0.4.11, seconds | v0.4.11 → v0.4.12, seconds | v0.4.13 → v0.4.14, seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Stop writers and Keycloak | 13 | 13 | 12 | 13 | 13 | 13 | 13 |
+| Logical backup | 2 | 1 | 1 | 1 | 1 | 2 | 2 |
+| Prepare the target | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Recreate PostgreSQL, bootstrap, preflight, read-only check | 14 | 9 | 9 | 10 | 9 | 11 | 11 |
+| `migrate` | 1 (`0011` 6.3 ms, `0012` 3.6 ms of DDL) | 1 (`0013`–`0018`, 0.3 s in the migrator) | 1 (`0019`, 0.3 s in the migrator) | 1 (nothing pending, 0.3 s in the migrator) | 0 (`0020`–`0021`, 0.3 s in the migrator) | 2 (nothing pending, 0.5 s in the migrator) | 1 (nothing pending, 0.3 s in the migrator) |
+| Start Keycloak, converge the realm, start the gateway and worker | 353 | 206 | 280 | 315 | 212 | 222 | 256 |
 
-A restore of the pre-upgrade set took 382, 218, 367, 325, 229 and 227 seconds.
+A restore of the pre-upgrade set took 382, 218, 367, 325, 229, 227 and 261
+seconds.
 The final start dominates every run, and every dataset was small, so DDL time
 on a large installation is not established. The owner still has to choose the
 minimum rehearsal dataset.
@@ -538,3 +545,30 @@ the `0019` ledger, and it reached the launcher's refusing branch only on a
 state set by hand. No request went through v0.4.11's gateway. The load
 average its logs read was about 5.7 around the clean run, so its timings are
 measurements under that load.
+
+The [v0.4.13 → v0.4.14 upgrade drill](../demos/evidence/ops12-0414-upgrade-drill.json)
+used both releases' published bundles, images and launchers on one Linux arm64
+engine in a microVM, from a fresh v0.4.13 installation. It records:
+
+- a clean, timed upgrade: 283 seconds, with a 281-second readiness gap. Its
+  before and after snapshots, catalogue included, match apart from the
+  stamp's `updated_at`;
+- a v0.4.14 `migrate` with nothing pending, run while the gateway and worker
+  were connected, that changed only the stamp's `updated_at`;
+- v0.4.13's gateway, worker, check and migrator accepting the upgraded
+  database, with no request sent through them. That is no route back: after
+  `migrating`, restore;
+- a marker set by hand to `0019..0021` over the `0021` ledger, refused by
+  v0.4.14's gateway, worker and check and repaired by its migrator alone;
+- a restore of the pre-upgrade set with the v0.4.13 bundle;
+- one upgrade with four injected failures: a held boundary lock, the same
+  lock over a transition set by hand, the new gateway stopped once `migrate`
+  had completed, and a changed `evaluation.json` on the resume. The launcher's
+  message gave the right direction each time, and the same command then
+  completed.
+
+Its limits are those of the first drill, and its record lists each deviation.
+It could not refuse a writer drain or leave a transition open by itself. Its
+microVM is not the earlier drills' container engine, and its host's load
+average was 5 to 19 during the clean run, so its timings are measurements
+under that load and not directly comparable with theirs.

@@ -3860,3 +3860,33 @@ Next steps:
    install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
 5. Build the Linux client against an older glibc, so that it starts on
    Debian 12, Ubuntu 22.04 and RHEL 9.
+
+### Published v0.4.13 to v0.4.14 upgrade drill (2027-01-01)
+
+The published v0.4.13 → v0.4.14 pair was drilled with both releases' own
+bundles, images and launchers, on one empty Linux arm64 Docker engine in a
+microVM on this macOS host. The pair runs no migration. The
+[OPS-6 checkpoint](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01) gives the
+results:
+
+- a clean 283-second run with a 281-second readiness gap, which changed only
+  the stamp's `updated_at`;
+- one upgrade refused twice in `migrate`, once after it and once on the
+  resume, which the same command then completed;
+- one restore with the v0.4.13 bundle.
+
+It found no new gap. It is the first published run of the launcher messages
+that state only the recovery direction.
+
+The [retained record](../../demos/evidence/ops12-0414-upgrade-drill.json) holds the detail. That closes
+the second next step of the [v0.4.14 publication](#v0414-publication-2026-12-31).
+
+Next steps:
+1. Tag `sdk-v0.1.0-rc.3` on the v0.4.14 commit, then list it in the SDK guide.
+2. Run the Windows installer and browser sign-in on a Windows host.
+3. Rerun the published sample and the native Codex and Copilot adapter
+   install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
+4. Build the Linux client against an older glibc, so that it starts on
+   Debian 12, Ubuntu 22.04 and RHEL 9.
+5. The remaining
+   [OPS-6 gates](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01).
