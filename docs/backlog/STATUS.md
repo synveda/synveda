@@ -91,6 +91,10 @@ mirrors, and able to fetch a hash-pinned GitHub CLI when none is current
 (ADR-0132 amendment 1). The bundled Node runtime stays. Native Windows runs are
 the next action.
 
+On `main` and unreleased, the Linux client
+[needs glibc 2.34](OPS-12.md#linux-client-for-glibc-234-2027-01-01) instead of
+2.39, so it also starts on Debian 12, Ubuntu 22.04 and the RHEL 9 family.
+
 The [OPS-12 v0.4.5 checkpoint](OPS-12.md#v045-release-checkpoint-2026-10-11)
 and [release record](../../demos/evidence/ops12-045-controlled-release.json) retain
 the exact-source CI, native qualification and verified publication evidence.

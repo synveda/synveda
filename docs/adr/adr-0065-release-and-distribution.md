@@ -1,11 +1,40 @@
 # ADR-0065: installing is a download, not a build — a tagged release ships binaries *and* images, because the bundled IdP forces a host process
 
-- **Status**: Accepted; amended fifteen times. The current Docker deployment
+- **Status**: Accepted; amended sixteen times. The current Docker deployment
   contract is ADR-0102; the native/client artifact decisions below remain.
   ADR-0132 adds mandatory publisher verification to source installers.
 - **Date**: 2026-08-11
 - **Feature(s)**: Release & distribution, Second verified client, GitHub Copilot CLI adapter, Consumer installation and harness setup
 - **Deciders**: sujitn
+
+## Amendment 16 (2027-01-01): the Linux binaries link in a pinned builder
+
+The Linux client linked on the hosted runner, so it needed that runner's glibc.
+The published v0.4.14 client needs glibc 2.39 and does not start on Debian 12,
+Ubuntu 22.04 or the RHEL 9 family. Only two weak symbols in Rust's standard library ask for
+2.39; everything else needs 2.34 or older. The requirement can also rise without
+a source change: `ubuntu-latest` moved to Ubuntu 26.04 in November 2026.
+
+Link the Linux client and the historical server archive in the product image's
+Rust builder, Debian 12 pinned by digest. That builder has glibc 2.36, which
+does not define the two symbols, so the result needs glibc 2.34. The tests,
+packaging and scans stay on the hosted runner.
+
+Each Linux leg then starts the packaged CLI and private Node on AlmaLinux 9 and
+Ubuntu 22.04, which have older glibc and OpenSSL 3 releases than Debian 12. A
+dependency that raises the requirement fails there instead of on a user's
+machine. The client still uses the system's OpenSSL 3.
+
+A gate keeps this builder and the product image's the same. When the product
+leaves Debian 12, the client builder needs its own pin, or the requirement rises
+again.
+
+Options not taken:
+- an Ubuntu 22.04 runner: GitHub stops supporting it on 2027-04-17;
+- running the whole leg in the builder: it has no Docker, so the same leg could
+  not start the client on the other distributions;
+- a static or musl build: it ships its own OpenSSL, which every release would
+  then have to keep patched.
 
 ## Amendment 15 (2026-10-17): Windows plugin registration from the installed client
 

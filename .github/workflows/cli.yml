@@ -27,6 +27,7 @@ jobs:
           - target: linux-x86_64
             runs-on: ubuntu-latest
             rust-target: x86_64-unknown-linux-gnu
+            builder: scripts/linux-client-builder.sh
             servers: true
           - target: darwin-x86_64
             runs-on: macos-15-intel
@@ -35,6 +36,7 @@ jobs:
           - target: linux-arm64
             runs-on: ubuntu-24.04-arm
             rust-target: aarch64-unknown-linux-gnu
+            builder: scripts/linux-client-builder.sh
             servers: false
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 75
@@ -50,22 +52,23 @@ jobs:
       - run: rustup target add ${{ matrix.rust-target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          key: cli-auditable-0.7.6-${{ matrix.target }}
+          # A build script linked on the runner cannot start in an older builder image.
+          key: cli-auditable-0.7.6-${{ matrix.target }}${{ matrix.builder && format('-{0}', hashFiles(matrix.builder)) }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Test native CLI and authentication lifecycle
         run: cargo test --locked -p synveda-cli
       - name: Install pinned Rust inventory build tool
         run: |
-          cargo install cargo-auditable --version 0.7.6 --locked --root "$RUNNER_TEMP/synveda-auditable"
+          ${{ matrix.builder }} cargo install cargo-auditable --version 0.7.6 --locked --root "$RUNNER_TEMP/synveda-auditable"
           echo "$RUNNER_TEMP/synveda-auditable/bin" >> "$GITHUB_PATH"
       - name: Build native CLI
         run: |
-          cargo auditable build --release --locked \
+          ${{ matrix.builder }} cargo auditable build --release --locked \
             --target ${{ matrix.rust-target }} \
             -p synveda-cli
       - name: Build historical server archive
         if: matrix.servers && inputs.servers
-        run: cargo auditable build --release --locked --target ${{ matrix.rust-target }} -p synveda-gateway
+        run: ${{ matrix.builder }} cargo auditable build --release --locked --target ${{ matrix.rust-target }} -p synveda-gateway
       - name: Package
         if: matrix.servers && inputs.servers
         run: |
@@ -111,6 +114,12 @@ jobs:
             "$RUNNER_TEMP/synveda-client-binary" private-node.tar.gz . "$SOURCE_SHA"
           node scripts/check-client-package.mjs "$VERSION" \
             "synveda-client-$VERSION-$CLIENT_TARGET.tar.gz" "synveda-client-report-$CLIENT_TARGET.json"
+      - name: Start the packaged client on older Linux releases
+        if: runner.os == 'Linux'
+        env:
+          CLIENT_TARGET: ${{ matrix.target }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/check-linux-client-start.sh "synveda-client-$VERSION-$CLIENT_TARGET.tar.gz"
       - name: Inspect final archived Rust binaries
         env:
           CLIENT_TARGET: ${{ matrix.target }}

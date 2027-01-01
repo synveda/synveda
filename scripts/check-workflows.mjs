@@ -8,13 +8,15 @@ import { sbomGenerator } from "./rust-image-sbom.mjs";
 
 const read = (path) =>
   readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-export const workflowSources = () =>
-  Object.fromEntries(
+export const workflowSources = () => ({
+  ...Object.fromEntries(
     ["ci", "cli", "docker", "release", "sdk-release", "cli-npm-release"].map((name) => [
       name,
       read(`.github/workflows/${name}.yml`),
     ]),
-  );
+  ),
+  linuxClientBuilder: read("scripts/linux-client-builder.sh"),
+});
 export function jobBlock(source, name) {
   const start = new RegExp(`^  ${name}:\\n`, "m").exec(source)?.index ?? -1;
   if (start < 0) return "";
@@ -55,6 +57,8 @@ export function actionFindings(source) {
 }
 export function releaseWorkflowFindings(source, shared = workflowSources()) {
   source = withoutInertComments(source);
+  const linuxBuilder = /^image=(\S+)$/m.exec(shared.linuxClientBuilder)?.[1];
+  const productBuilder = /^FROM (rust:\S+) AS build$/m.exec(read("deploy/compose/product/Dockerfile"))?.[1];
   shared = { cli: withoutInertComments(shared.cli), docker: withoutInertComments(shared.docker) };
   const findings = [];
   const require = (ok, message) => {
@@ -269,12 +273,22 @@ export function releaseWorkflowFindings(source, shared = workflowSources()) {
     require(shared.cli.includes(
       marker,
     ), `native client coverage missing: ${marker}`);
-  require((shared.cli.match(/^ +cargo install cargo-auditable --version 0\.7\.6 --locked --root /gm) ?? []).length === 2,
+  require((shared.cli.match(/^ +(?:\$\{\{ matrix\.builder \}\} )?cargo install cargo-auditable --version 0\.7\.6 --locked --root /gm) ?? []).length === 2,
     "native builds require the pinned private Cargo inventory tool on both OS families");
   for (const marker of ['--root "$RUNNER_TEMP/synveda-auditable"', '--root "$env:RUNNER_TEMP/synveda-auditable"'])
     require(shared.cli.includes(marker), "native build tooling must use private runner storage");
   require((shared.cli.match(/cargo auditable build --release --locked/g) ?? []).length === 3 &&
     !/cargo build --release/.test(shared.cli), "native CLI and server release builds must all embed Rust inventory");
+  const binaries = jobBlock(shared.cli, "binaries");
+  require((binaries.match(/^ {12}rust-target: \S+-linux-gnu\n {12}builder: scripts\/linux-client-builder\.sh$/gm) ?? []).length ===
+    cliTargets.filter((target) => target.startsWith("linux-")).length, "every Linux client must link in the pinned Linux builder");
+  require((binaries.match(/\$\{\{ matrix\.builder \}\} cargo auditable build --release --locked/g) ?? []).length === 2,
+    "every Unix release build must run through its target's builder");
+  require(productBuilder && linuxBuilder === productBuilder,
+    "the Linux client builder must be the product image's pinned Rust builder");
+  const linuxStart = stepBlock(binaries, "Start the packaged client on older Linux releases");
+  require(linuxStart.includes("        if: runner.os == 'Linux'\n") && linuxStart.includes("run: scripts/check-linux-client-start.sh ") &&
+    !/\|\|\s*true/.test(linuxStart), "both Linux clients must start on older Linux releases");
   for (const marker of ["node scripts/download-syft.mjs", "node scripts/rust-archive-sbom.mjs client"])
     require(shared.cli.split(marker).length === 3, `both native OS families must run ${marker}`);
   for (const [job, name] of [["binaries", "Inspect final archived Rust binaries"], ["windows-clients", "Inspect final archived Rust CLI"]]) {
