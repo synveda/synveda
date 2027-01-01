@@ -3914,7 +3914,50 @@ Next steps:
    setup and CLI guides, the npm README and the release notes to 2.34, and check
    the published client on Debian 12, Ubuntu 22.04 and a RHEL 9 rebuild.
 3. Run the Windows installer and browser sign-in on a Windows host.
-4. Rerun the published sample and the native Codex and Copilot adapter
-   install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
+4. Rerun the native Codex and Copilot adapter install on v0.4.14, and the three
+   unfamiliar engineers' guide-only trials.
 5. The remaining
    [OPS-6 gates](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01).
+
+### Published v0.4.14 sample rerun (2027-01-01)
+
+The guide's sample ran to the end on a fresh installation of the published
+v0.4.14 bundle, using its `./synveda-compose` launcher, which the
+[v0.4.8 rerun](#published-v048-sample-rerun-2026-11-04) could not. It ran in an
+empty Ubuntu 24.04 arm64 virtual machine with Docker Engine 29.10.2 and Compose
+5.8.1. The guide's command verified the bundle's publisher and checksum. An ad
+hoc Playwright script, not retained, drove the console inside the release's
+browser image and clicked the controls that the guide names.
+
+Results ([record](../../demos/evidence/ops12-0414-sample-rerun.json)):
+- `up` took 317 seconds, including the image downloads. `sample` chose Team
+  for the organisation and ended with `learning_pending`.
+- `synveda-demo-member` approved and applied the learning. Context for "How
+  should a client retry an ingestion request?" then selected it, with the two
+  notices that the guide describes.
+- The Skill's install and its project binding each needed a reviewer and a second
+  administrator. Skills then listed it as available to sessions, and the context
+  preview listed it too.
+- `synveda-demo-viewer` was offered no Approve, Reject or Apply control on an open
+  change.
+- After `down` and `up` (18 and 235 seconds) the volumes, Team profile, applied
+  changes, Skill and context were unchanged, and the audit chain verified at 231
+  events.
+
+It found one defect, present since at least v0.4.8. **Advanced → Reviews** showed
+the sample's learning as *approved*, with *nothing* outstanding, before anyone had
+reviewed it. The organisation-wide list works out each change's approvals without
+the curators set on the change's own project. From the code, it also misses a
+review profile set below the organisation. The change's own page and the
+project's list said *open* and named the missing reviewer, and applying the
+change was refused (409) for the administrator and the member. So the list
+misinforms, but it lets nothing through.
+
+This was an agent's run, not one of the three guide-only trials. It did not run
+`./synveda-compose credential`, which needs an interactive terminal.
+
+Next steps:
+1. Make the organisation-wide review list resolve each change at its own scope,
+   with tests for a project's curators and for a stricter profile on a workspace.
+2. The next steps of the
+   [Linux client change](#linux-client-for-glibc-234-2027-01-01).
