@@ -97,6 +97,10 @@ and how to undo it. On macOS or Linux with Node 22 or later, install the CLI fro
 npm install -g @synveda/cli
 ```
 
+If you already have the CLI from the installer below, also run
+`"$(npm prefix -g)/bin/synveda" --version` in a terminal. Until you do, `synveda` may
+still start the older copy.
+
 Without Node, use the installer. It needs the GitHub CLI 2.68 or later to verify the
 release:
 

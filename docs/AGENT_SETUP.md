@@ -65,8 +65,9 @@ synveda --version
 
 Use the same version as your server. To install a specific version:
 
-- **npm:** `npm install -g @synveda/cli@0.4.14`. npm has v0.4.14 and later; for an older
-  server, use the installer.
+- **npm:** `npm install -g @synveda/cli@0.4.14`. npm has v0.4.14 and later. For an
+  older server, use the installer. If you have the npm package, first run
+  `npm uninstall -g @synveda/cli`, or `synveda` may switch back to the package's version.
 - **Installer:** replace the final `sh` in the command above with
   `SYNVEDA_VERSION=0.4.14 sh`.
 - **Windows:** download `install.ps1` and run `./install.ps1 -Version 0.4.14`.
