@@ -96,11 +96,15 @@ class Client:
         try:
             async with asyncio.timeout(self._timeout):
                 return await self._send(route, url, payload, idempotency_key, parent)
+        except TransportError as error:
+            kind = error.kind
         except (TimeoutError, httpx.TimeoutException):
-            raise TransportError("timeout") from None
+            kind = "timeout"
         except httpx.HTTPError:
-            # HTTPX exceptions can retain request credentials; do not propagate them.
-            raise TransportError("transport") from None
+            kind = "transport"
+        # The caught exceptions reach credentials through their frames and
+        # `__context__`, which `from None` keeps. Raise a new one that holds neither.
+        raise TransportError(kind)
 
     async def _send(self, route: dict[str, Any], url: str, body: bytes | None,
                     key: str | None, parent: str) -> ApiResponse[Any]:
