@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows_permissions::constants::{SeObjectType, SecurityInformation};
 use windows_permissions::{LocalBox, SecurityDescriptor, wrappers};
@@ -29,6 +30,20 @@ const SHARE_READ_WRITE: u32 = 3;
 
 fn refused(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+/// Repeats `operation` while another handle holds the name it opens, replaces or
+/// removes. Windows reports that as an access refusal (5) or a sharing violation (32).
+fn retry_while_busy<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const RETRIES: usize = 20;
+    const WAIT: Duration = Duration::from_millis(25);
+    for _ in 0..RETRIES {
+        match operation() {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => std::thread::sleep(WAIT),
+            result => return result,
+        }
+    }
+    operation()
 }
 
 fn user_sid() -> io::Result<String> {
@@ -305,7 +320,13 @@ impl Directory {
         Ok(())
     }
 
+    /// Waits out a concurrent replacement: until its handle closes, Windows
+    /// refuses a reader that denies delete sharing.
     pub(crate) fn read(&self, name: &str) -> io::Result<Option<(Identity, Vec<u8>)>> {
+        retry_while_busy(|| self.read_once(name))
+    }
+
+    fn read_once(&self, name: &str) -> io::Result<Option<(Identity, Vec<u8>)>> {
         validate_name(name)?;
         let mut file = match options(false, false).open(self.path.join(name)) {
             Ok(file) => file,
@@ -435,23 +456,16 @@ impl Directory {
         drop(file);
         let result = result.and_then(|()| {
             // Readers deny delete sharing while validating a snapshot. A brief
-            // read must not discard a newly rotated token. Retry only Windows
-            // sharing/access refusals (MoveFileEx can report either), with at
-            // most 500 ms total retry delay. Never delete/truncate the target.
-            for attempt in 0..=20 {
-                if self.read(name)? != before {
+            // read must not discard a newly rotated token. Never delete or
+            // truncate the target.
+            retry_while_busy(|| {
+                if self.read_once(name)? != before {
                     return Err(refused(
                         "private file changed during replacement; nothing was replaced",
                     ));
                 }
-                match std::fs::rename(&temporary_path, self.path.join(name)) {
-                    Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) && attempt < 20 => {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                    result => return result,
-                }
-            }
-            Err(refused("credential replacement retry bound exceeded"))
+                std::fs::rename(&temporary_path, self.path.join(name))
+            })
         });
         if result.is_err() {
             // Never remove a replacement at the temporary name. No token is
@@ -474,18 +488,12 @@ impl Directory {
         if before.is_none() {
             return Ok(());
         }
-        for attempt in 0..=20 {
-            if self.read(name)? != before {
+        retry_while_busy(|| {
+            if self.read_once(name)? != before {
                 return Err(refused("private file changed; nothing was removed"));
             }
-            match std::fs::remove_file(self.path.join(name)) {
-                Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) && attempt < 20 => {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                result => return result,
-            }
-        }
-        Err(refused("private removal retry bound exceeded"))
+            std::fs::remove_file(self.path.join(name))
+        })
     }
 
     pub(crate) fn names(&self) -> io::Result<Vec<String>> {

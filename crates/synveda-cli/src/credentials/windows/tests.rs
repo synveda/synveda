@@ -2,6 +2,8 @@ use super::*;
 
 use crate::windows_private as fixture;
 
+const DELETE: u32 = 0x0001_0000;
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -127,6 +129,36 @@ fn windows_private_rename_failure_preserves_original_and_cleans_only_its_tempora
     release.join().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"retry succeeds");
     assert!(std::fs::rename(&directory.path, scratch.0.join("moved")).is_err());
+}
+
+#[test]
+fn windows_private_read_waits_for_a_replacement_handle_to_close() {
+    let scratch = Scratch::new();
+    let directory = scratch.directory();
+    directory.replace("credentials.json", b"rotated").unwrap();
+    let path = directory.path.join("credentials.json");
+    // A rename holds its source open with DELETE access, and that handle
+    // outlives the moment the file takes its new name.
+    let replacement = || OpenOptions::new().access_mode(DELETE).open(&path).unwrap();
+    let held = replacement();
+    assert_eq!(
+        directory
+            .read("credentials.json")
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    drop(held);
+    let held = replacement();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    assert_eq!(
+        directory.read("credentials.json").unwrap().unwrap().1,
+        b"rotated"
+    );
+    release.join().unwrap();
 }
 
 #[test]
