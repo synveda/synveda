@@ -49,8 +49,9 @@ on an existing synthetic foreign-workspace Session. Only new disposable grants
 were removed; grant and denial audit events correlate to response trace IDs.
 
 Non-text MCP results and other client versions/platforms remain unqualified;
-the published v0.4.8 client's native run is
-[below](#published-v048-client-2026-11-07). Reads
+the published clients' native runs are below
+([v0.4.8](#published-v048-client-2026-11-07),
+[v0.4.14](#published-v0414-client-2027-01-01)). Reads
 over 8 MiB/20,000 records are held; unfinished turns can be lost if no hook runs
 before host death. Skill file reading is observed, but automatic activation is
 not claimed. The audit `session_id` filter now matches both delivery identities
@@ -98,6 +99,29 @@ the details.
   was recorded.
 
 Not run: compaction, outage recovery, Capture and explicit end from the
+published client, and any Linux or Windows host.
+
+## Published v0.4.14 client (2027-01-01)
+
+The published v0.4.14 client was installed from npm with the
+[agent setup guide](../AGENT_SETUP.md) and connected to the sample project on the
+published v0.4.14 Docker evaluation bundle, from macOS arm64. Codex CLI was again
+0.152.0, with `gpt-5.6-luna` at low effort. The
+[run record](../../demos/evidence/ops12-0414-agent-install.json) has the details.
+
+- **Registration.** `synveda adapter install --client codex` worked in a repository
+  without `.codex/hooks.json` and after an uninstall. Both failed in v0.4.8.
+- **Turns.** Context at the start, `recall` over MCP and resume passed, as in v0.4.8.
+  The context after resume and compaction was marked `degraded: embedder`, so it was
+  ranked without semantic search.
+- **Compaction.** After `/compact`, Codex received fresh context with the same
+  Synveda Session ID. The `PreCompact` hook recorded the boundary.
+- **Delivery.** All ten recorded events reached the server, and the public API shows
+  the session with client version 0.4.14.
+- **Tool calls.** They are still not recorded with this model: the v0.4.14 reader
+  skips `custom_tool_call`, as v0.4.8 did.
+
+Not run: automatic compaction, outage recovery, Capture and explicit end from the
 published client, and any Linux or Windows host.
 
 ## Reproduce the qualification boundaries

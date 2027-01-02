@@ -1,0 +1,351 @@
+{
+  "schema_version": 1,
+  "feature_ids": [
+    "OPS-12"
+  ],
+  "recorded_at": "2027-01-01T23:02:00Z",
+  "qualification": "Published v0.4.14 on a new Ubuntu 24.04 ARM64 virtual machine through the guide's launcher: the fictional sample through learning review, Context, Skill install and binding review, session availability and a retained restart.",
+  "outcome": {
+    "core_install": "passed",
+    "learning_review_and_apply": "passed",
+    "context_selects_approved_revision": "passed",
+    "skill_install_review_and_apply": "passed",
+    "skill_binding_review_and_apply": "passed",
+    "skill_resolves_for_session_and_appears_in_context": "passed",
+    "viewer_offered_no_review_control": "passed",
+    "retained_restart": "passed",
+    "audit_chain": "passed",
+    "sample": "learning_pending",
+    "organisation_wide_review_list_state": "failed"
+  },
+  "version": "0.4.14",
+  "tag": "v0.4.14",
+  "source_sha": "cfe16b420b63e93db12173b4cad815d96c79a950",
+  "guide": "deploy/compose/PREBUILT.md at 13d101d89e294638ad56b18f0c6bc0dadeac39ba",
+  "release": {
+    "url": "https://github.com/synveda/synveda/releases/tag/v0.4.14"
+  },
+  "downloads": {
+    "archive": "synveda-reference-0.4.14.tar.gz",
+    "sha256": "651e1df942144ff5142be8506fd8bd5f4298a02afb2ead978853c30a0e425ee5",
+    "publisher_and_checksum": "Passed on the host with the README's attestation arguments and the published SHA256SUMS. The same bytes were then copied into the virtual machine, so the guide's download block was not run there. The hash matches demos/evidence/ops12-0414-controlled-release.json."
+  },
+  "host": {
+    "virtual_machine": "microsandbox on macOS ARM64",
+    "os": "Ubuntu 24.04.5 LTS",
+    "architecture": "arm64",
+    "kernel": "6.12.118",
+    "cpus": 8,
+    "memory_bytes": 14651645952,
+    "docker_engine": "29.10.2",
+    "compose": "5.8.1",
+    "scope": "New virtual machine with no images, volumes, keys or Synveda state before the run."
+  },
+  "route": {
+    "commands": [
+      "./synveda-compose up",
+      "./synveda-compose sample",
+      "./synveda-compose down",
+      "./synveda-compose up"
+    ],
+    "project": "synveda-evaluation",
+    "host_source_build": false
+  },
+  "console_automation": "Console steps were driven by an ad hoc Playwright script, not retained, run inside the release's browser-acceptance image in the proxy's network. Each identity signed in through Keycloak in its own headless browser; passwords were read from the container's secret mount and never printed. The script clicked the same console controls the guide names.",
+  "runtime": {
+    "running_images": {
+      "worker": "docker.io/synveda/product@sha256:c8cf68ba9f81e370748c4d056b55dc501ec6447a9bd69738cb0fefc182d41c22",
+      "gateway": "docker.io/synveda/product@sha256:c8cf68ba9f81e370748c4d056b55dc501ec6447a9bd69738cb0fefc182d41c22",
+      "proxy": "docker.io/synveda/proxy@sha256:66f0f1c0a845396cd4fdfdc2936df0de930242dd5289eab45bda71a60c069d34",
+      "keycloak-realm-convergence": "docker.io/synveda/keycloak@sha256:a58e62e142f5a8b2c5ba42378d9aa32697d78c26548bb226d9c2995bfc3db996",
+      "keycloak": "docker.io/synveda/keycloak@sha256:a58e62e142f5a8b2c5ba42378d9aa32697d78c26548bb226d9c2995bfc3db996",
+      "postgres": "docker.io/synveda/postgres@sha256:9aaed29a8fd3f7e1bd60d9c17e775bd8f0cf0f37b65a2b5d42be8ab7b0c902ba",
+      "otel-collector": "otel/opentelemetry-collector-contrib:0.159.0@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc",
+      "browser-acceptance": "docker.io/synveda/browser-acceptance@sha256:d0a73a3f87cfb77aa90b6041d948ba92a4da67a68951d887cd3afb72450122b2"
+    },
+    "images_match_bundle": true,
+    "long_running_services_healthy": 7
+  },
+  "sample": {
+    "exit_code": 0,
+    "output": "Fictional Northstar sample: learning_pending. Open http://localhost:8080/console/ and review the proposed learning. No reviews were approved by this command.",
+    "profile_after": {
+      "state": "chosen",
+      "template": "team",
+      "policy_pack": "standard"
+    },
+    "configuration_review_needed": false
+  },
+  "reviews": {
+    "learning": {
+      "id": "01a2d374-d227-70d0-8718-3914ec5d6571",
+      "title": "create Knowledge",
+      "proposed_by": "synveda-demo-admin",
+      "required": {
+        "roles": [],
+        "distinct_approvers": 1,
+        "forbid_author_approval": false,
+        "separate_effect_actor": false,
+        "subjects": [
+          "480248fb-a5a7-42a7-b70d-8cd973a12f21"
+        ],
+        "origins": [
+          "curators:01a2d374-cc36-7f60-b5e5-8d3c21248f3c"
+        ]
+      },
+      "artifact_references": [
+        {
+          "family": "knowledge",
+          "artifact_id": "01a2d374-d218-7943-baec-0035f64fc573",
+          "operation": "create",
+          "version": "01a2d374-d218-7943-baec-00447d2fd091"
+        }
+      ],
+      "approvals": [
+        {
+          "by": "synveda-demo-member",
+          "as": [
+            "reviewer",
+            "administrator"
+          ],
+          "at": "2027-01-01T22:54:56.677255Z"
+        }
+      ],
+      "applied_by": "synveda-demo-member",
+      "applied_at": "2027-01-01T22:54:56.759Z",
+      "state": "applied"
+    },
+    "skill_install": {
+      "id": "01a2d374-cd7a-7003-bc9c-9f084f2362c4",
+      "title": "install Skill",
+      "proposed_by": "synveda-demo-admin",
+      "required": {
+        "roles": [
+          {
+            "role": "reviewer",
+            "count": 1
+          },
+          {
+            "role": "administrator",
+            "count": 1
+          }
+        ],
+        "distinct_approvers": 2,
+        "forbid_author_approval": true,
+        "separate_effect_actor": false,
+        "origins": [
+          "floor",
+          "pack"
+        ]
+      },
+      "artifact_references": [
+        {
+          "family": "skill",
+          "artifact_id": "01a2d374-cd79-73b1-98d6-f6c999ca37a2",
+          "operation": "install",
+          "version": "01a2d374-cd79-73b1-98d6-f6d1e03786be"
+        }
+      ],
+      "approvals": [
+        {
+          "by": "synveda-demo-member",
+          "as": [
+            "reviewer",
+            "administrator"
+          ],
+          "at": "2027-01-01T22:55:02.609620Z"
+        },
+        {
+          "by": "synveda-demo-approver",
+          "as": [
+            "administrator"
+          ],
+          "at": "2027-01-01T22:55:05.728629Z"
+        }
+      ],
+      "applied_by": "synveda-demo-approver",
+      "applied_at": "2027-01-01T22:55:05.795Z",
+      "state": "applied"
+    },
+    "skill_binding": {
+      "id": "01a2d376-d0b2-7562-889a-22031d49e9fd",
+      "title": "bind Skill",
+      "proposed_by": "synveda-demo-admin",
+      "required": {
+        "roles": [
+          {
+            "role": "reviewer",
+            "count": 1
+          },
+          {
+            "role": "administrator",
+            "count": 1
+          }
+        ],
+        "distinct_approvers": 2,
+        "forbid_author_approval": true,
+        "separate_effect_actor": false,
+        "origins": [
+          "floor",
+          "pack"
+        ]
+      },
+      "artifact_references": [
+        {
+          "family": "skill",
+          "artifact_id": "01a2d376-d0ad-7102-803f-3277309a0235",
+          "operation": "bind",
+          "version": "639a962ad4510d1f4b17f60211ea44e5856e69b11faf42c03b0f13c0f086ed2e"
+        }
+      ],
+      "approvals": [
+        {
+          "by": "synveda-demo-member",
+          "as": [
+            "reviewer",
+            "administrator"
+          ],
+          "at": "2027-01-01T22:55:13.092821Z"
+        },
+        {
+          "by": "synveda-demo-approver",
+          "as": [
+            "administrator"
+          ],
+          "at": "2027-01-01T22:55:16.190794Z"
+        }
+      ],
+      "applied_by": "synveda-demo-approver",
+      "applied_at": "2027-01-01T22:55:16.293Z",
+      "state": "applied"
+    }
+  },
+  "context": {
+    "query": "How should a client retry an ingestion request?",
+    "after_learning": {
+      "estimated_tokens": 386,
+      "selection_count": 2,
+      "notices": [
+        "Degraded retrieval: embedder",
+        "Redacted trace"
+      ]
+    },
+    "preview_after_binding": {
+      "estimated_tokens": 500,
+      "selected_revisions": [
+        "01a2d374-cd0e-7861-a380-baca6bcb37f1",
+        "01a2d374-d218-7943-baec-00447d2fd091"
+      ],
+      "advertised_skill": "ingestion-retry-review"
+    }
+  },
+  "viewer": {
+    "change": "01a2d378-873b-7670-be69-28e4c38ebfa5",
+    "change_state": "open",
+    "offered": {
+      "approve": false,
+      "reject": false,
+      "apply": false
+    },
+    "console_note": "You hold viewer at this scope, which does not include casting a verdict here.",
+    "then": "The change, a pin of the sample binding opened only for this check, was cancelled by its author."
+  },
+  "review_list_defect": {
+    "change": "01a2d374-d227-70d0-8718-3914ec5d6571",
+    "observed_before_any_review": {
+      "GET /v1/proposals": {
+        "state": "approved",
+        "outstanding": "nothing",
+        "origins": []
+      },
+      "GET /v1/proposals?state=open": {
+        "state": "approved",
+        "outstanding": "nothing",
+        "origins": []
+      },
+      "GET /v1/proposals?scope_id=PROJECT": {
+        "state": "open",
+        "outstanding": "@480248fb-a5a7-42a7-b70d-8cd973a12f21, 1 distinct approver(s)"
+      },
+      "GET /v1/proposals/ID": {
+        "state": "open",
+        "outstanding": "@480248fb-a5a7-42a7-b70d-8cd973a12f21, 1 distinct approver(s)"
+      },
+      "POST /v1/proposals/ID/apply": {
+        "synveda-demo-admin": 409,
+        "synveda-demo-member": 409
+      }
+    },
+    "cause": "The list resolves each change's requirement with the scope chain of the listing, which is empty for the whole organisation, so neither the curators nor a review profile set below the organisation is counted. This run showed the curators; the profile part was read in the code. Every route that applies or publishes a change resolves it at the change's own scope.",
+    "affected": "The same code is in v0.4.8 and v0.4.13; neither was run for this."
+  },
+  "restart": {
+    "down": {
+      "exit_code": 0,
+      "started": "2027-01-01T22:57:26Z",
+      "elapsed_seconds": 18
+    },
+    "up": {
+      "exit_code": 0,
+      "started": "2027-01-01T22:57:44Z",
+      "elapsed_seconds": 235
+    },
+    "volumes_kept_creation_time": {
+      "synveda-evaluation_browser-acceptance-state": "2027-01-01T22:52:35Z",
+      "synveda-evaluation_postgres-data": "2027-01-01T22:47:40Z"
+    },
+    "after": {
+      "profile": {
+        "state": "chosen",
+        "template": "team",
+        "policy_pack": "standard"
+      },
+      "change_states_before": {
+        "applied": 6,
+        "withdrawn": 1
+      },
+      "change_states_after": {
+        "applied": 6,
+        "withdrawn": 1
+      },
+      "change_states_note": "The sample itself opened three of the applied changes without needing a review: its baseline Knowledge and its two Configuration changes. The withdrawn one is the viewer check's.",
+      "skill_resolves": true,
+      "preview_lists_skill_and_both_revisions": true
+    }
+  },
+  "audit": [
+    {
+      "phase": "after-learning",
+      "valid": true,
+      "events": 121,
+      "head_sequence": 121,
+      "head_hash": "c94f02b8ad34140d8d24427f1f0302c92b6ae4076a1c6fad5b3ba855597fcd73"
+    },
+    {
+      "phase": "before-restart",
+      "valid": true,
+      "events": 220,
+      "head_sequence": 220,
+      "head_hash": "b95ac5b7b5268d74a7dde0d40c085fb3341eba6bd32709d883bfde00085d4036"
+    },
+    {
+      "phase": "after-restart",
+      "valid": true,
+      "events": 231,
+      "head_sequence": 231,
+      "head_hash": "7aa78429769f0676b152fd35c738cbd9d0193846afb4cbcbee55839ad088d35d"
+    }
+  ],
+  "steps": {
+    "first_up": {
+      "started": "2027-01-01T22:47:18Z",
+      "finished": "2027-01-01T22:52:35Z",
+      "elapsed_seconds": 317
+    },
+    "sample": {
+      "finished": "2027-01-01T22:52:58Z",
+      "elapsed_seconds": 23
+    }
+  },
+  "limits": "Agent-run; not an unfamiliar engineer's guide-only trial. ./synveda-compose credential was not run, because it needs an interactive terminal. No native client, harness, model or provider use. Lexical-only retrieval as shipped. The fourth browser's sign-in, the viewer's, timed out once while the other three were open in the same container; the cause was not established. Alone it succeeded."
+}

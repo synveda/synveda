@@ -119,8 +119,16 @@ release. The [published v0.4.8 sample rerun](OPS-12.md#published-v048-sample-rer
 (2026-11-04) chose Team in the console, then took the sample through
 learning review, Context, the Skill's install and binding reviews and a
 retained restart with the four demo accounts
-([record](../../demos/evidence/ops12-048-sample-rerun.json)). It was agent-run,
-not one of the three guide-only trials.
+([record](../../demos/evidence/ops12-048-sample-rerun.json)). The
+[published v0.4.14 sample rerun](OPS-12.md#published-v0414-sample-rerun-2027-01-01)
+(2027-01-01) used the guide's launcher, whose sample chooses Team itself. It found
+that the organisation-wide review list can show an unreviewed change as
+approved, although applying it is still refused
+([record](../../demos/evidence/ops12-0414-sample-rerun.json)). Both were agent-run,
+not guide-only trials. The
+[published v0.4.14 client](OPS-12.md#published-v0414-client-with-native-codex-and-copilot-2027-01-01)
+then ran with native Codex and Copilot on macOS arm64; Codex's MCP calls are still
+not recorded with `gpt-5.6-luna`.
 
 ## Phase 0 — Foundation
 
