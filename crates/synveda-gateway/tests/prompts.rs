@@ -44,7 +44,7 @@ use synveda_gateway::app::{AppState, behavior_test_router as router};
 use synveda_gateway::telemetry;
 use synveda_identity::Hs256Verifier;
 use synveda_ingest::embedding::{AnyEmbedder, DeterministicEmbedder};
-use synveda_policy::Pdp;
+use synveda_policy::{OPEN_COLLABORATION, Pdp, REGULATED_STRICT};
 use synveda_store::{access, identities, rls, scopes};
 use synveda_types::access::{GrantSource, GrantSubject, RoleKey};
 use synveda_types::scope::{Scope, ScopeKind};
@@ -388,8 +388,23 @@ async fn resolve(w: &World, token: &str, name: &str) -> (StatusCode, Value) {
 
 /// Carries the whole prompt from a draft to a published version through the
 /// review the default pack asks for: alice proposes, cora and sam approve,
-/// cora runs the effect. Returns the commit the channel now serves.
+/// pat runs the effect. Returns the commit the channel now serves.
 async fn review_and_publish(w: &World, name: &str, title: &str) -> String {
+    let id = propose_and_approve(w, name, title, &[&w.cora, &w.sam]).await;
+    let (status, published) = post(
+        &w.app,
+        &format!("/v1/proposals/{id}/publish"),
+        &w.publisher,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "publish: {published}");
+    published["commit"].as_str().expect("commit").to_owned()
+}
+
+/// Alice proposes a drafted prompt at the platform team and each approver casts
+/// one approval. Returns the proposal's ID.
+async fn propose_and_approve(w: &World, name: &str, title: &str, approvers: &[&str]) -> String {
     let (status, opened) = post(
         &w.app,
         "/v1/proposals",
@@ -404,7 +419,7 @@ async fn review_and_publish(w: &World, name: &str, title: &str) -> String {
     assert_eq!(status, StatusCode::OK, "open a prompt proposal: {opened}");
     let id = opened["id"].as_str().expect("proposal id").to_owned();
 
-    for token in [&w.cora, &w.sam] {
+    for token in approvers {
         let (status, cast) = post(
             &w.app,
             &format!("/v1/proposals/{id}/approve"),
@@ -414,15 +429,7 @@ async fn review_and_publish(w: &World, name: &str, title: &str) -> String {
         .await;
         assert_eq!(status, StatusCode::OK, "approve: {cast}");
     }
-    let (status, published) = post(
-        &w.app,
-        &format!("/v1/proposals/{id}/publish"),
-        &w.publisher,
-        json!({}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "publish: {published}");
-    published["commit"].as_str().expect("commit").to_owned()
+    id
 }
 
 async fn events(pool: &PgPool, tenant: TenantId) -> Vec<synveda_audit::StoredEvent> {
@@ -1182,5 +1189,123 @@ async fn the_schema_is_enforced_at_authoring_and_the_top_tier_is_refused() {
         status,
         StatusCode::FORBIDDEN,
         "authoring at a shared scope takes PromptWrite: {denied}"
+    );
+}
+
+// ── What a proposal still needs ──────────────────────────────────────────────
+
+/// Makes pat a required reviewer of every prompt at `scope`.
+async fn require_pat_for_prompts(w: &World, scope: ScopeId) {
+    let (status, curators) = call(
+        &w.app,
+        Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/admin/scopes/{scope}/curators"))
+            .header("authorization", format!("Bearer {}", w.sam))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"source": "prompt/* @pat\n", "message": "pat reviews prompts"}).to_string(),
+            ))
+            .expect("build request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{curators}");
+}
+
+/// Checks that a summary of a proposal says what the proposal's detail says it
+/// still needs.
+async fn assert_matches_detail(w: &World, summary: &Value) {
+    let id = summary["id"].as_str().expect("proposal id");
+    let (status, detail) = get(&w.app, &format!("/v1/proposals/{id}"), &w.sam).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    for field in ["state", "required", "outstanding"] {
+        assert_eq!(
+            summary[field], detail[field],
+            "{field} differs from the detail"
+        );
+    }
+}
+
+/// The open proposal as the tenant-wide list shows it.
+async fn listed(w: &World, id: &str) -> Value {
+    let (status, list) = get(&w.app, "/v1/proposals?state=open", &w.sam).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["proposals"]
+        .as_array()
+        .expect("proposals")
+        .iter()
+        .find(|proposal| proposal["id"] == id)
+        .expect("the open proposal is listed")
+        .clone()
+}
+
+#[tokio::test]
+async fn the_tenant_wide_list_applies_a_stricter_profile_below_the_root() {
+    let Some(w) = world().await else { return };
+    bind(&w.pool, w.tenant, "sam", w.org, RoleKey::Administrator).await;
+    let mut tx = rls::begin_tenant_tx(&w.pool, w.tenant)
+        .await
+        .expect("begin Configuration");
+    configuration_support::bind_tenant_pack(&mut tx, w.tenant, OPEN_COLLABORATION).await;
+    configuration_support::bind_pack(&mut tx, w.tenant, w.platform, REGULATED_STRICT).await;
+    tx.commit().await.expect("commit Configuration");
+
+    author(&w, &w.alice, w.platform, "support/triage", V1).await;
+    let id = propose_and_approve(&w, "support/triage", "v1", &[&w.cora]).await;
+
+    let listed = listed(&w, &id).await;
+    assert_matches_detail(&w, &listed).await;
+    assert_eq!(listed["state"], "open", "{listed}");
+}
+
+#[tokio::test]
+async fn the_tenant_wide_list_applies_the_curators_of_the_target() {
+    let Some(w) = world().await else { return };
+    bind(&w.pool, w.tenant, "sam", w.org, RoleKey::Administrator).await;
+    require_pat_for_prompts(&w, w.platform).await;
+
+    author(&w, &w.alice, w.platform, "support/triage", V1).await;
+    let id = propose_and_approve(&w, "support/triage", "v1", &[&w.cora, &w.sam]).await;
+
+    let listed = listed(&w, &id).await;
+    assert_matches_detail(&w, &listed).await;
+    assert_eq!(listed["state"], "open", "{listed}");
+    assert_eq!(listed["required"]["subjects"], json!(["pat"]), "{listed}");
+}
+
+#[tokio::test]
+async fn opening_a_climb_ignores_the_curators_of_its_source() {
+    let Some(w) = world().await else { return };
+    bind(&w.pool, w.tenant, "sam", w.org, RoleKey::Administrator).await;
+    bind(&w.pool, w.tenant, "alice", w.org, RoleKey::Member).await;
+    require_pat_for_prompts(&w, w.platform).await;
+
+    author(&w, &w.alice, w.platform, "support/triage", V1).await;
+    let (status, opened) = post(
+        &w.app,
+        "/v1/proposals",
+        &w.alice,
+        json!({
+            "scope_id": w.org,
+            "source_scope_id": w.platform,
+            "prompt_names": ["support/triage"],
+            "title": "v1",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "open a climb: {opened}");
+
+    assert_matches_detail(&w, &opened).await;
+
+    let chain = events(&w.pool, w.tenant).await;
+    let recorded = chain
+        .iter()
+        .rev()
+        .find(|event| event.action == "vedaflow.proposal.opened")
+        .expect("a vedaflow.proposal.opened event");
+    assert_eq!(
+        recorded.payload["approvals"]["required"]["subjects"],
+        json!([]),
+        "the audit record names the source's curator"
     );
 }

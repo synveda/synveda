@@ -411,8 +411,22 @@ pub(crate) async fn list(
         )
         .await?;
         let mut proposals = Vec::with_capacity(stored.len());
+        // Requirements resolve on each proposal's own target chain.
+        let mut targets = std::collections::HashMap::<ScopeId, (Scope, DecisionInput)>::new();
         for proposal in stored {
-            proposals.push(summarise(&state, &mut tx, tenant_id, &input, &proposal).await?);
+            let target_id = proposal.target_scope_id;
+            if !targets.contains_key(&target_id)
+                && let Some(scope) = scopes::get(&mut *tx, tenant_id, target_id).await?
+            {
+                let at_target = input.at_scope(&mut tx, tenant_id, &scope).await?;
+                targets.insert(target_id, (scope, at_target));
+            }
+            proposals.push(match targets.get(&target_id) {
+                Some((scope, at_target)) => {
+                    summarise(&state, &mut tx, tenant_id, at_target, scope, &proposal).await?
+                }
+                None => without_target(&proposal),
+            });
         }
         // An allowed admin-plane read chains its decision (ADR-0019
         // decision 4).
@@ -483,7 +497,7 @@ pub(crate) async fn get(State(state): State<AppState>, Path(id): Path<ProposalId
             Action::ProposalRead,
             Resource::Scope(node.id),
         )?;
-        let summary = summarise(&state, &mut tx, tenant_id, &input, &proposal).await?;
+        let summary = summarise(&state, &mut tx, tenant_id, &input, &node, &proposal).await?;
         if proposal.asset == synveda_types::AssetKind::Knowledge {
             crate::knowledge_api::authorize_historical(
                 &state,
@@ -2051,31 +2065,27 @@ async fn summarise(
     tx: &mut sqlx::PgConnection,
     tenant_id: TenantId,
     input: &DecisionInput,
+    target: &Scope,
     proposal: &vedaflow::StoredProposal,
 ) -> Result<ProposalSummary> {
-    // The listing decides against the *requested* resource; a proposal at
-    // another scope is still rendered with its own target's requirement,
-    // which is the honest answer to "what does this need".
-    let node = match scopes::get(&mut *tx, tenant_id, proposal.target_scope_id).await? {
-        Some(node) => node,
-        // The target vanished (the tenant-disposal window): render what the
-        // pack asks for at the tenant default rather than dropping the row.
-        None => {
-            let requirement = ApprovalRequirement::default();
-            return Ok(render(
-                proposal,
-                &ScopePaths::default(),
-                &requirement,
-                &requirement.outstanding(&[]),
-            ));
-        }
-    };
-    let paths = ScopePaths::resolve(tx, tenant_id, proposal, &node).await?;
-    let requirement = requirement_for(state, tx, tenant_id, input, &node, proposal).await?;
+    let paths = ScopePaths::resolve(tx, tenant_id, proposal, target).await?;
+    let requirement = requirement_for(state, tx, tenant_id, input, target, proposal).await?;
     let recorded = vedaflow::proposals::approvals(tx, tenant_id, proposal.id).await?;
     let cast = vedaflow::proposals::cast_for(&recorded, proposal.commit);
     let outstanding = requirement.outstanding(&cast);
     Ok(render(proposal, &paths, &requirement, &outstanding))
+}
+
+/// Rendered with no requirement: the target vanished (the tenant-disposal
+/// window).
+fn without_target(proposal: &vedaflow::StoredProposal) -> ProposalSummary {
+    let requirement = ApprovalRequirement::default();
+    render(
+        proposal,
+        &ScopePaths::default(),
+        &requirement,
+        &requirement.outstanding(&[]),
+    )
 }
 
 /// The two scopes a proposal names, as a person reads them
