@@ -1,5 +1,7 @@
 use super::*;
 
+use std::time::Instant;
+
 use crate::windows_private as fixture;
 
 const DELETE: u32 = 0x0001_0000;
@@ -139,8 +141,8 @@ fn windows_private_read_waits_for_a_replacement_handle_to_close() {
     let path = directory.path.join("credentials.json");
     // A rename holds its source open with DELETE access, and that handle
     // outlives the moment the file takes its new name.
-    let replacement = || OpenOptions::new().access_mode(DELETE).open(&path).unwrap();
-    let held = replacement();
+    let mut replacement = Some(OpenOptions::new().access_mode(DELETE).open(&path).unwrap());
+    let started = Instant::now();
     assert_eq!(
         directory
             .read("credentials.json")
@@ -148,17 +150,21 @@ fn windows_private_read_waits_for_a_replacement_handle_to_close() {
             .raw_os_error(),
         Some(32)
     );
-    drop(held);
-    let held = replacement();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        drop(held);
-    });
-    assert_eq!(
-        directory.read("credentials.json").unwrap().unwrap().1,
-        b"rotated"
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(250),
+        "the read gave up after {waited:?}, before using its retries"
     );
-    release.join().unwrap();
+    let (_, bytes) = retry_while_busy(|| {
+        let attempt = directory.read_once("credentials.json");
+        if attempt.is_err() {
+            drop(replacement.take());
+        }
+        attempt
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(bytes, b"rotated");
 }
 
 #[test]
