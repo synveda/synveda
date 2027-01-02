@@ -3890,3 +3890,31 @@ Next steps:
    Debian 12, Ubuntu 22.04 and RHEL 9.
 5. The remaining
    [OPS-6 gates](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01).
+
+### Linux client for glibc 2.34 (2027-01-01)
+
+The Linux client now links in the product image's pinned Debian 12 Rust builder
+instead of on the hosted runner
+([ADR-0065 amendment 16](../adr/adr-0065-release-and-distribution.md)). Nothing is released yet.
+
+Measured on Linux arm64 on 2027-01-01:
+- The published v0.4.14 client refuses to start on AlmaLinux 9 and Ubuntu 22.04
+  (`GLIBC_2.39' not found`). Two weak symbols, `pidfd_spawnp` and
+  `pidfd_getpid`, are the only ones above 2.34; both architectures have them.
+- The same source linked in the builder needs 2.34 and OpenSSL 3.0.0 at most. Its
+  CLI and the private Node started on AlmaLinux 9, Ubuntu 22.04 and Debian 12.
+- The new start check passed that client and refused the published one.
+
+The installation guides keep glibc 2.39, because v0.4.14 is the current
+release and needs it.
+
+Next steps:
+1. Tag `sdk-v0.1.0-rc.3`, awaiting the owner's decision, then list it in the SDK guide.
+2. At the next release, change the glibc requirement in the README, the agent
+   setup and CLI guides, the npm README and the release notes to 2.34, and check
+   the published client on Debian 12, Ubuntu 22.04 and a RHEL 9 rebuild.
+3. Run the Windows installer and browser sign-in on a Windows host.
+4. Rerun the published sample and the native Codex and Copilot adapter
+   install on v0.4.14, and the three unfamiliar engineers' guide-only trials.
+5. The remaining
+   [OPS-6 gates](OPS-6.md#published-v0413-to-v0414-pair-2027-01-01).

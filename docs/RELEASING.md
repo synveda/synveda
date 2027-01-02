@@ -450,6 +450,13 @@ execution. Each final archived Rust binary is scanned separately using
 `cargo-auditable-binary-cataloger`; server stripping must succeed. The scanner
 and build tool are never packaged into the client.
 
+The Linux release builds run in the product image's pinned Rust builder, through
+[linux-client-builder.sh](../scripts/linux-client-builder.sh), so a hosted runner
+change cannot raise the glibc the client needs. Each Linux leg then
+[starts the packaged client](../scripts/check-linux-client-start.sh) on the oldest
+Linux releases it supports
+([ADR-0065 amendment 16](adr/adr-0065-release-and-distribution.md)).
+
 The six client archives each have an SPDX sidecar and a Rust-inventory report.
 Each of the two historical server archives has separate SPDX sidecars for CLI,
 gateway and worker, plus one report. These 20 required sidecars join the closed

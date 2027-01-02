@@ -149,6 +149,11 @@ test("workflow refactor retains release, native platform and security boundaries
     ["release", "assets/synveda-*.rust-sbom.json", "assets/unrelated-*.rust-sbom.json"],
     ["cli", "runner: windows-11-arm", "runner: windows-2025"],
     ["cli", "target: linux-arm64", "target: linux-unsupported"],
+    ["cli", "linux-gnu\n            builder: scripts/linux-client-builder.sh\n", "linux-gnu\n"],
+    ["linuxClientBuilder", "image=rust:1.96.0-bookworm@", "image=rust:1.96.0-trixie@"],
+    ["cli", "${{ matrix.builder }} cargo auditable build", "cargo auditable build"],
+    ["cli", "run: scripts/check-linux-client-start.sh", "run: echo skipped"],
+    ["cli", "        if: runner.os == 'Linux'\n", "        if: runner.os == 'Windows'\n"],
     ["cli", "  binaries:\n", "  binaries:\n    continue-on-error: true\n"],
     ["cli", "contents: read", "contents: write"],
     [
