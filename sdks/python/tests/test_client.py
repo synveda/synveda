@@ -1,5 +1,6 @@
 import asyncio
 import json
+import traceback
 import unittest
 from pathlib import Path
 
@@ -165,6 +166,33 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await client.request("get_me")
         self.assertNotIn("private-credential", str(caught.exception))
         self.assertEqual(caught.exception.kind, "credential")
+
+    async def test_transport_errors_keep_no_underlying_exception_or_request_frame(self):
+        async def failing_provider(_refresh):
+            raise ValueError("Bearer private-credential")
+        async def slow_provider(_refresh):
+            await asyncio.sleep(60)
+        def refused(request):
+            raise httpx.ConnectError("refused", request=request)
+        def stalled(request):
+            raise httpx.ReadTimeout("stalled", request=request)
+        def malformed(_request):
+            return httpx.Response(200, content=b"not JSON")
+        cases = [("credential", malformed, failing_provider, {}), ("transport", refused, None, {}),
+                 ("timeout", stalled, None, {}), ("timeout", malformed, slow_provider, {"timeout": 0.02}),
+                 ("invalid_response", malformed, None, {}),
+                 ("response_too_large", malformed, None, {"max_response_bytes": 1})]
+        for kind, handler, token, options in cases:
+            with self.subTest(kind=kind, handler=handler.__name__):
+                client = await self.client(handler, token, **options)
+                # `assertRaises` clears the traceback this test reads.
+                [error] = await asyncio.gather(client.request("get_me"), return_exceptions=True)
+                self.assertIsInstance(error, TransportError)
+                self.assertEqual(error.kind, kind)
+                self.assertIsNone(error.__cause__)
+                self.assertIsNone(error.__context__)
+                frames = [frame.f_code.co_name for frame, _ in traceback.walk_tb(error.__traceback__)]
+                self.assertEqual(frames[-1], "request")
 
     async def test_an_unusable_token_is_a_credential_failure(self):
         async def token(_refresh):
