@@ -206,7 +206,7 @@ flushes an exclusively created sibling, checks the current destination, closes
 handles and renames in the same directory without a delete/truncate fallback.
 Rename sharing/access refusals receive at most 20 retries with 25 ms delay,
 rechecking the destination before each attempt, so brief readers do not prevent
-refresh commit.
+refresh commit. Reads retry the same refusals within the same bound.
 Failure retains the original credential file. This is interruption resistance,
 not a power-loss recovery or hostile same-account/administrator guarantee.
 

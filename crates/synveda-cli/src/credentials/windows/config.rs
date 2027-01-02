@@ -18,17 +18,15 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::Duration;
 
 use windows_permissions::constants::{SeObjectType, SecurityInformation};
 use windows_permissions::{SecurityDescriptor, wrappers};
 use winsafe::co;
 
-use super::{Identity, OPEN_REPARSE_POINT, identity, options, refused, seal, user_sid};
+use super::{
+    Identity, OPEN_REPARSE_POINT, identity, options, refused, retry_while_busy, seal, user_sid,
+};
 
-/// Sharing/access refusals are retried at most 20 times, 25 ms apart.
-const RETRIES: usize = 20;
-const WAIT: Duration = Duration::from_millis(25);
 /// Read, write and delete sharing: a brief read never blocks the owner's own
 /// atomic save, and the identity recheck detects a rename during the read.
 const SHARE_ALL: u32 = 7;
@@ -196,25 +194,19 @@ fn dacl_sddl(descriptor: &SecurityDescriptor) -> io::Result<String> {
 }
 
 fn publish(path: &Path, temporary: &Path, before: Option<&[u8]>, limit: u64) -> io::Result<()> {
-    for attempt in 0..=RETRIES {
+    retry_while_busy(|| {
         if read(path, limit)?.as_deref() != before {
             return Err(changed());
         }
-        let result = match before {
-            None => create(temporary, path),
+        match before {
+            None => create(temporary, path).map_err(|error| match error.raw_os_error() {
+                // A concurrent creator won; its complete version is retained.
+                Some(80 | 183) => changed(),
+                _ => error,
+            }),
             Some(_) => std::fs::rename(temporary, path),
-        };
-        match result {
-            Ok(()) => return Ok(()),
-            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) && attempt < RETRIES => {
-                std::thread::sleep(WAIT);
-            }
-            // A concurrent creator won; its complete version is retained.
-            Err(error) if matches!(error.raw_os_error(), Some(80 | 183)) => return Err(changed()),
-            Err(error) => return Err(error),
         }
-    }
-    Err(refused("configuration replacement retry bound exceeded"))
+    })
 }
 
 /// First publication never replaces a name that appeared meanwhile.
