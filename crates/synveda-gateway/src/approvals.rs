@@ -74,8 +74,20 @@ pub(crate) async fn resolve(
     let mut requirement = pack.approvals.resolve(asset, sensitivity, target.kind);
     // Nearest-ancestor-first, like pack assignment: the first scope on
     // the chain carrying a file wins outright, no union (ADR-0032
-    // decision 14). `input.chain` runs nearest-first.
-    let chain: Vec<_> = input.chain.iter().map(|node| node.id).collect();
+    // decision 14). The walk starts at the target: opening a climb gathers
+    // at its source, whose file must not govern (ADR-0034 decision 4).
+    let target_position = input
+        .position_of(target.id)
+        .ok_or_else(|| Error::Internal {
+            message: format!(
+                "the decision input's chain does not hold scope {}",
+                target.id
+            ),
+        })?;
+    let chain: Vec<_> = input.chain[target_position..]
+        .iter()
+        .map(|node| node.id)
+        .collect();
     if let Some(stored) = vedaflow::nearest_curators(conn, tenant_id, &chain).await? {
         stored
             .file
